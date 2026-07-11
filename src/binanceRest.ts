@@ -1,0 +1,188 @@
+// Signed Binance Spot REST client (BUILD_SPEC.md Section 4).
+// Implemented directly on fetch + node:crypto HMAC-SHA256 — deliberately no
+// third-party Binance wrapper (supply-chain risk reduction).
+//
+// Rate-limit compliance: X-MBX-USED-WEIGHT-1M tracked on every response;
+// 429 -> exponential backoff honoring Retry-After, max 5 attempts;
+// 418 -> hard halt, never retry (retrying extends the ban) and the client
+// refuses all further requests until the process is manually restarted.
+
+import { createHmac } from "node:crypto";
+
+export const BINANCE_LIVE_BASE = "https://api.binance.com";
+export const BINANCE_TESTNET_BASE = "https://testnet.binance.vision";
+
+/** Unrecoverable condition: the engine must hard-halt (Layer 2). */
+export class BinanceHaltError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BinanceHaltError";
+  }
+}
+
+export class BinanceApiError extends Error {
+  readonly status: number;
+  readonly binanceCode: number | null;
+  readonly path: string;
+  constructor(status: number, binanceCode: number | null, detail: string, path: string) {
+    super(`Binance HTTP ${status}${binanceCode !== null ? ` (code ${binanceCode})` : ""} on ${path}: ${detail}`);
+    this.name = "BinanceApiError";
+    this.status = status;
+    this.binanceCode = binanceCode;
+    this.path = path;
+  }
+}
+
+/** HMAC-SHA256 hex signature over the exact query string, per Binance docs. */
+export function signQuery(query: string, secret: string): string {
+  return createHmac("sha256", secret).update(query).digest("hex");
+}
+
+export type RequestParams = Record<string, string | number | boolean | undefined>;
+
+export interface BinanceRestOptions {
+  apiKey: string;
+  apiSecret: string;
+  useTestnet: boolean;
+  recvWindowMs?: number;
+  /** Total attempts for a 429-rate-limited request (spec: max 5). */
+  maxAttempts?: number;
+  backoffBaseMs?: number;
+  requestTimeoutMs?: number;
+  // Injectable for tests.
+  fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  nowFn?: () => number;
+}
+
+type AuthLevel = "none" | "key" | "signed";
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export class BinanceRest {
+  readonly baseUrl: string;
+  /** Latest X-MBX-USED-WEIGHT-1M seen on any response; shown on the dashboard. */
+  usedWeight1m: number | null = null;
+
+  readonly #apiKey: string;
+  readonly #apiSecret: string;
+  readonly #recvWindowMs: number;
+  readonly #maxAttempts: number;
+  readonly #backoffBaseMs: number;
+  readonly #requestTimeoutMs: number;
+  readonly #fetchFn: typeof fetch;
+  readonly #sleepFn: (ms: number) => Promise<void>;
+  readonly #nowFn: () => number;
+  #banned = false;
+
+  constructor(opts: BinanceRestOptions) {
+    this.baseUrl = opts.useTestnet ? BINANCE_TESTNET_BASE : BINANCE_LIVE_BASE;
+    this.#apiKey = opts.apiKey;
+    this.#apiSecret = opts.apiSecret;
+    this.#recvWindowMs = opts.recvWindowMs ?? 5000;
+    this.#maxAttempts = opts.maxAttempts ?? 5;
+    this.#backoffBaseMs = opts.backoffBaseMs ?? 1000;
+    this.#requestTimeoutMs = opts.requestTimeoutMs ?? 15000;
+    this.#fetchFn = opts.fetchFn ?? fetch;
+    this.#sleepFn = opts.sleepFn ?? defaultSleep;
+    this.#nowFn = opts.nowFn ?? Date.now;
+  }
+
+  /** Unauthenticated market/data endpoint. */
+  publicGet(path: string, params?: RequestParams): Promise<unknown> {
+    return this.#request("GET", path, params, "none");
+  }
+
+  /** API-key header but unsigned (listenKey lifecycle endpoints). */
+  keyed(method: "POST" | "PUT" | "DELETE", path: string, params?: RequestParams): Promise<unknown> {
+    return this.#request(method, path, params, "key");
+  }
+
+  /** Signed endpoint (orders, account, trades). */
+  signed(method: "GET" | "POST" | "DELETE", path: string, params?: RequestParams): Promise<unknown> {
+    return this.#request(method, path, params, "signed");
+  }
+
+  exchangeInfo(symbol: string): Promise<unknown> {
+    return this.publicGet("/api/v3/exchangeInfo", { symbol });
+  }
+
+  klines(symbol: string, interval: string, limit: number): Promise<unknown> {
+    return this.publicGet("/api/v3/klines", { symbol, interval, limit });
+  }
+
+  async #request(method: string, path: string, params: RequestParams | undefined, auth: AuthLevel): Promise<unknown> {
+    if (this.#banned) {
+      throw new BinanceHaltError(
+        "refusing request: this client saw HTTP 418 (IP auto-ban) earlier; manual restart required",
+      );
+    }
+
+    for (let attempt = 1; attempt <= this.#maxAttempts; attempt++) {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(params ?? {})) {
+        if (v !== undefined) qs.append(k, String(v));
+      }
+      if (auth === "signed") {
+        qs.append("recvWindow", String(this.#recvWindowMs));
+        qs.append("timestamp", String(this.#nowFn()));
+        qs.append("signature", signQuery(qs.toString(), this.#apiSecret));
+      }
+      const query = qs.toString();
+      const url = `${this.baseUrl}${path}${query ? `?${query}` : ""}`;
+      const headers: Record<string, string> = {};
+      if (auth !== "none") headers["X-MBX-APIKEY"] = this.#apiKey;
+
+      const res = await this.#fetchFn(url, {
+        method,
+        headers,
+        signal: AbortSignal.timeout(this.#requestTimeoutMs),
+      });
+
+      const weight = res.headers.get("x-mbx-used-weight-1m");
+      if (weight !== null) {
+        const n = Number.parseInt(weight, 10);
+        if (Number.isFinite(n)) this.usedWeight1m = n;
+      }
+
+      if (res.status === 418) {
+        this.#banned = true;
+        throw new BinanceHaltError(
+          `HTTP 418 (IP auto-ban) from ${path} — hard halt; do NOT retry, retrying extends the ban`,
+        );
+      }
+
+      if (res.status === 429) {
+        if (attempt === this.#maxAttempts) {
+          throw new BinanceApiError(429, null, `rate limited; gave up after ${attempt} attempts`, path);
+        }
+        const retryAfter = res.headers.get("retry-after");
+        const retryAfterSec = retryAfter !== null ? Number(retryAfter) : NaN;
+        const delayMs = Number.isFinite(retryAfterSec)
+          ? retryAfterSec * 1000
+          : this.#backoffBaseMs * 2 ** (attempt - 1);
+        await this.#sleepFn(delayMs);
+        continue;
+      }
+
+      const text = await res.text();
+      let body: unknown = null;
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = null;
+        }
+      }
+
+      if (!res.ok) {
+        const rec = (typeof body === "object" && body !== null ? body : {}) as { code?: unknown; msg?: unknown };
+        const code = typeof rec.code === "number" ? rec.code : null;
+        const detail = typeof rec.msg === "string" ? rec.msg : text.slice(0, 200);
+        throw new BinanceApiError(res.status, code, detail, path);
+      }
+      return body;
+    }
+    throw new BinanceApiError(429, null, "unreachable: attempt loop exhausted", path);
+  }
+}

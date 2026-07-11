@@ -1,0 +1,157 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  BinanceRest,
+  BinanceApiError,
+  BinanceHaltError,
+  signQuery,
+  BINANCE_TESTNET_BASE,
+} from "./binanceRest.js";
+
+// Official example from the Binance API documentation (signed endpoint, query string).
+const DOC_SECRET = "NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j";
+const DOC_QUERY =
+  "symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559";
+const DOC_SIGNATURE = "c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71";
+
+const API_KEY = "test-api-key";
+
+interface Call {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+}
+
+/** Mock fetch returning canned responses in order; records every call. */
+function mockFetch(responses: Response[]): { fetchFn: typeof fetch; calls: Call[] } {
+  const calls: Call[] = [];
+  const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: (init?.headers ?? {}) as Record<string, string>,
+    });
+    const res = responses.shift();
+    if (!res) throw new Error("mock fetch: no more canned responses");
+    return res;
+  }) as typeof fetch;
+  return { fetchFn, calls };
+}
+
+function res(status: number, body: unknown = {}, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function makeClient(responses: Response[], overrides: Partial<ConstructorParameters<typeof BinanceRest>[0]> = {}) {
+  const { fetchFn, calls } = mockFetch(responses);
+  const sleeps: number[] = [];
+  const client = new BinanceRest({
+    apiKey: API_KEY,
+    apiSecret: DOC_SECRET,
+    useTestnet: true,
+    fetchFn,
+    sleepFn: async (ms) => {
+      sleeps.push(ms);
+    },
+    nowFn: () => 1499827319559,
+    ...overrides,
+  });
+  return { client, calls, sleeps };
+}
+
+test("signQuery matches the Binance documentation example vector", () => {
+  assert.equal(signQuery(DOC_QUERY, DOC_SECRET), DOC_SIGNATURE);
+});
+
+test("signed request: testnet base, API key header, doc-vector signature", async () => {
+  const { client, calls } = makeClient([res(200, { ok: true })]);
+  await client.signed("POST", "/api/v3/order", {
+    symbol: "LTCBTC",
+    side: "BUY",
+    type: "LIMIT",
+    timeInForce: "GTC",
+    quantity: 1,
+    price: 0.1,
+  });
+  assert.equal(calls.length, 1);
+  const call = calls[0]!;
+  assert.equal(call.method, "POST");
+  assert.ok(call.url.startsWith(`${BINANCE_TESTNET_BASE}/api/v3/order?`));
+  assert.equal(call.headers["X-MBX-APIKEY"], API_KEY);
+  // recvWindow + fixed timestamp reproduce the documentation query exactly,
+  // so the whole request pipeline must produce the documented signature.
+  assert.equal(call.url.split("?")[1], `${DOC_QUERY}&signature=${DOC_SIGNATURE}`);
+});
+
+test("public request carries no API key header", async () => {
+  const { client, calls } = makeClient([res(200, [])]);
+  await client.publicGet("/api/v3/klines", { symbol: "BTCUSDT", interval: "1m", limit: 10 });
+  assert.equal(calls[0]!.headers["X-MBX-APIKEY"], undefined);
+  assert.ok(!calls[0]!.url.includes("signature="));
+});
+
+test("weight header is tracked on every response", async () => {
+  const { client } = makeClient([
+    res(200, {}, { "x-mbx-used-weight-1m": "123" }),
+    res(200, {}, { "x-mbx-used-weight-1m": "456" }),
+  ]);
+  assert.equal(client.usedWeight1m, null);
+  await client.publicGet("/api/v3/time");
+  assert.equal(client.usedWeight1m, 123);
+  await client.publicGet("/api/v3/time");
+  assert.equal(client.usedWeight1m, 456);
+});
+
+test("429 honors Retry-After, then succeeds", async () => {
+  const { client, calls, sleeps } = makeClient([
+    res(429, {}, { "retry-after": "3" }),
+    res(200, { fine: true }),
+  ]);
+  const body = await client.publicGet("/api/v3/time");
+  assert.deepEqual(body, { fine: true });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(sleeps, [3000]);
+});
+
+test("429 without Retry-After: exponential backoff, gives up after 5 attempts", async () => {
+  const { client, calls, sleeps } = makeClient([res(429), res(429), res(429), res(429), res(429)]);
+  await assert.rejects(
+    () => client.publicGet("/api/v3/time"),
+    (e: unknown) => e instanceof BinanceApiError && e.status === 429 && e.message.includes("5 attempts"),
+  );
+  assert.equal(calls.length, 5);
+  assert.deepEqual(sleeps, [1000, 2000, 4000, 8000]);
+});
+
+test("418 halts immediately, never retries, and poisons the client", async () => {
+  const { client, calls, sleeps } = makeClient([res(418), res(200)]);
+  await assert.rejects(
+    () => client.publicGet("/api/v3/time"),
+    (e: unknown) => e instanceof BinanceHaltError && e.message.includes("418"),
+  );
+  assert.equal(calls.length, 1, "418 must not be retried");
+  assert.deepEqual(sleeps, [], "418 must not back off — it must halt");
+  // Any further use of this client refuses without touching the network.
+  await assert.rejects(() => client.publicGet("/api/v3/time"), BinanceHaltError);
+  assert.equal(calls.length, 1);
+});
+
+test("Binance error code and msg are surfaced; credentials never leak into errors", async () => {
+  const { client } = makeClient([res(400, { code: -1121, msg: "Invalid symbol." })]);
+  try {
+    await client.signed("GET", "/api/v3/openOrders", { symbol: "NOPE" });
+    assert.fail("expected BinanceApiError");
+  } catch (e) {
+    assert.ok(e instanceof BinanceApiError);
+    assert.equal(e.binanceCode, -1121);
+    assert.ok(e.message.includes("Invalid symbol."));
+    assert.ok(!e.message.includes(API_KEY), "API key must never appear in error messages");
+    assert.ok(!e.message.includes(DOC_SECRET), "API secret must never appear in error messages");
+  }
+});
+
+test("live flag selects the live base URL", () => {
+  const { client } = makeClient([], { useTestnet: false });
+  assert.equal(client.baseUrl, "https://api.binance.com");
+});
