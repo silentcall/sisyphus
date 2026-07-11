@@ -75,7 +75,8 @@ gridbot/
     ├── config.ts            # typed config + validation + fingerprint logging
     ├── binanceRest.ts       # signed REST, weight tracking, 429 backoff, 418 halt
     ├── binanceWs.ts         # market stream (kline_1m + bookTicker) and
-    │                        # user data stream (listenKey lifecycle, 30-min keepalive,
+    │                        # user data stream (WebSocket API signature subscription —
+    │                        # listenKey endpoints were REMOVED by Binance, HTTP 410;
     │                        # auto-reconnect with backoff, staleness watchdog)
     ├── exchangeFilters.ts   # NOTIONAL / LOT_SIZE / PRICE_FILTER parse, round, validate
     ├── grid.ts              # levels, spacing math, deterministic clientOrderIds
@@ -123,7 +124,11 @@ gridbot/
 - Architecture is WebSocket-first; REST is used only for startup, order placement/cancel, and reconciliation.
 - Read `X-MBX-USED-WEIGHT-1M` on every REST response; expose on dashboard.
 - 429 → exponential backoff honoring `Retry-After`, max 5 attempts. 418 → hard halt, never retry.
-- listenKey keepalive every 30 minutes; recreate on `listenKeyExpired`.
+- User data stream: `userDataStream.subscribe.signature` on the WebSocket API
+  (`wss://ws-api.../ws-api/v3`) — any key type incl. HMAC. The historical listenKey
+  endpoints return HTTP 410 (removed by Binance). No keepalive exists; the server
+  pings every 20 s (auto-ponged) and drops connections at 24 h (reconnect handles it).
+  A rejected subscription is a hard halt — never trade blind on fills.
 
 **Shadow mode** (`shadowMode: true`): full engine runs against LIVE market data but order placement is a no-op that logs the would-be order and simulates fills when price crosses the level. Used for Phase 2 validation. Must share ≥95% of code paths with real mode (only the final REST call is stubbed).
 

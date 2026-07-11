@@ -9,8 +9,12 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 class FakeWs extends EventEmitter implements WsLike {
   closedByClient = false;
+  sent: string[] = [];
   override on(event: string, listener: (...args: unknown[]) => void): this {
     return super.on(event, listener);
+  }
+  send(data: string): void {
+    this.sent.push(data);
   }
   close(): void {
     if (this.closedByClient) return;
@@ -141,50 +145,78 @@ test("retry budget exhaustion is fatal (Layer-2 halt path)", async () => {
   stream.stop();
 });
 
-function userStream(factory: (url: string) => WsLike, keepAliveIntervalMs = 60_000) {
-  let keyCounter = 0;
-  const keepAlives: string[] = [];
+const USER_API_KEY = "test-user-api-key";
+
+function userStream(factory: (url: string) => WsLike) {
   const reports: ExecutionReport[] = [];
   const fatals: string[] = [];
-  const created: string[] = [];
+  const events: string[] = [];
+  const signedPayloads: string[] = [];
   const stream = new UserDataStream({
     useTestnet: true,
-    createListenKey: async () => {
-      const key = `key-${++keyCounter}`;
-      created.push(key);
-      return key;
-    },
-    keepAliveListenKey: async (k) => {
-      keepAlives.push(k);
+    apiKey: USER_API_KEY,
+    sign: (payload) => {
+      signedPayloads.push(payload);
+      return `sig(${payload.length})`;
     },
     onExecutionReport: (r) => reports.push(r),
     onFatal: (r) => fatals.push(r),
+    onEvent: (m) => events.push(m),
     wsFactory: factory,
-    keepAliveIntervalMs,
     backoffBaseMs: 5,
+    nowFn: () => 1750000000000,
   });
-  return { stream, created, keepAlives, reports, fatals };
+  return { stream, reports, fatals, events, signedPayloads };
 }
 
-function executionReportMsg(over: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    e: "executionReport", E: 1750000000123, s: "BTCUSDT",
-    c: "g1_B_L3_abc", C: "", S: "BUY", i: 42, X: "FILLED",
-    z: "0.00016", Z: "8.48", l: "0.00008", L: "53000.00",
-    n: "0.00636", N: "USDT",
-    ...over,
-  });
+/** The subscribe frame a FakeWs received, parsed. */
+function sentSubscribe(ws: FakeWs): { id: string; method: string; params: Record<string, unknown> } {
+  assert.ok(ws.sent.length >= 1, "no frame was sent");
+  return JSON.parse(ws.sent[0]!) as { id: string; method: string; params: Record<string, unknown> };
 }
 
-test("user stream: connects with a listenKey and normalizes executionReports", async () => {
+/** Reply to the pending subscribe request. */
+function replyToSubscribe(ws: FakeWs, over: Record<string, unknown> = {}): void {
+  const req = sentSubscribe(ws);
+  ws.emit("message", JSON.stringify({ id: req.id, status: 200, result: { subscriptionId: 0 }, ...over }));
+}
+
+test("user stream: connects to the ws-api and sends a signed signature subscription", async () => {
   const { factory, sockets, urls } = fakeFactory("open");
-  const { stream, created, reports } = userStream(factory);
+  const { stream, events, signedPayloads } = userStream(factory);
   stream.start();
   await sleep(10);
-  assert.deepEqual(created, ["key-1"]);
-  assert.ok(urls[0]!.endsWith("/ws/key-1"));
 
-  sockets[0]!.emit("message", executionReportMsg());
+  assert.equal(urls[0], "wss://ws-api.testnet.binance.vision/ws-api/v3");
+  const req = sentSubscribe(sockets[0]!);
+  assert.equal(req.method, "userDataStream.subscribe.signature");
+  assert.equal(req.params["apiKey"], USER_API_KEY);
+  assert.equal(req.params["timestamp"], 1750000000000);
+  // Payload: params except signature, alphabetical, k=v&k=v.
+  assert.deepEqual(signedPayloads, [`apiKey=${USER_API_KEY}&timestamp=1750000000000`]);
+  assert.equal(req.params["signature"], `sig(${signedPayloads[0]!.length})`);
+
+  replyToSubscribe(sockets[0]!);
+  assert.ok(events.some((e) => e.includes("subscribed (subscriptionId 0)")), events.join("|"));
+  stream.stop();
+});
+
+test("user stream: wrapped executionReport events are normalized", async () => {
+  const { factory, sockets } = fakeFactory("open");
+  const { stream, reports } = userStream(factory);
+  stream.start();
+  await sleep(10);
+  replyToSubscribe(sockets[0]!);
+
+  sockets[0]!.emit("message", JSON.stringify({
+    subscriptionId: 0,
+    event: {
+      e: "executionReport", E: 1750000000123, s: "BTCUSDT",
+      c: "g1_B_L3_abc", C: "", S: "BUY", i: 42, X: "FILLED",
+      z: "0.00016", Z: "8.48", l: "0.00008", L: "53000.00",
+      n: "0.00636", N: "USDT",
+    },
+  }));
   assert.equal(reports.length, 1);
   const r = reports[0]!;
   assert.equal(r.clientOrderId, "g1_B_L3_abc");
@@ -200,41 +232,56 @@ test("user stream: CANCELED reports carry the ORIGINAL clientOrderId (field C)",
   const { stream, reports } = userStream(factory);
   stream.start();
   await sleep(10);
-  sockets[0]!.emit("message", executionReportMsg({
-    X: "CANCELED", c: "cancel_req_9", C: "g1_S_L4_orig",
+  replyToSubscribe(sockets[0]!);
+  sockets[0]!.emit("message", JSON.stringify({
+    subscriptionId: 0,
+    event: {
+      e: "executionReport", E: 1, s: "BTCUSDT",
+      c: "cancel_req_9", C: "g1_S_L4_orig", S: "SELL", i: 43, X: "CANCELED",
+      z: "0", Z: "0", l: "0", L: "0", n: "0",
+    },
   }));
   assert.equal(reports[0]!.clientOrderId, "g1_S_L4_orig");
   stream.stop();
 });
 
-test("user stream: listenKeyExpired triggers a fresh key and reconnect", async () => {
-  const { factory, sockets, urls } = fakeFactory("open");
-  const { stream, created } = userStream(factory);
+test("user stream: a rejected subscription is FATAL (halt), not a retry loop", async () => {
+  const { factory, sockets } = fakeFactory("open");
+  const { stream, fatals } = userStream(factory);
   stream.start();
   await sleep(10);
-  sockets[0]!.emit("message", JSON.stringify({ e: "listenKeyExpired" }));
-  await sleep(40);
-  assert.deepEqual(created, ["key-1", "key-2"]);
-  assert.ok(urls[1]!.endsWith("/ws/key-2"));
+  replyToSubscribe(sockets[0]!, { status: 401, result: undefined, error: { code: -2014, msg: "API-key format invalid." } });
+  assert.equal(fatals.length, 1);
+  assert.ok(fatals[0]!.includes("-2014"), fatals[0]);
+  assert.ok(fatals[0]!.includes("API-key format invalid"));
   stream.stop();
 });
 
-test("user stream: keepalive pings the current listenKey on the interval", async () => {
-  const { factory } = fakeFactory("open");
-  const { stream, keepAlives } = userStream(factory, 15);
+test("user stream: resubscribes with a fresh request after a reconnect", async () => {
+  const { factory, sockets } = fakeFactory("open");
+  const { stream, signedPayloads } = userStream(factory);
   stream.start();
-  await sleep(60);
-  assert.ok(keepAlives.length >= 2, `expected >=2 keepalives, got ${keepAlives.length}`);
-  assert.ok(keepAlives.every((k) => k === "key-1"));
+  await sleep(10);
+  replyToSubscribe(sockets[0]!);
+
+  sockets[0]!.emit("close");
+  await sleep(30);
+  assert.equal(sockets.length, 2, "reconnected");
+  const second = sentSubscribe(sockets[1]!);
+  assert.equal(second.method, "userDataStream.subscribe.signature");
+  assert.notEqual(second.id, sentSubscribe(sockets[0]!).id, "each subscription gets a fresh request id");
+  assert.equal(signedPayloads.length, 2, "signed again on reconnect");
   stream.stop();
 });
 
-test("non-executionReport user events are ignored", async () => {
+test("non-executionReport frames are ignored", async () => {
   const { factory, sockets } = fakeFactory("open");
   const { stream, reports, fatals } = userStream(factory);
   stream.start();
   await sleep(10);
-  sockets[0]!.emit("message", JSON.stringify({ e: "outboundAccountPosition", B: [] }));
+  replyToSubscribe(sockets[0]!);
+  sockets[0]!.emit("message", JSON.stringify({ subscriptionId: 0, event: { e: "outboundAccountPosition", B: [] } }));
+  sockets[0]!.emit("message", JSON.stringify({ id: "someone-else", status: 200 }));
   sockets[0]!.emit("message", "not json at all");
   assert.equal(reports.length, 0);
   assert.equal(fatals.length, 0);

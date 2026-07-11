@@ -5,7 +5,7 @@
 import { pathToFileURL } from "node:url";
 
 import { loadConfigFile, loadCredentials, configFingerprint, ConfigError, type GridBotConfig } from "./config.js";
-import { BinanceRest, BinanceApiError } from "./binanceRest.js";
+import { BinanceRest, BinanceApiError, signQuery } from "./binanceRest.js";
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
 import { GridStore } from "./state.js";
@@ -350,15 +350,12 @@ async function main(): Promise<void> {
 
   let userStream: UserDataStream | null = null;
   if (!config.shadowMode) {
+    // Binance removed the listenKey endpoints (HTTP 410); fills arrive via the
+    // WebSocket API signature subscription instead (works with HMAC keys).
     userStream = new UserDataStream({
       useTestnet: config.useTestnet,
-      createListenKey: async () => {
-        const res = (await rest.keyed("POST", "/api/v3/userDataStream")) as { listenKey: string };
-        return res.listenKey;
-      },
-      keepAliveListenKey: async (listenKey) => {
-        await rest.keyed("PUT", "/api/v3/userDataStream", { listenKey });
-      },
+      apiKey: creds.apiKey,
+      sign: (payload) => signQuery(payload, creds.apiSecret),
       onExecutionReport: (r) => void engine.onExecutionReport(r),
       onFatal: (reason) => void engine.haltNow(reason),
       onEvent: (m) => onEvent("ws", m),

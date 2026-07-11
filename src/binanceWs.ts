@@ -1,21 +1,32 @@
 // WebSocket layer (BUILD_SPEC.md Section 4): market stream (kline_1m +
-// bookTicker) and user data stream (listenKey lifecycle, 30-min keepalive,
+// bookTicker) and user data stream (WebSocket API signature subscription,
 // auto-reconnect with backoff, staleness watchdog).
+//
+// NOTE: Binance REMOVED the listenKey endpoints (POST /api/v3/userDataStream
+// now returns HTTP 410 on live and testnet). The user data stream is obtained
+// by connecting to the WebSocket API and sending
+// `userDataStream.subscribe.signature` — works with any key type incl. HMAC.
+// The server pings every 20s (the ws library auto-pongs) and drops connections
+// at 24h; the shared reconnect handles that. No keepalive calls exist anymore.
 //
 // Architecture is WebSocket-first: REST exists only for startup, order
 // placement/cancel, and reconciliation. If reconnects exceed the retry budget
 // or market data goes stale, the engine must HALT — never trade blind.
 
+import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 
 import type { Candle } from "./regime.js";
 
 export const WS_LIVE_BASE = "wss://stream.binance.com:9443";
 export const WS_TESTNET_BASE = "wss://stream.testnet.binance.vision";
+export const WS_API_LIVE = "wss://ws-api.binance.com:443/ws-api/v3";
+export const WS_API_TESTNET = "wss://ws-api.testnet.binance.vision/ws-api/v3";
 
 /** Minimal surface we need from a WebSocket; lets tests inject fakes. */
 export interface WsLike {
   on(event: string, listener: (...args: unknown[]) => void): void;
+  send(data: string): void;
   close(): void;
 }
 
@@ -72,6 +83,11 @@ abstract class ReconnectingStream {
   protected forceReconnect(reason: string): void {
     this.ro.onEvent(`reconnecting: ${reason}`);
     this.#ws?.close();
+  }
+
+  /** Send a frame on the current socket (no-op when disconnected). */
+  protected sendFrame(data: string): void {
+    this.#ws?.send(data);
   }
 
   async #connect(): Promise<void> {
@@ -257,28 +273,50 @@ export interface ExecutionReport {
   eventTime: number;
 }
 
+/** Normalize a raw executionReport payload (exported for tests). */
+export function normalizeExecutionReport(msg: Record<string, unknown>): ExecutionReport {
+  const cancelOriginal =
+    typeof msg["C"] === "string" && msg["C"] !== "" && msg["C"] !== "null" ? msg["C"] : null;
+  return {
+    symbol: String(msg["s"]),
+    clientOrderId: cancelOriginal ?? String(msg["c"]),
+    orderId: Number(msg["i"]),
+    side: msg["S"] === "SELL" ? "SELL" : "BUY",
+    status: String(msg["X"]),
+    executedQty: String(msg["z"]),
+    cummulativeQuoteQty: String(msg["Z"]),
+    lastExecutedQty: String(msg["l"]),
+    lastExecutedPrice: String(msg["L"]),
+    commission: Number(msg["n"] ?? 0),
+    commissionAsset: typeof msg["N"] === "string" ? msg["N"] : null,
+    eventTime: Number(msg["E"]),
+  };
+}
+
 export interface UserDataStreamOptions {
   useTestnet: boolean;
-  /** POST /api/v3/userDataStream via the keyed REST client. */
-  createListenKey: () => Promise<string>;
-  /** PUT /api/v3/userDataStream?listenKey=... */
-  keepAliveListenKey: (listenKey: string) => Promise<void>;
+  apiKey: string;
+  /**
+   * Sign the exact payload string (params sorted alphabetically, `k=v` joined
+   * with `&`). HMAC keys return hex; Ed25519 keys return base64. Keeping the
+   * secret behind this callback keeps it out of the WebSocket layer.
+   */
+  sign: (payload: string) => string;
   onExecutionReport: (report: ExecutionReport) => void;
   onFatal: (reason: string) => void;
   onEvent?: (message: string) => void;
   wsFactory?: WsFactory;
-  /** Spec: keepalive every 30 minutes. */
-  keepAliveIntervalMs?: number;
   backoffBaseMs?: number;
   backoffCapMs?: number;
   maxReconnectAttempts?: number;
   stableConnectionMs?: number;
+  nowFn?: () => number;
 }
 
 export class UserDataStream extends ReconnectingStream {
   readonly #opts: UserDataStreamOptions;
-  #listenKey: string | null = null;
-  #keepAliveTimer: NodeJS.Timeout | null = null;
+  readonly #nowFn: () => number;
+  #subscribeId: string | null = null;
 
   constructor(opts: UserDataStreamOptions) {
     super({
@@ -291,66 +329,51 @@ export class UserDataStream extends ReconnectingStream {
       onEvent: opts.onEvent ?? (() => {}),
     });
     this.#opts = opts;
+    this.#nowFn = opts.nowFn ?? Date.now;
   }
 
-  protected async url(): Promise<string> {
-    // A fresh listenKey per (re)connect: simpler than resurrecting an old one,
-    // and expired keys just age out server-side.
-    this.#listenKey = await this.#opts.createListenKey();
-    const base = this.#opts.useTestnet ? WS_TESTNET_BASE : WS_LIVE_BASE;
-    return `${base}/ws/${this.#listenKey}`;
+  protected url(): string {
+    return this.#opts.useTestnet ? WS_API_TESTNET : WS_API_LIVE;
   }
 
+  /** Subscribe on every (re)connect: signature subscription, any key type. */
   protected override onOpen(): void {
-    const interval = this.#opts.keepAliveIntervalMs ?? 30 * 60_000;
-    this.#keepAliveTimer = setInterval(() => {
-      const key = this.#listenKey;
-      if (!key) return;
-      this.#opts.keepAliveListenKey(key).catch((e: unknown) => {
-        // A dead listenKey means no fill reports: reconnect with a fresh key.
-        this.forceReconnect(`listenKey keepalive failed: ${(e as Error).message}`);
-      });
-    }, interval);
-  }
-
-  protected override onClosed(): void {
-    if (this.#keepAliveTimer) clearInterval(this.#keepAliveTimer);
-    this.#keepAliveTimer = null;
-  }
-
-  override stop(): void {
-    if (this.#keepAliveTimer) clearInterval(this.#keepAliveTimer);
-    this.#keepAliveTimer = null;
-    super.stop();
+    const timestamp = this.#nowFn();
+    // Signature payload: params except `signature`, alphabetical, k=v&k=v.
+    const signature = this.#opts.sign(`apiKey=${this.#opts.apiKey}&timestamp=${timestamp}`);
+    this.#subscribeId = randomUUID();
+    this.sendFrame(
+      JSON.stringify({
+        id: this.#subscribeId,
+        method: "userDataStream.subscribe.signature",
+        params: { apiKey: this.#opts.apiKey, timestamp, signature },
+      }),
+    );
   }
 
   protected handleMessage(text: string): void {
     const msg = JSON.parse(text) as Record<string, unknown>;
-    switch (msg["e"]) {
-      case "executionReport": {
-        const cancelOriginal =
-          typeof msg["C"] === "string" && msg["C"] !== "" && msg["C"] !== "null" ? msg["C"] : null;
-        this.#opts.onExecutionReport({
-          symbol: String(msg["s"]),
-          clientOrderId: cancelOriginal ?? String(msg["c"]),
-          orderId: Number(msg["i"]),
-          side: msg["S"] === "SELL" ? "SELL" : "BUY",
-          status: String(msg["X"]),
-          executedQty: String(msg["z"]),
-          cummulativeQuoteQty: String(msg["Z"]),
-          lastExecutedQty: String(msg["l"]),
-          lastExecutedPrice: String(msg["L"]),
-          commission: Number(msg["n"] ?? 0),
-          commissionAsset: typeof msg["N"] === "string" ? msg["N"] : null,
-          eventTime: Number(msg["E"]),
-        });
-        break;
+
+    // Response to our subscribe request.
+    if (typeof msg["id"] === "string" && msg["id"] === this.#subscribeId) {
+      if (msg["status"] === 200) {
+        const result = msg["result"] as { subscriptionId?: number } | undefined;
+        this.ro.onEvent(`user data stream subscribed (subscriptionId ${result?.subscriptionId ?? "?"})`);
+      } else {
+        const error = msg["error"] as { code?: number; msg?: string } | undefined;
+        // A rejected subscription means trading blind on fills: halt, don't loop.
+        this.ro.onFatal(
+          `user data stream subscription rejected (status ${String(msg["status"])}): ` +
+          `${error?.code ?? "?"} ${error?.msg ?? "unknown error"} — check API key/permissions`,
+        );
       }
-      case "listenKeyExpired":
-        this.forceReconnect("listenKey expired");
-        break;
-      default:
-        break; // balance updates etc. are not needed by the engine
+      return;
+    }
+
+    // Wrapped user data events: { subscriptionId, event: {...} }.
+    const event = msg["event"] as Record<string, unknown> | undefined;
+    if (event && event["e"] === "executionReport") {
+      this.#opts.onExecutionReport(normalizeExecutionReport(event));
     }
   }
 }
