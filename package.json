@@ -10,8 +10,8 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "start": "npm run build && node dist/index.js",
-    "flatten": "node dist/flatten.js",
+    "start": "npm run build && node --env-file-if-exists=.env dist/index.js",
+    "flatten": "node --env-file-if-exists=.env dist/flatten.js",
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "audit": "npm audit"
   },
