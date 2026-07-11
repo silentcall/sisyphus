@@ -3,7 +3,8 @@
 .env.*
 !.env.example
 
-# Local state
+# Local state (deploy-specific; keep the .example committed instead)
+gridbot.config.json
 *.db
 *.db-wal
 *.db-shm

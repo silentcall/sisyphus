@@ -49,7 +49,21 @@ npm install
 cp .env.example .env   # then fill in your credentials
 ```
 
-Configuration reference: _to be written in build step 2 (`src/config.ts`)._ Defaults live in BUILD_SPEC.md Section 5; `useTestnet` defaults to `true`.
+Then create your deploy config:
+
+```sh
+cp gridbot.config.example.json gridbot.config.json
+```
+
+Edit `gridbot.config.json` and set **`lowerBound` / `upperBound`** around the current market price — they are the only required fields and have no defaults. Every other key is optional and falls back to the spec defaults (BUILD_SPEC.md Section 5). Unknown keys are rejected on purpose, so typos fail loudly instead of silently using a default.
+
+Validation refuses to start (listing *all* problems at once) if, among other things:
+
+- the grid step at the top of the range is less than `minSpacingFeeMultiple` × the round-trip fee — a grid tighter than this pays more in fees than it earns per cycle;
+- `numGrids × quotePerOrder` exceeds `totalQuoteCapital`;
+- bounds are missing, inverted, or any value is out of range.
+
+At startup the bot logs a 12-character **config fingerprint** so every run is attributable to an exact configuration. `useTestnet` defaults to `true`; going live is an explicit, deliberate edit.
 
 ## Running
 

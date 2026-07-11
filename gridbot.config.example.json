@@ -1,0 +1,11 @@
+{
+  "useTestnet": true,
+  "shadowMode": false,
+  "symbol": "BTCUSDT",
+  "lowerBound": 0,
+  "upperBound": 0,
+  "numGrids": 10,
+  "quotePerOrder": 10,
+  "totalQuoteCapital": 120,
+  "feePctPerSide": 0.001
+}

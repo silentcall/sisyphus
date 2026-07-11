@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "start": "npm run build && node dist/index.js",
     "flatten": "node dist/flatten.js",
-    "test": "npm run build && node --test dist/",
+    "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "audit": "npm audit"
   },
   "dependencies": {

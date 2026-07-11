@@ -1,0 +1,155 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  buildConfig,
+  configFingerprint,
+  loadCredentials,
+  ConfigError,
+  CONFIG_DEFAULTS,
+} from "./config.js";
+
+// A comfortably valid deploy config: step = 1000 = 1.67% of upperBound,
+// required spacing with defaults = 4 x 0.2% = 0.8%.
+const VALID = { lowerBound: 50000, upperBound: 60000 };
+
+function errorsOf(fn: () => unknown): readonly string[] {
+  try {
+    fn();
+  } catch (e) {
+    assert.ok(e instanceof ConfigError, `expected ConfigError, got ${e}`);
+    return e.errors;
+  }
+  assert.fail("expected ConfigError to be thrown");
+}
+
+test("valid minimal config gets spec defaults", () => {
+  const cfg = buildConfig(VALID);
+  assert.equal(cfg.useTestnet, true);
+  assert.equal(cfg.shadowMode, false);
+  assert.equal(cfg.symbol, "BTCUSDT");
+  assert.equal(cfg.numGrids, 10);
+  assert.equal(cfg.quotePerOrder, 10);
+  assert.equal(cfg.totalQuoteCapital, 120);
+  assert.equal(cfg.maxUnrealizedLossQuote, 30);
+  assert.equal(cfg.lowerBound, 50000);
+  assert.equal(cfg.upperBound, 60000);
+});
+
+test("config object is frozen (no runtime mutation of live-trading flags)", () => {
+  const cfg = buildConfig(VALID);
+  assert.throws(() => {
+    (cfg as { useTestnet: boolean }).useTestnet = false;
+  }, TypeError);
+  assert.equal(cfg.useTestnet, true);
+});
+
+test("bounds are required with a deploy-time hint", () => {
+  const errs = errorsOf(() => buildConfig({}));
+  assert.ok(errs.some((e) => e.startsWith("lowerBound is required")));
+  assert.ok(errs.some((e) => e.startsWith("upperBound is required")));
+});
+
+test("upperBound must exceed lowerBound", () => {
+  const errs = errorsOf(() => buildConfig({ lowerBound: 60000, upperBound: 50000 }));
+  assert.ok(errs.some((e) => e.includes("must be greater than lowerBound")));
+});
+
+test("unknown keys are rejected (typo protection)", () => {
+  const errs = errorsOf(() => buildConfig({ ...VALID, numGrid: 12 }));
+  assert.ok(errs.some((e) => e.includes('unknown config key "numGrid"')));
+});
+
+test("all errors are reported at once, not just the first", () => {
+  const errs = errorsOf(() =>
+    buildConfig({ lowerBound: -1, upperBound: 0, numGrids: 3.5, symbol: "btc" }),
+  );
+  assert.ok(errs.length >= 4, `expected >= 4 errors, got: ${errs.join(" | ")}`);
+});
+
+test("fee-aware spacing: too-tight grid refuses to start with explanatory message", () => {
+  // step = 100 = ~0.17% of 60000 < required 0.8%
+  const errs = errorsOf(() => buildConfig({ lowerBound: 59000, upperBound: 60000 }));
+  const msg = errs.find((e) => e.includes("fee-aware spacing violated"));
+  assert.ok(msg, `no spacing error in: ${errs.join(" | ")}`);
+  assert.ok(msg.includes("0.8000%"), "message must state the required percentage");
+  assert.ok(msg.includes("BNB"), "message must mention the BNB discount remedy");
+});
+
+test("fee-aware spacing: BNB discount fee loosens the requirement", () => {
+  // step 0.6% of upper: fails at 0.001/side (needs 0.8%), passes at 0.00075/side (needs 0.6%).
+  const bounds = { lowerBound: 94000, upperBound: 100000 }; // step 600 = 0.6% of 100000
+  assert.throws(() => buildConfig(bounds), ConfigError);
+  const cfg = buildConfig({ ...bounds, feePctPerSide: 0.00075 });
+  assert.equal(cfg.feePctPerSide, 0.00075);
+});
+
+test("capital cap: numGrids x quotePerOrder must fit totalQuoteCapital", () => {
+  const errs = errorsOf(() => buildConfig({ ...VALID, quotePerOrder: 15 })); // 10 x 15 = 150 > 120
+  assert.ok(errs.some((e) => e.includes("capital cap exceeded")));
+  // Raising the cap fixes it.
+  const cfg = buildConfig({ ...VALID, quotePerOrder: 15, totalQuoteCapital: 150 });
+  assert.equal(cfg.quotePerOrder, 15);
+});
+
+test("numGrids must be an integer >= 2", () => {
+  assert.ok(errorsOf(() => buildConfig({ ...VALID, numGrids: 0 })).some((e) => e.includes("numGrids")));
+  assert.ok(errorsOf(() => buildConfig({ ...VALID, numGrids: 7.5 })).some((e) => e.includes("integer")));
+});
+
+test("volBaselineMin must exceed volWindowMin", () => {
+  const errs = errorsOf(() => buildConfig({ ...VALID, volWindowMin: 60, volBaselineMin: 30 }));
+  assert.ok(errs.some((e) => e.includes("volBaselineMin")));
+});
+
+test("non-object input is rejected", () => {
+  assert.throws(() => buildConfig(null), ConfigError);
+  assert.throws(() => buildConfig([]), ConfigError);
+  assert.throws(() => buildConfig("useTestnet: true"), ConfigError);
+});
+
+test("fingerprint is stable across key order and changes with any value", () => {
+  const a = configFingerprint(buildConfig({ lowerBound: 50000, upperBound: 60000 }));
+  const b = configFingerprint(buildConfig({ upperBound: 60000, lowerBound: 50000 }));
+  const c = configFingerprint(buildConfig({ ...VALID, numGrids: 11 }));
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  assert.match(a, /^[0-9a-f]{12}$/);
+});
+
+test("credentials: happy path, telegram optional when disabled", () => {
+  const env = { BINANCE_API_KEY: "k", BINANCE_API_SECRET: "s" };
+  const creds = loadCredentials({ telegramEnabled: false }, env);
+  assert.equal(creds.apiKey, "k");
+  assert.equal(creds.telegramBotToken, null);
+});
+
+test("credentials: telegramEnabled requires token and chat id", () => {
+  const env = { BINANCE_API_KEY: "k", BINANCE_API_SECRET: "s" };
+  const errs = errorsOf(() => loadCredentials({ telegramEnabled: true }, env));
+  assert.ok(errs.some((e) => e.includes("TELEGRAM_BOT_TOKEN")));
+  assert.ok(errs.some((e) => e.includes("TELEGRAM_CHAT_ID")));
+});
+
+test("credentials: missing/blank vars are named but values never leak into errors", () => {
+  const secret = "SUPER-SECRET-VALUE";
+  const env = { BINANCE_API_KEY: "   ", BINANCE_API_SECRET: secret, TELEGRAM_BOT_TOKEN: secret };
+  try {
+    loadCredentials({ telegramEnabled: true }, env);
+    assert.fail("expected ConfigError");
+  } catch (e) {
+    assert.ok(e instanceof ConfigError);
+    assert.ok(e.message.includes("BINANCE_API_KEY"));
+    assert.ok(!e.message.includes(secret), "error message must not contain env values");
+  }
+});
+
+test("defaults object matches the spec Section 5 values", () => {
+  assert.equal(CONFIG_DEFAULTS.feePctPerSide, 0.001);
+  assert.equal(CONFIG_DEFAULTS.minSpacingFeeMultiple, 4);
+  assert.equal(CONFIG_DEFAULTS.volBaselineMin, 360);
+  assert.equal(CONFIG_DEFAULTS.emaPeriod, 200);
+  assert.equal(CONFIG_DEFAULTS.maxDailyLossQuote, 25);
+  assert.equal(CONFIG_DEFAULTS.staleDataHaltSec, 10);
+  assert.equal(CONFIG_DEFAULTS.useTestnet, true, "useTestnet must default to true — spec Section 5");
+});
