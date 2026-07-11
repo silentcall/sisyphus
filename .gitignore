@@ -1,0 +1,16 @@
+# Credentials — never commit. If a key ever lands in history: revoke and rotate immediately.
+.env
+.env.*
+!.env.example
+
+# Local state
+*.db
+*.db-wal
+*.db-shm
+
+# Build output and dependencies
+dist/
+node_modules/
+
+# Misc
+*.log

@@ -1,0 +1,85 @@
+# GridBot
+
+A self-hosted, fee-aware grid trading bot for **Binance Spot**, running on your own PC. Static-range grid, maker-only orders (`LIMIT_MAKER`), with a deterministic two-layer regime gate that pauses trading in hostile conditions and hard-halts on real danger.
+
+> **Honest framing**: this is a validation and learning project, not an income system. Grid trading harvests volatility and **loses money in strong trends**. The gate logic is deterministic risk management, not prediction. There is deliberately no martingale or double-down logic, and there never will be.
+
+Authoritative design document: [BUILD_SPEC.md](BUILD_SPEC.md).
+
+## Status
+
+Under construction, following the build order in BUILD_SPEC.md Section 10.
+
+- [x] 1. Scaffold (this commit)
+- [ ] 2. Config + validation
+- [ ] 3. Signed REST client + exchange filters
+- [ ] 4. Grid math + regime gate
+- [ ] 5. SQLite state + reconciliation + chaos test
+- [ ] 6. WebSocket streams
+- [ ] 7. Engine (replace-on-fill) + risk halts + Telegram alerts
+- [ ] 8. Flatten kill switch
+- [ ] 9. Ink dashboard
+- [ ] 10. End-to-end run on testnet
+
+## Requirements
+
+- Node.js ≥ 22
+- A Binance account (start on the [Spot Testnet](https://testnet.binance.vision) — the bot defaults to testnet and stays there until you explicitly flip it)
+
+## Creating your API key (read this before anything else)
+
+These steps are **non-negotiable**. A key created wrong is the single biggest risk in running this bot.
+
+1. **Testnet first.** Create a key at <https://testnet.binance.vision> and complete validation Phase 1 (see below) before you even think about a live key.
+2. When (and only when) you create a **live** key:
+   - Enable **Spot trading only**. Do not enable margin, futures, or transfers.
+   - **Withdrawals: DISABLED.** The bot never needs them; a leaked key must not be able to move funds off the exchange.
+   - **IP whitelist**: restrict the key to the public IP of the machine running GridBot. An un-whitelisted key is disabled by Binance after 90 days for good reason.
+3. Copy `.env.example` to `.env` and fill in the key and secret. `.env` is git-ignored from the first commit — keep it that way.
+4. If a key ever ends up in a commit, a log, or a paste: **revoke and rotate it immediately.** History rewriting is not sufficient.
+
+## Fees matter more than you think
+
+Every grid cycle pays two maker fees (buy + sell). At Binance's standard 0.10% per side that is 0.20% round trip — a meaningful bite out of a 1% grid step. **Enable the BNB fee discount** (hold a small BNB balance and turn on "Use BNB for fees"): 0.075% per side instead of 0.10%. The startup spacing check enforces that your grid step is at least `minSpacingFeeMultiple` × the round-trip fee, and will refuse to start otherwise.
+
+## Setup
+
+```sh
+npm install
+cp .env.example .env   # then fill in your credentials
+```
+
+Configuration reference: _to be written in build step 2 (`src/config.ts`)._ Defaults live in BUILD_SPEC.md Section 5; `useTestnet` defaults to `true`.
+
+## Running
+
+```sh
+npm start          # build and run the bot with the Ink dashboard
+npm run flatten    # standalone kill switch: cancel ALL open orders and exit.
+                   # Works even if the main process is dead.
+npm test           # unit tests
+```
+
+Dashboard keys: `k` twice within 3 s = kill switch (cancel all, halt). `q` = graceful shutdown (resting orders are left on the exchange — the screen says so).
+
+_Detailed run instructions to be completed in build steps 9–10._
+
+## Security posture
+
+- Credentials via environment variables only — never logged, never stored in the database, never in error messages.
+- **No inbound network surface**: no web server, no open ports, no remote control. Telegram is outbound-only notifications.
+- Exactly four pinned runtime dependencies (`better-sqlite3`, `ink`, `react`, `ws`), lockfile committed, `npm audit` run locally. No third-party Binance wrapper — signing is done directly with `node:crypto`.
+- Market data is trusted only from Binance's own endpoints and streams. No third-party feeds, no webhooks, no signal inputs.
+
+## Validation phases (promotion gates — do not skip)
+
+| Phase | Environment | Duration | What must pass |
+|---|---|---|---|
+| 1 | Binance Spot **Testnet** | 1–2 weeks | Full order lifecycle, clean kill/restart reconciliation ×10, all halt paths fire and alert |
+| 2 | **Shadow mode** on live data | 1 week | Realistic fill/gate statistics; gate goes red during a genuinely volatile period |
+| 3 | **Live micro** ($10 orders, ≤$120 total) | 4+ weeks | Zero reconciliation mismatches; honest net-of-fee accounting (profit not required — correctness is) |
+| 4 | Scaling discussion | — | Only after 1–3 pass. Separate decision. |
+
+## Disclaimer
+
+You run this at your own risk, with money you can afford to lose entirely. Nothing here is financial advice.
