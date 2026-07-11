@@ -1,0 +1,300 @@
+// Ink dashboard (BUILD_SPEC.md Section 6). Plain language, sentence case.
+// The component is a thin view over DashboardModel; all logic that matters
+// (kill-switch arming, range bar, grid rows) is exported and unit-tested.
+//
+// Keys: `k` twice within 3 s = kill switch (cancel all, halt).
+//       `q` = graceful shutdown — the engine stops and RESTING ORDERS STAY
+//       on the exchange; the footer says so explicitly.
+
+import React, { useEffect, useState } from "react";
+import { Box, Text, render, useInput, useStdin } from "ink";
+
+import type { OrderRow } from "./state.js";
+import type { EventRow } from "./state.js";
+
+// ---------------------------------------------------------------------------
+// View-model helpers (pure, tested)
+// ---------------------------------------------------------------------------
+
+/** Two `k` presses within windowMs fire the kill switch. */
+export class KillSwitchArmer {
+  #armedAt: number | null = null;
+  readonly #windowMs: number;
+  readonly #nowFn: () => number;
+
+  constructor(windowMs = 3000, nowFn: () => number = Date.now) {
+    this.#windowMs = windowMs;
+    this.#nowFn = nowFn;
+  }
+
+  get armed(): boolean {
+    return this.#armedAt !== null && this.#nowFn() - this.#armedAt <= this.#windowMs;
+  }
+
+  press(): "armed" | "fired" {
+    if (this.armed) {
+      this.#armedAt = null;
+      return "fired";
+    }
+    this.#armedAt = this.#nowFn();
+    return "armed";
+  }
+
+  disarm(): void {
+    this.#armedAt = null;
+  }
+}
+
+/** ASCII position bar: where price sits inside [lower, upper], clamped. */
+export function rangeBar(lower: number, upper: number, price: number, innerWidth = 21): string {
+  const pos = upper > lower ? Math.min(Math.max((price - lower) / (upper - lower), 0), 1) : 0;
+  const idx = Math.round(pos * (innerWidth - 1));
+  const cells = Array.from({ length: innerWidth }, (_, i) => (i === idx ? "|" : "-"));
+  return `[${cells.join("")}]`;
+}
+
+export interface LevelRowView {
+  index: number;
+  price: string;
+  side: "BUY" | "SELL" | null;
+  status: string | null;
+}
+
+/** Grid table rows, TOP level first, with the resting open order per level. */
+export function levelRows(prices: readonly string[], openOrders: readonly OrderRow[]): LevelRowView[] {
+  const rows: LevelRowView[] = [];
+  for (let i = prices.length - 1; i >= 0; i--) {
+    const order = openOrders.find((o) => o.level === i);
+    rows.push({
+      index: i,
+      price: prices[i]!,
+      side: order?.side ?? null,
+      status: order?.status ?? null,
+    });
+  }
+  return rows;
+}
+
+export function fmtPnl(n: number): string {
+  return `${n >= 0 ? "+" : ""}${n.toFixed(4)}`;
+}
+
+export function fmtClock(ts: number): string {
+  return new Date(ts).toISOString().slice(11, 19);
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard model + component
+// ---------------------------------------------------------------------------
+
+export interface DashboardModel {
+  mode: "TESTNET" | "LIVE" | "SHADOW";
+  symbol: string;
+  bid: number;
+  ask: number;
+  lowerBound: number;
+  upperBound: number;
+  apiWeight: number | null;
+  gate: { green: boolean; reasons: string[] };
+  halted: boolean;
+  haltReason: string | null;
+  buysPaused: string | null;
+  levels: LevelRowView[];
+  perf: {
+    cyclesToday: number;
+    pnlToday: number;
+    cyclesAll: number;
+    pnlAll: number;
+    unrealized: number;
+    unrealizedLimit: number;
+    inventoryBase: number;
+  };
+  events: EventRow[];
+  killArmed: boolean;
+}
+
+export interface DashboardProps {
+  model: DashboardModel;
+  onKillPress: () => void;
+  onQuit: () => void;
+}
+
+const MODE_COLOR: Record<DashboardModel["mode"], string> = {
+  TESTNET: "yellow",
+  LIVE: "red",
+  SHADOW: "cyan",
+};
+
+export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React.ReactElement {
+  // Raw mode is unavailable when stdin is piped (headless runs) — keys off there.
+  const { isRawModeSupported } = useStdin();
+  useInput(
+    (input) => {
+      if (input === "k") onKillPress();
+      if (input === "q") onQuit();
+    },
+    // ink checks `isActive === false` strictly, and isRawModeSupported is
+    // stdin.isTTY, which is undefined (not false) on a non-TTY — coerce.
+    { isActive: isRawModeSupported === true },
+  );
+
+  const mid = model.bid > 0 && model.ask > 0 ? (model.bid + model.ask) / 2 : 0;
+
+  return (
+    <Box flexDirection="column">
+      {/* Status */}
+      <Box borderStyle="round" paddingX={1} gap={2}>
+        <Text backgroundColor={MODE_COLOR[model.mode]} color="black" bold>
+          {` ${model.mode} `}
+        </Text>
+        <Text bold>{model.symbol}</Text>
+        <Text>price {mid > 0 ? mid.toFixed(2) : "…"}</Text>
+        <Text dimColor>
+          {model.lowerBound} {rangeBar(model.lowerBound, model.upperBound, mid)} {model.upperBound}
+        </Text>
+        <Text dimColor>weight {model.apiWeight ?? "…"}</Text>
+      </Box>
+
+      {/* Gate / halt */}
+      <Box borderStyle="round" paddingX={1} flexDirection="column">
+        {model.halted ? (
+          <Text color="red" bold>
+            HALTED — {model.haltReason ?? "unknown reason"} (manual restart required)
+          </Text>
+        ) : model.gate.green ? (
+          <Text color="green" bold>
+            Trading — all gate checks green
+          </Text>
+        ) : (
+          <Box flexDirection="column">
+            <Text color="red" bold>
+              Paused — new orders blocked
+            </Text>
+            {model.gate.reasons.map((r) => (
+              <Text key={r} color="red">
+                {"  · "}
+                {r}
+              </Text>
+            ))}
+          </Box>
+        )}
+        {model.buysPaused !== null && !model.halted && (
+          <Text color="yellow">buys paused: {model.buysPaused}</Text>
+        )}
+      </Box>
+
+      <Box gap={1}>
+        {/* Grid */}
+        <Box borderStyle="round" paddingX={1} flexDirection="column" minWidth={34}>
+          <Text bold>Grid</Text>
+          {model.levels.map((l) => {
+            // Marker on the highest level at or below current mid price.
+            const isNearPrice =
+              mid > 0 && l.index === (model.levels.find((x) => Number(x.price) <= mid)?.index ?? -1);
+            return (
+              <Text key={l.index}>
+                <Text dimColor>{`L${String(l.index).padStart(2, " ")} `}</Text>
+                {l.price.padStart(10, " ")}{" "}
+                {l.side === null ? (
+                  <Text dimColor>—</Text>
+                ) : (
+                  <>
+                    <Text color={l.side === "BUY" ? "green" : "cyan"}>{l.side}</Text>
+                    <Text dimColor> {l.status === "PARTIALLY_FILLED" ? "PARTIAL" : l.status}</Text>
+                  </>
+                )}
+                {isNearPrice && <Text color="yellow"> ← price</Text>}
+              </Text>
+            );
+          })}
+        </Box>
+
+        <Box flexDirection="column" flexGrow={1}>
+          {/* Performance */}
+          <Box borderStyle="round" paddingX={1} flexDirection="column">
+            <Text bold>Performance</Text>
+            <Text>
+              today: {model.perf.cyclesToday} cycles, PnL{" "}
+              <Text color={model.perf.pnlToday >= 0 ? "green" : "red"}>{fmtPnl(model.perf.pnlToday)}</Text>{" "}
+              (net of actual fees)
+            </Text>
+            <Text>
+              all-time: {model.perf.cyclesAll} cycles, PnL{" "}
+              <Text color={model.perf.pnlAll >= 0 ? "green" : "red"}>{fmtPnl(model.perf.pnlAll)}</Text>
+            </Text>
+            <Text>
+              unrealized:{" "}
+              <Text color={model.perf.unrealized >= 0 ? "green" : "red"}>{fmtPnl(model.perf.unrealized)}</Text>{" "}
+              on {model.perf.inventoryBase.toFixed(8)} base
+              <Text dimColor> (halt at -{model.perf.unrealizedLimit})</Text>
+            </Text>
+          </Box>
+
+          {/* Events */}
+          <Box borderStyle="round" paddingX={1} flexDirection="column" flexGrow={1}>
+            <Text bold>Events</Text>
+            {model.events.length === 0 && <Text dimColor>none yet</Text>}
+            {model.events.map((e) => (
+              <Text key={e.id} wrap="truncate-end">
+                <Text dimColor>{fmtClock(e.ts)} </Text>
+                <Text color="magenta">{e.kind}</Text> {e.message}
+              </Text>
+            ))}
+          </Box>
+        </Box>
+      </Box>
+
+      {/* Keys */}
+      <Box paddingX={1}>
+        {model.killArmed ? (
+          <Text backgroundColor="red" color="white" bold>
+            {" kill switch armed — press k again within 3 s to cancel ALL orders and halt "}
+          </Text>
+        ) : (
+          <Text dimColor>
+            k k = kill switch (cancel all orders, halt) · q = quit — engine stops, resting orders
+            STAY on the exchange
+          </Text>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Runner
+// ---------------------------------------------------------------------------
+
+export interface DashboardHandle {
+  refresh: () => void;
+  unmount: () => void;
+  waitUntilExit: () => Promise<void>;
+}
+
+export function startDashboard(opts: {
+  getModel: () => DashboardModel;
+  onKillPress: () => void;
+  onQuit: () => void;
+  refreshMs?: number;
+}): DashboardHandle {
+  let forceRefresh: (() => void) | null = null;
+
+  function Root(): React.ReactElement {
+    const [model, setModel] = useState(opts.getModel);
+    useEffect(() => {
+      forceRefresh = () => setModel(opts.getModel());
+      const t = setInterval(forceRefresh, opts.refreshMs ?? 500);
+      return () => clearInterval(t);
+    }, []);
+    return <Dashboard model={model} onKillPress={opts.onKillPress} onQuit={opts.onQuit} />;
+  }
+
+  const instance = render(<Root />, { exitOnCtrlC: false });
+  return {
+    refresh: () => forceRefresh?.(),
+    unmount: () => instance.unmount(),
+    waitUntilExit: async () => {
+      await instance.waitUntilExit();
+    },
+  };
+}
