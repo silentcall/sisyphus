@@ -41,10 +41,13 @@ Evaluated continuously from live 1m klines + bookTicker. ALL must be green to pl
 | Trend filter | EMA(200, 1m) slope over last hour; RED if abs slope > 0.8%/h (grids lose in trends) |
 | Warm-up | RED until baseline window has enough candles |
 
+> **Scope note**: Layer 1 blocks *new* order placement only. The pre-placed buy ladder still rests on the book and can fill during a downtrend — this is inherent to grid trading (canceling resting orders would defeat the strategy). The trend filter prevents *re-arming* into a trend; it does not prevent the first leg down. The unrealized-loss halt in Layer 2 is the backstop for sustained adverse fills.
+
 ### Layer 2 — Hard halts (cancel-all + stop + alert; manual restart required)
 | Trigger | Action |
 |---|---|
 | Realized daily loss ≥ `maxDailyLossQuote` | halt |
+| Unrealized loss on bot-held inventory ≥ `maxUnrealizedLossQuote` (mark-to-market of base quantity the bot bought and still holds, vs its actual cost) | halt — cancel-all + stop, but **never** market-sell inventory to "get flat"; disposal after a halt is a manual decision |
 | Price closes outside [lowerBound, upperBound] | halt (pause-buys-only mode is a config option) |
 | Market data stale > 10 s | halt — never trade blind on stale prices |
 | Reconciliation mismatch that can't be mechanically repaired | halt — never guess and continue |
@@ -91,6 +94,13 @@ gridbot/
 
 **Client order IDs are deterministic and self-describing**: `g<generation>_<B|S>_L<level>_<suffix>`. After a crash, any order found on the exchange is instantly attributable to a grid level — reconciliation never guesses ownership.
 
+**LIMIT_MAKER rejection handling (paired orders)**: when a paired order is rejected because it would immediately match (price has already moved past the intended level — e.g. a BUY fills at level `i` and price spikes above `i+1` before the paired SELL is placed), apply this deterministic repricing rule:
+
+1. Reprice to the **nearest unoccupied grid level in the favorable direction**: for a SELL, the nearest level strictly above the current best ask; for a BUY, the nearest level strictly below the current best bid. This preserves maker-only economics and never reduces the pair's profit (the sell moves up, the buy moves down — both strictly better than intended).
+2. If that placement is also rejected (price raced again), retry step 1 with short backoff up to 5 attempts.
+3. If no placeable level exists inside `[lowerBound, upperBound]`, or attempts are exhausted, hold the pairing in DB state `PENDING_PAIR` (quantity + cost basis preserved) and retry on each price tick; alert via Telegram if still unplaced after 5 minutes. Note that price outside the range triggers the Layer-2 range-exit halt independently.
+4. **Never** fall back to a taker or MARKET order to force the pairing. Every reprice is logged with intended level, actual level, and reason.
+
 **Write-ahead ordering**: record an order in SQLite with status `PENDING_NEW` *before* the API call; update from the response and from executionReports. This makes crash windows detectable.
 
 **Startup sequence (index.ts), in this exact order**:
@@ -134,6 +144,7 @@ spikeCandlePct: 1.5 / spikeCooldownMin: 15
 spreadMaxRatio: 3.0
 emaPeriod: 200 / emaSlopeMaxPct: 0.8
 maxDailyLossQuote: 25
+maxUnrealizedLossQuote: 30 // mark-to-market loss on bot-held inventory; Layer-2 halt
 staleDataHaltSec: 10
 telegramEnabled: true
 ```
@@ -146,7 +157,7 @@ Panels, plain language, sentence case:
 - **Status**: TESTNET/LIVE/SHADOW badge, symbol, current price, position inside range (simple bar), API weight used.
 - **Gate**: GREEN "Trading" or RED "Paused" with the exact reason strings from the regime gate (e.g. "spike cooldown: 12.3 min remaining").
 - **Grid**: table of levels with resting order side/status per level.
-- **Performance**: cycles completed today, realized PnL today (net of actual fees), all-time cycles and PnL.
+- **Performance**: cycles completed today, realized PnL today (net of actual fees), all-time cycles and PnL, **unrealized PnL on bot-held inventory (mark-to-market vs actual cost, with distance to `maxUnrealizedLossQuote`)**.
 - **Events**: last ~10 events (fills, gate transitions, backoffs, alerts).
 - **Keys**: `k` = kill switch (cancel all open orders, halt, confirm with a second `k` within 3 s). `q` = quit UI (engine keeps running is NOT allowed — quit means graceful shutdown leaving resting orders, clearly stated on screen).
 
@@ -163,7 +174,7 @@ Panels, plain language, sentence case:
 
 ## 8. Testing requirements
 
-- Unit tests (node:test is fine): filter rounding edge cases (qty rounding under minNotional), grid level math, fee-spacing validation, clientOrderId parse round-trip, regime gate transitions with synthetic candle sequences (calm → spike → cooldown → recovery), PnL math with partial fills.
+- Unit tests (node:test is fine): filter rounding edge cases (qty rounding under minNotional), grid level math, fee-spacing validation, clientOrderId parse round-trip, regime gate transitions with synthetic candle sequences (calm → spike → cooldown → recovery), PnL math with partial fills, paired-order rejection repricing (synthetic price-jump scenarios: sell repriced up, buy repriced down, no placeable level → `PENDING_PAIR`), unrealized-loss halt trigger math.
 - Chaos test script: kill the process at random points during simulated fills; restart; assert reconciliation restores a consistent state or halts loudly. This is the most important test in the project.
 
 ## 9. Validation phases — promotion gates (do not skip)
