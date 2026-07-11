@@ -70,7 +70,10 @@ At startup the bot logs a 12-character **config fingerprint** so every run is at
 ## Running
 
 ```sh
-npm start          # build and run the bot with the Ink dashboard
+npm start          # the GridBot app: a menu for Setup / Start / Flatten / Events —
+                   # nothing to remember, arrow keys + Enter
+npm run bot        # run the trading engine directly (dashboard in a TTY,
+                   # headless logs otherwise — e.g. under nohup)
 npm run flatten    # standalone kill switch: cancel ALL open orders and exit.
                    # Works even if the main process is dead.
 npm test           # unit tests + chaos suite
