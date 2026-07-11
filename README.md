@@ -40,14 +40,20 @@ Every grid cycle pays two maker fees (buy + sell). At Binance's standard 0.10% p
 
 ## Setup
 
+The interactive wizard asks for everything (mode, symbol, grid range with a
+suggestion from the live price, sizes, fees, Telegram, API keys with hidden
+input), validates with the same rules the bot enforces at startup, and writes
+`gridbot.config.json` + `.env` (created with 0600 permissions):
+
 ```sh
 npm install
-cp .env.example .env   # then fill in your credentials
+npm run setup
 ```
 
-Then create your deploy config:
+Prefer doing it by hand? The equivalent is:
 
 ```sh
+cp .env.example .env   # then fill in your credentials
 cp gridbot.config.example.json gridbot.config.json
 ```
 

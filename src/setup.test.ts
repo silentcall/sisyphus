@@ -1,0 +1,172 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { suggestBounds, renderEnv, runSetup, type SetupIO } from "./setup.js";
+import { buildConfig } from "./config.js";
+
+test("suggestBounds: tidy ±5% range that passes the bot's own validation", () => {
+  const { lower, upper } = suggestBounds(64265);
+  assert.equal(lower, 61000);
+  assert.equal(upper, 67500);
+  // The suggestion must be a startable config out of the box.
+  const cfg = buildConfig({ lowerBound: lower, upperBound: upper });
+  assert.equal(cfg.lowerBound, 61000);
+});
+
+test("suggestBounds scales with price magnitude", () => {
+  const btc = suggestBounds(100000);
+  assert.equal((btc.upper - btc.lower) % 500, 0, "BTC-scale prices round to 500s");
+  const small = suggestBounds(2.51);
+  assert.ok(small.lower < 2.51 && small.upper > 2.51);
+  assert.ok(Math.abs(small.lower / 0.05 - Math.round(small.lower / 0.05)) < 1e-9, "small prices round to 0.05s");
+  assert.throws(() => suggestBounds(0));
+  assert.throws(() => suggestBounds(NaN));
+});
+
+test("renderEnv writes exactly the four expected variables", () => {
+  const env = renderEnv({
+    apiKey: "KEY123", apiSecret: "SEC456",
+    telegramBotToken: "12:tok", telegramChatId: "777",
+  });
+  assert.ok(env.split("\n")[0]!.startsWith("#"), "leads with the never-commit warning");
+  assert.ok(env.includes("BINANCE_API_KEY=KEY123"));
+  assert.ok(env.includes("BINANCE_API_SECRET=SEC456"));
+  assert.ok(env.includes("TELEGRAM_BOT_TOKEN=12:tok"));
+  assert.ok(env.includes("TELEGRAM_CHAT_ID=777"));
+  assert.ok(env.endsWith("\n"), "trailing newline for --env-file parsing");
+});
+
+test("renderEnv: absent telegram values become empty, not 'null'", () => {
+  const env = renderEnv({ apiKey: "k", apiSecret: "s" });
+  assert.ok(env.includes("TELEGRAM_BOT_TOKEN=\n"));
+  assert.ok(!env.includes("null") && !env.includes("undefined"));
+});
+
+// ---------------------------------------------------------------------------
+// Full wizard flow with scripted I/O
+// ---------------------------------------------------------------------------
+
+interface ScriptedIO extends SetupIO {
+  output: string[];
+  written: Map<string, { content: string; mode?: number }>;
+}
+
+/** Answers are matched by prompt substring; unmatched prompts take the default. */
+function scriptedIO(opts: {
+  answers?: Record<string, string>;
+  secrets?: string[];
+  mid?: number | null;
+  existingFiles?: string[];
+}): ScriptedIO {
+  const secrets = [...(opts.secrets ?? [])];
+  const written = new Map<string, { content: string; mode?: number }>();
+  const output: string[] = [];
+  return {
+    output,
+    written,
+    ask: async (question, def) => {
+      for (const [needle, answer] of Object.entries(opts.answers ?? {})) {
+        if (question.includes(needle)) return answer;
+      }
+      return def ?? "";
+    },
+    askSecret: async () => secrets.shift() ?? "",
+    out: (line) => output.push(line),
+    fetchMid: async () => {
+      if (opts.mid === null || opts.mid === undefined) throw new Error("no price feed");
+      return opts.mid;
+    },
+    fileExists: (p) => (opts.existingFiles ?? []).includes(p),
+    writeFile: (path, content, mode) => {
+      written.set(path, { content, mode });
+    },
+  };
+}
+
+test("wizard happy path: defaults + suggested bounds -> valid config and 0600 .env", async () => {
+  const io = scriptedIO({
+    answers: { "Shadow mode": "y" },
+    secrets: ["my-key", "my-secret"],
+    mid: 64265,
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+
+  const config = JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>;
+  assert.equal(config["useTestnet"], true);
+  assert.equal(config["shadowMode"], true);
+  assert.equal(config["lowerBound"], 61000);
+  assert.equal(config["upperBound"], 67500);
+  assert.equal(config["telegramEnabled"], false);
+  assert.doesNotThrow(() => buildConfig(config), "written config must start the bot");
+
+  const env = io.written.get(".env")!;
+  assert.equal(env.mode, 0o600);
+  assert.ok(env.content.includes("BINANCE_API_KEY=my-key"));
+  assert.ok(!io.output.join("\n").includes("my-secret"), "secrets never appear in wizard output");
+});
+
+test("wizard refuses live trading without the typed confirmation", async () => {
+  const io = scriptedIO({
+    answers: { "Use the Binance Spot TESTNET": "n", 'Type "LIVE"': "yes please" },
+    mid: 64265,
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "aborted");
+  assert.equal(io.written.size, 0, "nothing written on abort");
+});
+
+test("wizard accepts live trading only with the exact confirmation", async () => {
+  const io = scriptedIO({
+    answers: { "Use the Binance Spot TESTNET": "n", 'Type "LIVE"': "LIVE" },
+    secrets: ["k", "s"],
+    mid: 64265,
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+  const config = JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>;
+  assert.equal(config["useTestnet"], false);
+});
+
+test("wizard refuses a config the bot would refuse, writing nothing", async () => {
+  const io = scriptedIO({
+    answers: { "Grid lower bound": "64000", "Grid upper bound": "64500" }, // spacing violation
+    secrets: ["k", "s"],
+    mid: 64265,
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "refused");
+  assert.ok(result.status === "refused" && result.errors.some((e) => e.includes("fee-aware spacing")));
+  assert.equal(io.written.size, 0);
+});
+
+test("wizard keeps an existing .env untouched when asked to", async () => {
+  const io = scriptedIO({
+    answers: { ".env already exists": "y" },
+    mid: 64265,
+    existingFiles: [".env"],
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+  assert.equal(result.status === "written" && result.envWritten, false);
+  assert.ok(io.written.has("gridbot.config.json"));
+  assert.ok(!io.written.has(".env"));
+});
+
+test("wizard aborts on empty credentials instead of writing a broken .env", async () => {
+  const io = scriptedIO({ secrets: ["", ""], mid: 64265 });
+  const result = await runSetup(io);
+  assert.equal(result.status, "aborted");
+  assert.equal(io.written.size, 0);
+});
+
+test("price feed failure falls back to manual bounds", async () => {
+  const io = scriptedIO({
+    answers: { "Grid lower bound": "61000", "Grid upper bound": "67500" },
+    secrets: ["k", "s"],
+    mid: null,
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+  assert.ok(io.output.some((l) => l.includes("could not fetch")));
+});
