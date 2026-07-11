@@ -1,0 +1,287 @@
+// SQLite persistence: orders, cycles (PnL), meta, events (BUILD_SPEC.md Section 4).
+// WAL mode + synchronous=FULL: every committed write survives a process kill.
+//
+// Write-ahead ordering contract: an order row is inserted with status
+// PENDING_NEW *before* the REST call is made, then updated from the response
+// and from executionReports. Every crash window is therefore detectable by
+// reconciliation.
+
+import Database from "better-sqlite3";
+
+export type OrderStatus =
+  | "PENDING_NEW" // written ahead of the REST call
+  | "NEW"
+  | "PARTIALLY_FILLED"
+  | "FILLED"
+  | "CANCELED"
+  | "REJECTED"
+  | "EXPIRED";
+
+export const OPEN_STATUSES: readonly OrderStatus[] = ["PENDING_NEW", "NEW", "PARTIALLY_FILLED"];
+
+export function isOpenStatus(s: string): boolean {
+  return (OPEN_STATUSES as readonly string[]).includes(s);
+}
+
+export interface OrderRow {
+  clientOrderId: string;
+  exchangeOrderId: number | null;
+  symbol: string;
+  side: "BUY" | "SELL";
+  generation: number;
+  level: number;
+  price: string;
+  origQty: string;
+  executedQty: string;
+  cummulativeQuoteQty: string;
+  status: OrderStatus;
+  /** The other half of the replace-on-fill pair, once known. */
+  pairClientOrderId: string | null;
+  /** Actual fees for this order so far, converted to quote currency. */
+  feeQuote: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CycleRow {
+  id: number;
+  generation: number;
+  level: number;
+  qty: string;
+  buyClientOrderId: string;
+  sellClientOrderId: string;
+  buyQuote: number;
+  sellQuote: number;
+  feeQuote: number;
+  pnlQuote: number;
+  closedAt: number;
+}
+
+export interface EventRow {
+  id: number;
+  ts: number;
+  kind: string;
+  message: string;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS orders (
+  clientOrderId       TEXT PRIMARY KEY,
+  exchangeOrderId     INTEGER,
+  symbol              TEXT NOT NULL,
+  side                TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
+  generation          INTEGER NOT NULL,
+  level               INTEGER NOT NULL,
+  price               TEXT NOT NULL,
+  origQty             TEXT NOT NULL,
+  executedQty         TEXT NOT NULL DEFAULT '0',
+  cummulativeQuoteQty TEXT NOT NULL DEFAULT '0',
+  status              TEXT NOT NULL,
+  pairClientOrderId   TEXT,
+  feeQuote            REAL NOT NULL DEFAULT 0,
+  createdAt           INTEGER NOT NULL,
+  updatedAt           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
+
+CREATE TABLE IF NOT EXISTS cycles (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  generation        INTEGER NOT NULL,
+  level             INTEGER NOT NULL,
+  qty               TEXT NOT NULL,
+  buyClientOrderId  TEXT NOT NULL,
+  sellClientOrderId TEXT NOT NULL,
+  buyQuote          REAL NOT NULL,
+  sellQuote         REAL NOT NULL,
+  feeQuote          REAL NOT NULL,
+  pnlQuote          REAL NOT NULL,
+  closedAt          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cycles_closedAt ON cycles (closedAt);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts      INTEGER NOT NULL,
+  kind    TEXT NOT NULL,
+  message TEXT NOT NULL
+);
+`;
+
+export class GridStore {
+  readonly #db: Database.Database;
+
+  constructor(path: string) {
+    this.#db = new Database(path);
+    this.#db.pragma("journal_mode = WAL");
+    this.#db.pragma("synchronous = FULL");
+    this.#db.exec(SCHEMA);
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  get journalMode(): string {
+    const r = this.#db.pragma("journal_mode") as { journal_mode: string }[];
+    return r[0]?.journal_mode ?? "unknown";
+  }
+
+  /** Run several writes atomically (better-sqlite3 transactions are synchronous). */
+  transaction<T>(fn: () => T): T {
+    return this.#db.transaction(fn)();
+  }
+
+  // ---- orders ----
+
+  /** WRITE-AHEAD: call BEFORE the REST placement call. */
+  recordPendingNew(o: {
+    clientOrderId: string;
+    symbol: string;
+    side: "BUY" | "SELL";
+    generation: number;
+    level: number;
+    price: string;
+    origQty: string;
+    pairClientOrderId?: string | null;
+    now?: number;
+  }): void {
+    const now = o.now ?? Date.now();
+    this.#db
+      .prepare(
+        `INSERT INTO orders (clientOrderId, symbol, side, generation, level, price, origQty,
+                             status, pairClientOrderId, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_NEW', ?, ?, ?)`,
+      )
+      .run(o.clientOrderId, o.symbol, o.side, o.generation, o.level, o.price, o.origQty,
+        o.pairClientOrderId ?? null, now, now);
+  }
+
+  /** Placement response arrived: PENDING_NEW -> NEW (no-op if an executionReport got there first). */
+  ackOrder(clientOrderId: string, exchangeOrderId: number, now = Date.now()): boolean {
+    const r = this.#db
+      .prepare(
+        `UPDATE orders SET exchangeOrderId = ?, status = 'NEW', updatedAt = ?
+         WHERE clientOrderId = ? AND status = 'PENDING_NEW'`,
+      )
+      .run(exchangeOrderId, now, clientOrderId);
+    return r.changes > 0;
+  }
+
+  /**
+   * Apply an executionReport (or reconciliation result). Exchange is the source
+   * of truth: cumulative quantities are SET, fees are ACCUMULATED.
+   * Returns false when no such row exists (caller decides whether to adopt).
+   */
+  applyExecution(r: {
+    clientOrderId: string;
+    status: OrderStatus;
+    executedQty: string;
+    cummulativeQuoteQty: string;
+    exchangeOrderId?: number;
+    feeQuoteDelta?: number;
+    now?: number;
+  }): boolean {
+    const res = this.#db
+      .prepare(
+        `UPDATE orders SET
+           status = ?, executedQty = ?, cummulativeQuoteQty = ?,
+           exchangeOrderId = COALESCE(?, exchangeOrderId),
+           feeQuote = feeQuote + ?, updatedAt = ?
+         WHERE clientOrderId = ?`,
+      )
+      .run(r.status, r.executedQty, r.cummulativeQuoteQty, r.exchangeOrderId ?? null,
+        r.feeQuoteDelta ?? 0, r.now ?? Date.now(), r.clientOrderId);
+    return res.changes > 0;
+  }
+
+  /** Terminal close without fill data (e.g. PENDING_NEW that never reached the exchange). */
+  closeOrder(clientOrderId: string, status: OrderStatus, now = Date.now()): boolean {
+    const r = this.#db
+      .prepare(`UPDATE orders SET status = ?, updatedAt = ? WHERE clientOrderId = ?`)
+      .run(status, now, clientOrderId);
+    return r.changes > 0;
+  }
+
+  setPair(clientOrderId: string, pairClientOrderId: string, now = Date.now()): void {
+    this.#db
+      .prepare(`UPDATE orders SET pairClientOrderId = ?, updatedAt = ? WHERE clientOrderId = ?`)
+      .run(pairClientOrderId, now, clientOrderId);
+  }
+
+  /** Reconciliation: an exchange order matching our ID scheme that we have no row for. */
+  adoptOrder(o: Omit<OrderRow, "feeQuote" | "createdAt" | "updatedAt"> & { now?: number }): void {
+    const now = o.now ?? Date.now();
+    this.#db
+      .prepare(
+        `INSERT INTO orders (clientOrderId, exchangeOrderId, symbol, side, generation, level, price,
+                             origQty, executedQty, cummulativeQuoteQty, status, pairClientOrderId,
+                             createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(o.clientOrderId, o.exchangeOrderId, o.symbol, o.side, o.generation, o.level, o.price,
+        o.origQty, o.executedQty, o.cummulativeQuoteQty, o.status, o.pairClientOrderId, now, now);
+  }
+
+  getOrder(clientOrderId: string): OrderRow | undefined {
+    return this.#db.prepare(`SELECT * FROM orders WHERE clientOrderId = ?`).get(clientOrderId) as
+      | OrderRow
+      | undefined;
+  }
+
+  openOrders(): OrderRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM orders WHERE status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED') ORDER BY createdAt`)
+      .all() as OrderRow[];
+  }
+
+  ordersByStatus(status: OrderStatus): OrderRow[] {
+    return this.#db.prepare(`SELECT * FROM orders WHERE status = ? ORDER BY createdAt`).all(status) as OrderRow[];
+  }
+
+  // ---- cycles / PnL ----
+
+  recordCycle(c: Omit<CycleRow, "id">): void {
+    this.#db
+      .prepare(
+        `INSERT INTO cycles (generation, level, qty, buyClientOrderId, sellClientOrderId,
+                             buyQuote, sellQuote, feeQuote, pnlQuote, closedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(c.generation, c.level, c.qty, c.buyClientOrderId, c.sellClientOrderId,
+        c.buyQuote, c.sellQuote, c.feeQuote, c.pnlQuote, c.closedAt);
+  }
+
+  /** Realized PnL and cycle count since a timestamp (risk.ts derives "today" from this). */
+  realizedSince(sinceMs: number): { pnlQuote: number; cycles: number } {
+    const r = this.#db
+      .prepare(`SELECT COALESCE(SUM(pnlQuote), 0) AS pnlQuote, COUNT(*) AS cycles FROM cycles WHERE closedAt >= ?`)
+      .get(sinceMs) as { pnlQuote: number; cycles: number };
+    return r;
+  }
+
+  // ---- meta / events ----
+
+  setMeta(key: string, value: string): void {
+    this.#db
+      .prepare(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .run(key, value);
+  }
+
+  getMeta(key: string): string | undefined {
+    const r = this.#db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: string } | undefined;
+    return r?.value;
+  }
+
+  addEvent(kind: string, message: string, ts = Date.now()): void {
+    this.#db.prepare(`INSERT INTO events (ts, kind, message) VALUES (?, ?, ?)`).run(ts, kind, message);
+  }
+
+  recentEvents(limit = 10): EventRow[] {
+    return this.#db.prepare(`SELECT * FROM events ORDER BY id DESC LIMIT ?`).all(limit) as EventRow[];
+  }
+}
