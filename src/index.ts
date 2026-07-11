@@ -1,6 +1,457 @@
-// GridBot entry point.
-// Placeholder until build step 10 (BUILD_SPEC.md Section 10) wires the startup sequence.
-// Exists now only so the scaffold's build/start scripts are verifiable under strict tsc.
+// GridBot entry point: the startup sequence from BUILD_SPEC.md Section 4, in
+// exactly that order, plus the two OrderGateway implementations (real REST and
+// shadow). Refuses to start on any validation error; halts rather than guesses.
 
-console.log("GridBot: not implemented yet — scaffold only (build step 1 of 10).");
-process.exit(1);
+import { pathToFileURL } from "node:url";
+
+import { loadConfigFile, loadCredentials, configFingerprint, ConfigError, type GridBotConfig } from "./config.js";
+import { BinanceRest, BinanceApiError } from "./binanceRest.js";
+import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
+import { RegimeGate, type Candle } from "./regime.js";
+import { GridStore } from "./state.js";
+import { reconcile, formatReconcileReport, type ExchangeOrder, type ExchangeView } from "./reconcile.js";
+import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
+import { Engine, WouldMatchRejection, type OrderGateway } from "./engine.js";
+import { RiskMonitor, utcMidnight } from "./risk.js";
+import { TelegramAlerts } from "./alerts.js";
+import { startDashboard, levelRows, KillSwitchArmer, type DashboardModel, type DashboardHandle } from "./ui.js";
+
+// ---------------------------------------------------------------------------
+// Helpers (exported for tests)
+// ---------------------------------------------------------------------------
+
+/** GET /api/v3/klines rows -> Candles (openTime, open, high, low, close). */
+export function parseKlines(raw: unknown): Candle[] {
+  if (!Array.isArray(raw)) throw new Error("unexpected klines response shape");
+  return raw.map((row) => {
+    const r = row as unknown[];
+    return {
+      openTime: Number(r[0]),
+      open: Number(r[1]),
+      high: Number(r[2]),
+      low: Number(r[3]),
+      close: Number(r[4]),
+    };
+  });
+}
+
+/** Startup step 4: price must sit inside the range with at least one grid step of margin. */
+export function rangeMarginViolation(config: GridBotConfig, price: number): string | null {
+  const step = (config.upperBound - config.lowerBound) / config.numGrids;
+  if (price < config.lowerBound + step || price > config.upperBound - step) {
+    return (
+      `current price ${price} is not inside [${config.lowerBound}, ${config.upperBound}] ` +
+      `with at least one grid step (${step.toFixed(2)}) of margin — recenter the grid in gridbot.config.json`
+    );
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Real REST gateway
+// ---------------------------------------------------------------------------
+
+export class RestGateway implements OrderGateway {
+  readonly #rest: Pick<BinanceRest, "signed">;
+
+  constructor(rest: Pick<BinanceRest, "signed">) {
+    this.#rest = rest;
+  }
+
+  async placeLimitMaker(p: {
+    symbol: string;
+    side: "BUY" | "SELL";
+    price: string;
+    qty: string;
+    clientOrderId: string;
+  }): Promise<{ orderId: number }> {
+    try {
+      const res = (await this.#rest.signed("POST", "/api/v3/order", {
+        symbol: p.symbol,
+        side: p.side,
+        type: "LIMIT_MAKER",
+        quantity: p.qty,
+        price: p.price,
+        newClientOrderId: p.clientOrderId,
+        newOrderRespType: "ACK",
+      })) as { orderId: number };
+      return { orderId: res.orderId };
+    } catch (e) {
+      // -2010: "Order would immediately match and take." — the LIMIT_MAKER
+      // self-trade/taker protection. The engine reprices deterministically.
+      if (e instanceof BinanceApiError && e.binanceCode === -2010) {
+        throw new WouldMatchRejection(e.message);
+      }
+      throw e;
+    }
+  }
+
+  async cancelAllOpen(symbol: string): Promise<number> {
+    try {
+      const res = (await this.#rest.signed("DELETE", "/api/v3/openOrders", { symbol })) as unknown[];
+      return Array.isArray(res) ? res.length : 0;
+    } catch (e) {
+      // -2011 "Unknown order sent." = nothing open to cancel.
+      if (e instanceof BinanceApiError && e.binanceCode === -2011) return 0;
+      throw e;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shadow gateway (spec Section 4): live data, no-op placement, simulated fills
+// ---------------------------------------------------------------------------
+
+interface ShadowOrder {
+  clientOrderId: string;
+  orderId: number;
+  side: "BUY" | "SELL";
+  price: number;
+  qty: string;
+}
+
+export class ShadowGateway implements OrderGateway {
+  readonly #orders = new Map<string, ShadowOrder>();
+  readonly #symbol: string;
+  readonly #feePctPerSide: number;
+  readonly #onReport: (r: ExecutionReport) => void;
+  readonly #onEvent: (message: string) => void;
+  #nextId = 1;
+  #lastBid = 0;
+  #lastAsk = 0;
+
+  constructor(opts: {
+    symbol: string;
+    feePctPerSide: number;
+    onReport: (r: ExecutionReport) => void;
+    onEvent?: (message: string) => void;
+  }) {
+    this.#symbol = opts.symbol;
+    this.#feePctPerSide = opts.feePctPerSide;
+    this.#onReport = opts.onReport;
+    this.#onEvent = opts.onEvent ?? (() => {});
+  }
+
+  get openCount(): number {
+    return this.#orders.size;
+  }
+
+  async placeLimitMaker(p: {
+    symbol: string;
+    side: "BUY" | "SELL";
+    price: string;
+    qty: string;
+    clientOrderId: string;
+  }): Promise<{ orderId: number }> {
+    const price = Number(p.price);
+    // Simulate the exchange's LIMIT_MAKER rejection against the live book.
+    if (this.#lastBid > 0 && this.#lastAsk > 0) {
+      if (p.side === "BUY" && price >= this.#lastAsk) throw new WouldMatchRejection("shadow: would match ask");
+      if (p.side === "SELL" && price <= this.#lastBid) throw new WouldMatchRejection("shadow: would match bid");
+    }
+    const order: ShadowOrder = {
+      clientOrderId: p.clientOrderId,
+      orderId: this.#nextId++,
+      side: p.side,
+      price,
+      qty: p.qty,
+    };
+    this.#orders.set(p.clientOrderId, order);
+    this.#onEvent(`SHADOW would place ${p.side} ${p.qty} @ ${p.price} (${p.clientOrderId})`);
+    return { orderId: order.orderId };
+  }
+
+  async cancelAllOpen(): Promise<number> {
+    const n = this.#orders.size;
+    for (const o of this.#orders.values()) {
+      this.#onReport(this.#report(o, "CANCELED", 0));
+    }
+    this.#orders.clear();
+    return n;
+  }
+
+  /** Feed live ticks; fills any shadow order the market crossed. */
+  onBookTicker(bid: number, ask: number): void {
+    this.#lastBid = bid;
+    this.#lastAsk = ask;
+    for (const o of [...this.#orders.values()]) {
+      const filled = (o.side === "BUY" && ask <= o.price) || (o.side === "SELL" && bid >= o.price);
+      if (filled) {
+        this.#orders.delete(o.clientOrderId);
+        this.#onEvent(`SHADOW fill: ${o.side} ${o.qty} @ ${o.price} (${o.clientOrderId})`);
+        this.#onReport(this.#report(o, "FILLED", Number(o.qty)));
+      }
+    }
+  }
+
+  #report(o: ShadowOrder, status: "FILLED" | "CANCELED", filledQty: number): ExecutionReport {
+    const quote = filledQty * o.price;
+    const executedQty = filledQty > 0 ? o.qty : "0";
+    return {
+      symbol: this.#symbol,
+      clientOrderId: o.clientOrderId,
+      orderId: o.orderId,
+      side: o.side,
+      status,
+      executedQty,
+      cummulativeQuoteQty: quote.toFixed(8),
+      lastExecutedQty: executedQty,
+      lastExecutedPrice: String(o.price),
+      commission: quote * this.#feePctPerSide, // simulated maker fee in quote
+      commissionAsset: quote > 0 ? "USDT" : null,
+      eventTime: Date.now(),
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Startup sequence (spec Section 4, exact order)
+// ---------------------------------------------------------------------------
+
+async function main(): Promise<void> {
+  const log = (msg: string) => console.log(`[gridbot] ${msg}`);
+
+  // 1. Credentials from env only. 2. Validate config; log fingerprint.
+  const config = loadConfigFile();
+  const creds = loadCredentials(config);
+  const fingerprint = configFingerprint(config);
+  const mode = config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE";
+  log(`starting ${mode} ${config.symbol} — config fingerprint ${fingerprint}`);
+
+  const rest = new BinanceRest({
+    apiKey: creds.apiKey,
+    apiSecret: creds.apiSecret,
+    useTestnet: config.useTestnet,
+  });
+
+  // 3. exchangeInfo -> filters; quotePerOrder floor.
+  const info = (await rest.exchangeInfo(config.symbol)) as { symbols?: unknown[] };
+  const filters: SymbolFilters = parseSymbolFilters(info.symbols?.[0]);
+  const floorViolation = quoteFloorViolation(config.quotePerOrder, filters);
+  if (floorViolation) throw new ConfigError([floorViolation]);
+  log(`filters ok: tick ${filters.tickSize}, step ${filters.stepSize}, minNotional ${filters.minNotional}`);
+
+  // 4. Current price inside the range with margin.
+  const book = (await rest.publicGet("/api/v3/ticker/bookTicker", { symbol: config.symbol })) as {
+    bidPrice: string;
+    askPrice: string;
+  };
+  let lastBid = Number(book.bidPrice);
+  let lastAsk = Number(book.askPrice);
+  const startMid = (lastBid + lastAsk) / 2;
+  const marginViolation = rangeMarginViolation(config, startMid);
+  if (marginViolation) throw new ConfigError([marginViolation]);
+  log(`price ${startMid.toFixed(2)} inside [${config.lowerBound}, ${config.upperBound}] with margin`);
+
+  // 5. Seed the regime gate with historical klines (one REST call).
+  const gate = new RegimeGate(config);
+  gate.seed(parseKlines(await rest.klines(config.symbol, "1m", 500)));
+  log(`gate seeded with ${gate.candleCount} candles (${gate.requiredCandles} required)`);
+
+  // State, alerts, risk.
+  const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const alerts = new TelegramAlerts({
+    enabled: config.telegramEnabled,
+    botToken: creds.telegramBotToken,
+    chatId: creds.telegramChatId,
+    onEvent: (m) => store.addEvent("alert", m),
+  });
+  const risk = new RiskMonitor(config, store);
+
+  // Generation: bump when the effective config changed since the last run.
+  let generation = Number(store.getMeta("generation") ?? "1");
+  const previousFp = store.getMeta("configFingerprint");
+  if (previousFp !== undefined && previousFp !== fingerprint) {
+    generation += 1;
+    log(`config changed since last run — new grid generation ${generation}`);
+  }
+  store.setMeta("generation", String(generation));
+  store.setMeta("configFingerprint", fingerprint);
+
+  const onEvent = (kind: string, message: string): void => {
+    store.addEvent(kind, message);
+    if (!process.stdout.isTTY) log(`${kind}: ${message}`);
+  };
+
+  // Gateway: the ONLY difference between shadow and real mode.
+  let shadowGateway: ShadowGateway | null = null;
+  let gateway: OrderGateway;
+  if (config.shadowMode) {
+    shadowGateway = new ShadowGateway({
+      symbol: config.symbol,
+      feePctPerSide: config.feePctPerSide,
+      onReport: (r) => void engine.onExecutionReport(r),
+      onEvent: (m) => onEvent("shadow", m),
+    });
+    gateway = shadowGateway;
+  } else {
+    gateway = new RestGateway(rest);
+  }
+
+  const engine: Engine = new Engine({
+    config,
+    filters,
+    store,
+    gate,
+    risk,
+    gateway,
+    generation,
+    alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
+    onEvent,
+  });
+
+  // 6. Reconcile — halt on unrepairable mismatch.
+  if (config.shadowMode) {
+    // Shadow orders don't survive restarts; discard leftovers from a prior run.
+    const leftovers = store.openOrders();
+    for (const row of leftovers) store.closeOrder(row.clientOrderId, "EXPIRED");
+    if (leftovers.length > 0) onEvent("shadow", `discarded ${leftovers.length} stale shadow order(s) from a previous run`);
+  } else {
+    const view: ExchangeView = {
+      openOrders: async () => (await rest.signed("GET", "/api/v3/openOrders", { symbol: config.symbol })) as ExchangeOrder[],
+      queryOrder: async (clientOrderId) => {
+        try {
+          return (await rest.signed("GET", "/api/v3/order", {
+            symbol: config.symbol,
+            origClientOrderId: clientOrderId,
+          })) as ExchangeOrder;
+        } catch (e) {
+          if (e instanceof BinanceApiError && e.binanceCode === -2013) return null; // order does not exist
+          throw e;
+        }
+      },
+    };
+    const report = await reconcile(store, view);
+    console.log(formatReconcileReport(report));
+    if (!report.ok) {
+      await alerts.send(`[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`);
+      throw new Error("reconciliation found unrepairable mismatches — refusing to trade (see report above)");
+    }
+    if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
+  }
+
+  // 7. WebSockets + staleness watchdog.
+  const market = new MarketStream({
+    symbol: config.symbol,
+    useTestnet: config.useTestnet,
+    staleDataHaltSec: config.staleDataHaltSec,
+    onCandleClose: (c) => void engine.onCandleClose(c),
+    onBookTicker: (bid, ask) => {
+      lastBid = bid;
+      lastAsk = ask;
+      shadowGateway?.onBookTicker(bid, ask);
+      void engine.onBookTicker(bid, ask);
+    },
+    onStale: (ms) => void engine.haltNow(`market data stale for ${(ms / 1000).toFixed(1)}s (> ${config.staleDataHaltSec}s) — never trade blind`),
+    onFatal: (reason) => void engine.haltNow(reason),
+    onEvent: (m) => onEvent("ws", m),
+  });
+  market.start();
+
+  let userStream: UserDataStream | null = null;
+  if (!config.shadowMode) {
+    userStream = new UserDataStream({
+      useTestnet: config.useTestnet,
+      createListenKey: async () => {
+        const res = (await rest.keyed("POST", "/api/v3/userDataStream")) as { listenKey: string };
+        return res.listenKey;
+      },
+      keepAliveListenKey: async (listenKey) => {
+        await rest.keyed("PUT", "/api/v3/userDataStream", { listenKey });
+      },
+      onExecutionReport: (r) => void engine.onExecutionReport(r),
+      onFatal: (reason) => void engine.haltNow(reason),
+      onEvent: (m) => onEvent("ws", m),
+    });
+    userStream.start();
+  }
+
+  // 8. Enter the engine loop (initial buys only when the gate is green).
+  await engine.start(lastBid, lastAsk);
+
+  // ---- UI / headless ----
+  const armer = new KillSwitchArmer();
+  let ui: DashboardHandle | null = null;
+
+  const shutdown = (reason: string): void => {
+    onEvent("shutdown", reason);
+    market.stop();
+    userStream?.stop();
+    ui?.unmount();
+    store.close();
+    console.log(`\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`);
+    process.exit(0);
+  };
+
+  const getModel = (): DashboardModel => {
+    const now = Date.now();
+    const mid = lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : 0;
+    const today = store.realizedSince(utcMidnight(now));
+    const allTime = store.realizedSince(0);
+    const unrealized = risk.unrealized(mid);
+    return {
+      mode,
+      symbol: config.symbol,
+      bid: lastBid,
+      ask: lastAsk,
+      lowerBound: config.lowerBound,
+      upperBound: config.upperBound,
+      apiWeight: rest.usedWeight1m,
+      gate: gate.evaluate(now),
+      halted: engine.halted,
+      haltReason: engine.haltReason,
+      buysPaused: engine.buysPaused,
+      levels: levelRows(engine.levels, store.openOrders()),
+      perf: {
+        cyclesToday: today.cycles,
+        pnlToday: today.pnlQuote,
+        cyclesAll: allTime.cycles,
+        pnlAll: allTime.pnlQuote,
+        unrealized: unrealized.pnlQuote,
+        unrealizedLimit: config.maxUnrealizedLossQuote,
+        inventoryBase: unrealized.inventoryBase,
+      },
+      events: store.recentEvents(10),
+      killArmed: armer.armed,
+    };
+  };
+
+  if (process.stdout.isTTY) {
+    ui = startDashboard({
+      getModel,
+      onKillPress: () => {
+        if (armer.press() === "fired") {
+          void engine.haltNow("kill switch (k pressed twice)");
+        }
+        ui?.refresh();
+      },
+      onQuit: () => shutdown("quit requested (q)"),
+    });
+  } else {
+    log("no TTY — running headless (dashboard off, events logged); Ctrl+C for graceful shutdown");
+    setInterval(() => {
+      const m = getModel();
+      const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
+      log(
+        `price ${mid} | gate ${m.halted ? "HALTED" : m.gate.green ? "green" : `red (${m.gate.reasons[0] ?? ""})`} | ` +
+        `today ${m.perf.cyclesToday} cycles ${m.perf.pnlToday.toFixed(4)} | unrealized ${m.perf.unrealized.toFixed(4)} | weight ${m.apiWeight}`,
+      );
+    }, 30_000).unref();
+  }
+
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("unhandledRejection", (e) => {
+    void engine.haltNow(`unhandled rejection: ${(e as Error)?.message ?? String(e)}`);
+  });
+}
+
+const runDirectly =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (runDirectly) {
+  main().catch((e: unknown) => {
+    console.error(`\n[gridbot] REFUSING TO START:\n${(e as Error).message}`);
+    process.exit(1);
+  });
+}

@@ -8,18 +8,14 @@ Authoritative design document: [BUILD_SPEC.md](BUILD_SPEC.md).
 
 ## Status
 
-Under construction, following the build order in BUILD_SPEC.md Section 10.
+All ten build steps from BUILD_SPEC.md Section 10 are implemented, with 124 passing
+tests including the kill/restart chaos suite. **Validation Phase 1 (1–2 weeks on
+testnet) is now in progress** — the promotion gates in Section 9 still apply, and
+live trading remains locked behind them.
 
-- [x] 1. Scaffold (this commit)
-- [ ] 2. Config + validation
-- [ ] 3. Signed REST client + exchange filters
-- [ ] 4. Grid math + regime gate
-- [ ] 5. SQLite state + reconciliation + chaos test
-- [ ] 6. WebSocket streams
-- [ ] 7. Engine (replace-on-fill) + risk halts + Telegram alerts
-- [ ] 8. Flatten kill switch
-- [ ] 9. Ink dashboard
-- [ ] 10. End-to-end run on testnet
+Known limitation: commissions paid in BNB are not converted to quote currency
+(the bot warns when it sees one), so enable the BNB discount only after this is
+addressed — or accept slightly overstated PnL during validation.
 
 ## Requirements
 
@@ -71,12 +67,25 @@ At startup the bot logs a 12-character **config fingerprint** so every run is at
 npm start          # build and run the bot with the Ink dashboard
 npm run flatten    # standalone kill switch: cancel ALL open orders and exit.
                    # Works even if the main process is dead.
-npm test           # unit tests
+npm test           # unit tests + chaos suite
 ```
 
 Dashboard keys: `k` twice within 3 s = kill switch (cancel all, halt). `q` = graceful shutdown (resting orders are left on the exchange — the screen says so).
 
-_Detailed run instructions to be completed in build steps 9–10._
+Startup refuses to run unless everything checks out: credentials present, config
+valid (fingerprint logged), `quotePerOrder` ≥ 1.5× the symbol's minNotional,
+price inside the grid range with at least one grid step of margin, and local DB
+reconciled against the exchange. A reconciliation mismatch that can't be repaired
+mechanically prints a full diff and refuses to trade.
+
+With no TTY (e.g. `nohup`), the dashboard is skipped and a status line is logged
+every 30 s instead. State lives in `gridbot.db` (`gridbot.shadow.db` in shadow
+mode); deleting it is safe only while no orders are resting.
+
+**Try it without keys**: set `"shadowMode": true` in `gridbot.config.json` and use
+any dummy values for the Binance env vars — shadow mode runs the full engine
+against live market data and only stubs the final order call, simulating fills
+(with fees) when price crosses a level.
 
 ## Security posture
 
