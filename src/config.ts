@@ -32,6 +32,8 @@ export interface GridBotConfig {
   spreadMaxRatio: number;
   emaPeriod: number;
   emaSlopeMaxPct: number;
+  /** On price closing outside the range: false = hard halt (default), true = pause buys only. */
+  pauseBuysOnRangeExit: boolean;
   /** Layer-2 halt: realized daily loss in quote currency. */
   maxDailyLossQuote: number;
   /** Layer-2 halt: mark-to-market loss on bot-held inventory, in quote currency. */
@@ -60,6 +62,7 @@ export const CONFIG_DEFAULTS: Readonly<ConfigDefaults> = Object.freeze({
   spreadMaxRatio: 3.0,
   emaPeriod: 200,
   emaSlopeMaxPct: 0.8,
+  pauseBuysOnRangeExit: false,
   maxDailyLossQuote: 25,
   maxUnrealizedLossQuote: 30,
   staleDataHaltSec: 10,
@@ -135,6 +138,7 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const useTestnet = bool("useTestnet");
   const shadowMode = bool("shadowMode");
   const telegramEnabled = bool("telegramEnabled");
+  const pauseBuysOnRangeExit = bool("pauseBuysOnRangeExit");
 
   const symbolRaw = merged["symbol"];
   let symbol = "";
@@ -208,7 +212,7 @@ export function buildConfig(raw: unknown): GridBotConfig {
     useTestnet, shadowMode, symbol, lowerBound, upperBound, numGrids,
     quotePerOrder, totalQuoteCapital, feePctPerSide, minSpacingFeeMultiple,
     volWindowMin, volBaselineMin, volRatioMax, spikeCandlePct, spikeCooldownMin,
-    spreadMaxRatio, emaPeriod, emaSlopeMaxPct, maxDailyLossQuote,
+    spreadMaxRatio, emaPeriod, emaSlopeMaxPct, pauseBuysOnRangeExit, maxDailyLossQuote,
     maxUnrealizedLossQuote, staleDataHaltSec, telegramEnabled,
   });
 }

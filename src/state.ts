@@ -39,8 +39,23 @@ export interface OrderRow {
   pairClientOrderId: string | null;
   /** Actual fees for this order so far, converted to quote currency. */
   feeQuote: number;
+  /** Fees taken in the BASE asset (reduces what a paired SELL can sell). */
+  feeBase: number;
   createdAt: number;
   updatedAt: number;
+}
+
+/** A replace-on-fill pairing that could not be placed yet (spec: PENDING_PAIR). */
+export interface PendingPairRow {
+  id: number;
+  originClientOrderId: string;
+  side: "BUY" | "SELL";
+  level: number;
+  generation: number;
+  qty: string;
+  costBasisQuote: number;
+  createdAt: number;
+  alerted: number;
 }
 
 export interface CycleRow {
@@ -79,6 +94,7 @@ CREATE TABLE IF NOT EXISTS orders (
   status              TEXT NOT NULL,
   pairClientOrderId   TEXT,
   feeQuote            REAL NOT NULL DEFAULT 0,
+  feeBase             REAL NOT NULL DEFAULT 0,
   createdAt           INTEGER NOT NULL,
   updatedAt           INTEGER NOT NULL
 );
@@ -102,6 +118,18 @@ CREATE INDEX IF NOT EXISTS idx_cycles_closedAt ON cycles (closedAt);
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_pairs (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  originClientOrderId TEXT NOT NULL,
+  side                TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
+  level               INTEGER NOT NULL,
+  generation          INTEGER NOT NULL,
+  qty                 TEXT NOT NULL,
+  costBasisQuote      REAL NOT NULL,
+  createdAt           INTEGER NOT NULL,
+  alerted             INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -184,6 +212,7 @@ export class GridStore {
     cummulativeQuoteQty: string;
     exchangeOrderId?: number;
     feeQuoteDelta?: number;
+    feeBaseDelta?: number;
     now?: number;
   }): boolean {
     const res = this.#db
@@ -191,11 +220,11 @@ export class GridStore {
         `UPDATE orders SET
            status = ?, executedQty = ?, cummulativeQuoteQty = ?,
            exchangeOrderId = COALESCE(?, exchangeOrderId),
-           feeQuote = feeQuote + ?, updatedAt = ?
+           feeQuote = feeQuote + ?, feeBase = feeBase + ?, updatedAt = ?
          WHERE clientOrderId = ?`,
       )
       .run(r.status, r.executedQty, r.cummulativeQuoteQty, r.exchangeOrderId ?? null,
-        r.feeQuoteDelta ?? 0, r.now ?? Date.now(), r.clientOrderId);
+        r.feeQuoteDelta ?? 0, r.feeBaseDelta ?? 0, r.now ?? Date.now(), r.clientOrderId);
     return res.changes > 0;
   }
 
@@ -214,7 +243,7 @@ export class GridStore {
   }
 
   /** Reconciliation: an exchange order matching our ID scheme that we have no row for. */
-  adoptOrder(o: Omit<OrderRow, "feeQuote" | "createdAt" | "updatedAt"> & { now?: number }): void {
+  adoptOrder(o: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt"> & { now?: number }): void {
     const now = o.now ?? Date.now();
     this.#db
       .prepare(
@@ -241,6 +270,34 @@ export class GridStore {
 
   ordersByStatus(status: OrderStatus): OrderRow[] {
     return this.#db.prepare(`SELECT * FROM orders WHERE status = ? ORDER BY createdAt`).all(status) as OrderRow[];
+  }
+
+  // ---- pending pairs (unplaceable replace-on-fill orders) ----
+
+  addPendingPair(p: Omit<PendingPairRow, "id" | "alerted">): void {
+    this.#db
+      .prepare(
+        `INSERT INTO pending_pairs (originClientOrderId, side, level, generation, qty, costBasisQuote, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(p.originClientOrderId, p.side, p.level, p.generation, p.qty, p.costBasisQuote, p.createdAt);
+  }
+
+  pendingPairs(): PendingPairRow[] {
+    return this.#db.prepare(`SELECT * FROM pending_pairs ORDER BY id`).all() as PendingPairRow[];
+  }
+
+  removePendingPair(id: number): void {
+    this.#db.prepare(`DELETE FROM pending_pairs WHERE id = ?`).run(id);
+  }
+
+  markPendingPairAlerted(id: number): void {
+    this.#db.prepare(`UPDATE pending_pairs SET alerted = 1 WHERE id = ?`).run(id);
+  }
+
+  /** Guard against double-recording a cycle on duplicate fill reports. */
+  cycleExistsForSell(sellClientOrderId: string): boolean {
+    return this.#db.prepare(`SELECT 1 FROM cycles WHERE sellClientOrderId = ?`).get(sellClientOrderId) !== undefined;
   }
 
   // ---- cycles / PnL ----

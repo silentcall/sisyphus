@@ -143,6 +143,7 @@ volWindowMin: 30 / volBaselineMin: 360 / volRatioMax: 3.0
 spikeCandlePct: 1.5 / spikeCooldownMin: 15
 spreadMaxRatio: 3.0
 emaPeriod: 200 / emaSlopeMaxPct: 0.8
+pauseBuysOnRangeExit: false  // range exit: false = hard halt, true = pause new buys only
 maxDailyLossQuote: 25
 maxUnrealizedLossQuote: 30 // mark-to-market loss on bot-held inventory; Layer-2 halt
 staleDataHaltSec: 10

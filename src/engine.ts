@@ -1,0 +1,501 @@
+// The replace-on-fill state machine (BUILD_SPEC.md Sections 2-4). This is the
+// entire trading engine:
+//   BUY filled at level i  -> place SELL of the filled qty at level i+1 (paired)
+//   SELL filled at level i -> record the cycle's realized PnL (actual fees),
+//                             then re-arm a BUY at level i-1
+//
+// Gate semantics: Layer 1 blocks NEW risk-adding orders (buys). Paired SELLs
+// are risk-REDUCING completions of an already-open cycle and are always placed;
+// blocking them would strand inventory in exactly the conditions where holding
+// it is most dangerous.
+//
+// LIMIT_MAKER rejections ("would immediately match") follow the deterministic
+// repricing rule from Section 4: nearest unoccupied level in the favorable
+// direction, max 5 attempts, then PENDING_PAIR retried on every tick. Never a
+// taker order. Every reprice is logged.
+
+import type { GridBotConfig } from "./config.js";
+import type { SymbolFilters } from "./exchangeFilters.js";
+import { floorToStep, qtyForQuote, validateOrder } from "./exchangeFilters.js";
+import { buildClientOrderId, computeGridLevels, makeOrderIdSuffix, type OrderSide } from "./grid.js";
+import type { GateStatus, Candle } from "./regime.js";
+import type { RiskMonitor } from "./risk.js";
+import type { GridStore, OrderRow } from "./state.js";
+import type { ExecutionReport } from "./binanceWs.js";
+import type { MissedFill } from "./reconcile.js";
+
+/** Thrown by gateways when LIMIT_MAKER would immediately match (Binance -2010). */
+export class WouldMatchRejection extends Error {
+  constructor(message = "LIMIT_MAKER order would immediately match") {
+    super(message);
+    this.name = "WouldMatchRejection";
+  }
+}
+
+/** The single seam between engine and exchange. Real REST, shadow, and test
+ *  gateways implement this — everything above it is shared code. */
+export interface OrderGateway {
+  placeLimitMaker(p: {
+    symbol: string;
+    side: OrderSide;
+    price: string;
+    qty: string;
+    clientOrderId: string;
+  }): Promise<{ orderId: number }>;
+  cancelAllOpen(symbol: string): Promise<number>;
+}
+
+/** What the engine needs from the regime gate (RegimeGate satisfies this). */
+export interface GateLike {
+  onCandleClose(c: Candle): void;
+  onBookTicker(bid: number, ask: number): void;
+  evaluate(nowMs: number): GateStatus;
+}
+
+export interface EngineDeps {
+  config: GridBotConfig;
+  filters: SymbolFilters;
+  store: GridStore;
+  gate: GateLike;
+  risk: RiskMonitor;
+  gateway: OrderGateway;
+  alert: (text: string) => void;
+  onEvent?: (kind: string, message: string) => void;
+  nowFn?: () => number;
+  generation?: number;
+}
+
+const PENDING_PAIR_ALERT_MS = 5 * 60_000;
+const REPRICE_MAX_ATTEMPTS = 5;
+
+export class Engine {
+  readonly levels: string[];
+  readonly #d: Required<Pick<EngineDeps, "config" | "filters" | "store" | "gate" | "risk" | "gateway" | "alert">> &
+    { onEvent: (kind: string, message: string) => void; nowFn: () => number; generation: number };
+
+  #halted = false;
+  #haltReason: string | null = null;
+  #buysPaused: string | null = null;
+  #lastBid = 0;
+  #lastAsk = 0;
+  #lastGateGreen: boolean | null = null;
+  #unknownFeeAssets = new Set<string>();
+  #queue: Promise<void> = Promise.resolve();
+
+  constructor(deps: EngineDeps) {
+    this.#d = {
+      config: deps.config,
+      filters: deps.filters,
+      store: deps.store,
+      gate: deps.gate,
+      risk: deps.risk,
+      gateway: deps.gateway,
+      alert: deps.alert,
+      onEvent: deps.onEvent ?? (() => {}),
+      nowFn: deps.nowFn ?? Date.now,
+      generation: deps.generation ?? 1,
+    };
+    this.levels = computeGridLevels(
+      deps.config.lowerBound,
+      deps.config.upperBound,
+      deps.config.numGrids,
+      deps.filters,
+    );
+  }
+
+  get halted(): boolean {
+    return this.#halted;
+  }
+
+  get haltReason(): string | null {
+    return this.#haltReason;
+  }
+
+  get buysPaused(): string | null {
+    return this.#buysPaused;
+  }
+
+  get currentPrice(): number {
+    return this.#lastBid > 0 && this.#lastAsk > 0 ? (this.#lastBid + this.#lastAsk) / 2 : 0;
+  }
+
+  /** Serialize all mutating entry points: WS callbacks are sync, engine work is async. */
+  #enqueue(work: () => Promise<void>): Promise<void> {
+    this.#queue = this.#queue.then(work).catch((e: unknown) => {
+      void this.haltNow(`engine error: ${(e as Error).message}`);
+    });
+    return this.#queue;
+  }
+
+  // ---- lifecycle -----------------------------------------------------------
+
+  /** Enter the engine loop after startup checks (spec startup step 8). */
+  start(currentBid: number, currentAsk: number): Promise<void> {
+    return this.#enqueue(async () => {
+      this.#lastBid = currentBid;
+      this.#lastAsk = currentAsk;
+      await this.#armGrid();
+    });
+  }
+
+  /** Hard halt: latch, cancel ALL open orders, alert. Manual restart required. */
+  haltNow(reason: string): Promise<void> {
+    if (this.#halted) return Promise.resolve();
+    this.#halted = true;
+    this.#haltReason = reason;
+    this.#d.store.setMeta("lastHalt", `${new Date(this.#d.nowFn()).toISOString()} ${reason}`);
+    this.#d.onEvent("halt", reason);
+    this.#d.alert(`HARD HALT: ${reason}`);
+    return (async () => {
+      try {
+        const n = await this.#d.gateway.cancelAllOpen(this.#d.config.symbol);
+        this.#d.onEvent("halt", `cancel-all issued (${n} orders)`);
+      } catch (e) {
+        this.#d.onEvent("halt", `cancel-all FAILED: ${(e as Error).message} — flatten manually (npm run flatten)`);
+        this.#d.alert(`cancel-all FAILED after halt — run npm run flatten. ${(e as Error).message}`);
+      }
+    })();
+  }
+
+  // ---- market events -------------------------------------------------------
+
+  onBookTicker(bid: number, ask: number): Promise<void> {
+    return this.#enqueue(async () => {
+      this.#d.gate.onBookTicker(bid, ask);
+      this.#lastBid = bid;
+      this.#lastAsk = ask;
+      if (this.#halted) return;
+      await this.#retryPendingPairs();
+    });
+  }
+
+  onCandleClose(candle: Candle): Promise<void> {
+    return this.#enqueue(async () => {
+      this.#d.gate.onCandleClose(candle);
+      if (this.#halted) return;
+
+      const verdict = this.#d.risk.evaluate({
+        nowMs: this.#d.nowFn(),
+        currentPrice: candle.close,
+        lastClosedCandle: candle,
+      });
+      if (verdict.halts.length > 0) {
+        await this.haltNow(verdict.halts.join("; "));
+        return;
+      }
+      if (verdict.pauseBuys.length > 0) {
+        if (this.#buysPaused === null) {
+          this.#buysPaused = verdict.pauseBuys.join("; ");
+          this.#d.onEvent("risk", `buys paused: ${this.#buysPaused}`);
+          this.#d.alert(`Buys paused: ${this.#buysPaused}`);
+        }
+      } else if (this.#buysPaused !== null) {
+        this.#d.onEvent("risk", "buys resumed: price back inside range");
+        this.#d.alert("Buys resumed: price back inside the grid range");
+        this.#buysPaused = null;
+      }
+
+      this.#checkGateTransition();
+      if (this.#gateGreen()) await this.#armGrid();
+      await this.#retryPendingPairs();
+    });
+  }
+
+  // ---- fills ---------------------------------------------------------------
+
+  onExecutionReport(r: ExecutionReport): Promise<void> {
+    return this.#enqueue(async () => {
+      if (r.symbol !== this.#d.config.symbol) return;
+      const { feeQuote, feeBase } = this.#feeSplit(r);
+      const known = this.#d.store.applyExecution({
+        clientOrderId: r.clientOrderId,
+        status: r.status as OrderRow["status"],
+        executedQty: r.executedQty,
+        cummulativeQuoteQty: r.cummulativeQuoteQty,
+        exchangeOrderId: r.orderId,
+        feeQuoteDelta: feeQuote,
+        feeBaseDelta: feeBase,
+      });
+      if (!known) {
+        this.#d.onEvent("warn", `executionReport for unknown order ${r.clientOrderId} (${r.status}) — ignored`);
+        return;
+      }
+      if (this.#halted) return;
+
+      const terminal = r.status === "FILLED" || r.status === "CANCELED" || r.status === "EXPIRED";
+      if (terminal && Number(r.executedQty) > 0) {
+        const row = this.#d.store.getOrder(r.clientOrderId);
+        if (row) await this.#afterFill(row);
+      }
+    });
+  }
+
+  /** Retroactive replace-on-fill for fills that happened while we were down. */
+  processMissedFills(fills: readonly MissedFill[]): Promise<void> {
+    return this.#enqueue(async () => {
+      for (const miss of fills) {
+        const row = this.#d.store.getOrder(miss.clientOrderId);
+        if (!row) continue;
+        this.#d.onEvent("reconcile", `retroactive replace-on-fill for ${miss.clientOrderId} (${miss.executedQty})`);
+        await this.#afterFill(row);
+      }
+    });
+  }
+
+  // ---- replace-on-fill core ------------------------------------------------
+
+  async #afterFill(row: OrderRow): Promise<void> {
+    if (row.side === "BUY") {
+      if (row.pairClientOrderId !== null) return; // already paired (duplicate report)
+      if (this.#d.store.pendingPairs().some((p) => p.originClientOrderId === row.clientOrderId)) return;
+      const sellLevel = row.level + 1;
+      const sellable = floorToStep(
+        Math.max(Number(row.executedQty) - row.feeBase, 0),
+        this.#d.filters.stepSize,
+      );
+      if (Number(sellable) <= 0) {
+        this.#d.onEvent("warn", `${row.clientOrderId}: filled qty ${row.executedQty} not sellable after base fees — dust, no pair`);
+        return;
+      }
+      this.#d.onEvent("fill", `BUY filled at L${row.level} (${row.executedQty}) -> SELL ${sellable} at L${sellLevel}`);
+      await this.#placePaired("SELL", sellLevel, sellable, row.clientOrderId, Number(row.cummulativeQuoteQty) + row.feeQuote);
+      return;
+    }
+
+    // SELL side: cycle complete.
+    if (this.#d.store.cycleExistsForSell(row.clientOrderId)) return; // duplicate report
+    const buy = row.pairClientOrderId ? this.#d.store.getOrder(row.pairClientOrderId) : undefined;
+    const buyQuote = buy ? Number(buy.cummulativeQuoteQty) : Number(row.price) * Number(row.executedQty);
+    const fees = (buy?.feeQuote ?? 0) + row.feeQuote;
+    const sellQuote = Number(row.cummulativeQuoteQty);
+    const pnl = sellQuote - buyQuote - fees;
+    this.#d.store.recordCycle({
+      generation: row.generation,
+      level: row.level,
+      qty: row.executedQty,
+      buyClientOrderId: row.pairClientOrderId ?? "unknown",
+      sellClientOrderId: row.clientOrderId,
+      buyQuote,
+      sellQuote,
+      feeQuote: fees,
+      pnlQuote: pnl,
+      closedAt: this.#d.nowFn(),
+    });
+    this.#d.onEvent("cycle", `cycle closed at L${row.level}: PnL ${pnl.toFixed(4)} (fees ${fees.toFixed(4)})`);
+
+    // Re-arm: a fresh BUY one level below (this is a NEW risk-adding order -> gated).
+    const buyLevel = row.level - 1;
+    if (buyLevel < 0) return;
+    if (!this.#gateGreen() || this.#buysPaused !== null) {
+      this.#d.onEvent("gate", `re-arm BUY at L${buyLevel} deferred (gate red or buys paused) — will re-arm when green`);
+      return;
+    }
+    await this.#armGrid();
+  }
+
+  /** Place a paired (risk-reducing) order; on would-match, reprice per spec. */
+  async #placePaired(side: OrderSide, level: number, qty: string, originId: string, costBasisQuote: number): Promise<void> {
+    const placed = await this.#tryPlaceWithReprice(side, level, qty, originId);
+    if (!placed) {
+      this.#d.store.addPendingPair({
+        originClientOrderId: originId,
+        side,
+        level,
+        generation: this.#d.generation,
+        qty,
+        costBasisQuote,
+        createdAt: this.#d.nowFn(),
+      });
+      this.#d.onEvent("pair", `${side} for ${originId} unplaceable now — held as PENDING_PAIR, retrying on ticks`);
+    }
+  }
+
+  async #tryPlaceWithReprice(side: OrderSide, intendedLevel: number, qty: string, pairOf: string | null): Promise<boolean> {
+    let level: number | null = Math.min(Math.max(intendedLevel, 0), this.levels.length - 1);
+    for (let attempt = 1; attempt <= REPRICE_MAX_ATTEMPTS; attempt++) {
+      if (level === null) return false;
+      if (this.#levelOccupied(level) || !this.#placeableAsMaker(side, level)) {
+        const next = this.#nearestPlaceableLevel(side);
+        if (next === null) return false;
+        if (next !== level) {
+          this.#d.onEvent("pair", `repricing ${side}: level L${intendedLevel} -> L${next} (price moved)`);
+        }
+        level = next;
+      }
+      const outcome = await this.#placeOrder(side, level, qty, pairOf);
+      if (outcome === "placed") return true;
+      if (outcome === "halted") return false;
+      // would-match race: book moved between our check and the exchange; try again.
+      level = this.#nearestPlaceableLevel(side);
+    }
+    return false;
+  }
+
+  /** Write-ahead -> REST -> ack. Returns "would-match" for reprice handling. */
+  async #placeOrder(side: OrderSide, level: number, qty: string, pairOf: string | null): Promise<"placed" | "would-match" | "halted"> {
+    const price = this.levels[level]!;
+    const violations = validateOrder(this.#d.filters, price, qty);
+    if (violations.length > 0) {
+      await this.haltNow(`internal error: order fails filters (${violations.join("; ")})`);
+      return "halted";
+    }
+    const clientOrderId = buildClientOrderId(this.#d.generation, side, level, makeOrderIdSuffix(this.#d.nowFn()));
+    this.#d.store.recordPendingNew({
+      clientOrderId,
+      symbol: this.#d.config.symbol,
+      side,
+      generation: this.#d.generation,
+      level,
+      price,
+      origQty: qty,
+      pairClientOrderId: pairOf,
+    });
+    try {
+      const res = await this.#d.gateway.placeLimitMaker({
+        symbol: this.#d.config.symbol,
+        side,
+        price,
+        qty,
+        clientOrderId,
+      });
+      this.#d.store.ackOrder(clientOrderId, res.orderId);
+      if (pairOf) this.#d.store.setPair(pairOf, clientOrderId);
+      this.#d.onEvent("order", `${side} ${qty} @ ${price} (L${level}) placed as ${clientOrderId}`);
+      return "placed";
+    } catch (e) {
+      if (e instanceof WouldMatchRejection) {
+        this.#d.store.closeOrder(clientOrderId, "REJECTED");
+        this.#d.onEvent("pair", `${clientOrderId} rejected: would immediately match`);
+        return "would-match";
+      }
+      // Outcome unknown (network death mid-call, etc.): the order may exist.
+      // Never guess — halt; reconciliation resolves the row on restart.
+      await this.haltNow(`order placement outcome unknown for ${clientOrderId}: ${(e as Error).message}`);
+      return "halted";
+    }
+  }
+
+  // ---- grid arming ---------------------------------------------------------
+
+  /** Place BUYs at every unoccupied level strictly below price (cold start and re-arm). */
+  async #armGrid(): Promise<void> {
+    if (this.#halted || this.#buysPaused !== null || !this.#gateGreen()) return;
+    const bid = this.#lastBid;
+    if (!(bid > 0)) return;
+
+    for (let level = this.levels.length - 1; level >= 0; level--) {
+      const price = Number(this.levels[level]);
+      if (price >= bid) continue;
+      if (this.#levelOccupied(level) || this.#levelOccupied(level + 1, "SELL")) continue;
+
+      let qty: string;
+      try {
+        qty = qtyForQuote(this.#d.config.quotePerOrder, price, this.#d.filters).qty;
+      } catch (e) {
+        await this.haltNow(`cannot size order at L${level}: ${(e as Error).message}`);
+        return;
+      }
+      const commitment = this.#committedQuote() + Number(qty) * price;
+      if (commitment > this.#d.config.totalQuoteCapital) {
+        this.#d.onEvent("capital", `skipping BUY at L${level}: would commit ${commitment.toFixed(2)} > cap ${this.#d.config.totalQuoteCapital}`);
+        continue;
+      }
+      const outcome = await this.#placeOrder("BUY", level, qty, null);
+      if (outcome === "halted") return;
+      // would-match on a grid buy means price crossed below this level mid-flight;
+      // the next armGrid pass re-evaluates from fresh book data.
+    }
+  }
+
+  // ---- pending pairs -------------------------------------------------------
+
+  async #retryPendingPairs(): Promise<void> {
+    for (const pending of this.#d.store.pendingPairs()) {
+      if (this.#halted) return;
+      const level = this.#nearestPlaceableLevel(pending.side);
+      if (level !== null) {
+        const ok = await this.#tryPlaceWithReprice(pending.side, level, pending.qty, pending.originClientOrderId);
+        if (ok) {
+          this.#d.store.removePendingPair(pending.id);
+          this.#d.onEvent("pair", `PENDING_PAIR for ${pending.originClientOrderId} placed`);
+          continue;
+        }
+      }
+      if (!pending.alerted && this.#d.nowFn() - pending.createdAt > PENDING_PAIR_ALERT_MS) {
+        this.#d.store.markPendingPairAlerted(pending.id);
+        this.#d.alert(`Pairing for ${pending.originClientOrderId} still unplaced after 5 min (${pending.side} ${pending.qty} intended L${pending.level})`);
+      }
+    }
+  }
+
+  // ---- helpers -------------------------------------------------------------
+
+  #gateGreen(): boolean {
+    return this.#d.gate.evaluate(this.#d.nowFn()).green;
+  }
+
+  #checkGateTransition(): void {
+    const status = this.#d.gate.evaluate(this.#d.nowFn());
+    if (this.#lastGateGreen !== null && status.green !== this.#lastGateGreen) {
+      const msg = status.green
+        ? "gate GREEN: trading enabled"
+        : `gate RED: ${status.reasons.join("; ")}`;
+      this.#d.onEvent("gate", msg);
+      this.#d.alert(msg);
+    }
+    this.#lastGateGreen = status.green;
+  }
+
+  #levelOccupied(level: number, side?: OrderSide): boolean {
+    return this.#d.store
+      .openOrders()
+      .some((o) => o.level === level && (side === undefined || o.side === side));
+  }
+
+  /** Nearest grid level placeable as a maker order right now, or null. */
+  #nearestPlaceableLevel(side: OrderSide): number | null {
+    if (side === "SELL") {
+      for (let i = 0; i < this.levels.length; i++) {
+        if (this.#placeableAsMaker("SELL", i) && !this.#levelOccupied(i)) return i;
+      }
+    } else {
+      for (let i = this.levels.length - 1; i >= 0; i--) {
+        if (this.#placeableAsMaker("BUY", i) && !this.#levelOccupied(i)) return i;
+      }
+    }
+    return null;
+  }
+
+  #placeableAsMaker(side: OrderSide, level: number): boolean {
+    const price = Number(this.levels[level]);
+    return side === "SELL" ? price > this.#lastAsk : price < this.#lastBid;
+  }
+
+  /** Quote committed to open buys + held inventory (for the capital cap). */
+  #committedQuote(): number {
+    let committed = 0;
+    for (const o of this.#d.store.openOrders()) {
+      if (o.side === "BUY") {
+        committed += Number(o.price) * (Number(o.origQty) - Number(o.executedQty));
+      } else {
+        const buy = o.pairClientOrderId ? this.#d.store.getOrder(o.pairClientOrderId) : undefined;
+        committed += buy ? Number(buy.cummulativeQuoteQty) : Number(o.price) * Number(o.origQty);
+      }
+    }
+    return committed;
+  }
+
+  /** Split a report's commission into quote/base parts; unknown assets are flagged once. */
+  #feeSplit(r: ExecutionReport): { feeQuote: number; feeBase: number } {
+    if (!r.commission || !r.commissionAsset) return { feeQuote: 0, feeBase: 0 };
+    if (r.commissionAsset === this.#d.filters.quoteAsset) return { feeQuote: r.commission, feeBase: 0 };
+    if (r.commissionAsset === this.#d.filters.baseAsset) {
+      return { feeQuote: r.commission * Number(r.lastExecutedPrice), feeBase: r.commission };
+    }
+    if (!this.#unknownFeeAssets.has(r.commissionAsset)) {
+      this.#unknownFeeAssets.add(r.commissionAsset);
+      this.#d.onEvent("warn", `commission in ${r.commissionAsset} not converted to quote — PnL slightly overstated (BNB fee conversion is a known limitation)`);
+    }
+    return { feeQuote: 0, feeBase: 0 };
+  }
+}
