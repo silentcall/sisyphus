@@ -15,6 +15,7 @@ import { Engine, WouldMatchRejection, type OrderGateway } from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
 import { startDashboard, levelRows, KillSwitchArmer, type DashboardModel, type DashboardHandle } from "./ui.js";
+import { FileLogger } from "./logger.js";
 
 // ---------------------------------------------------------------------------
 // Helpers (exported for tests)
@@ -209,7 +210,11 @@ export class ShadowGateway implements OrderGateway {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  const log = (msg: string) => console.log(`[gridbot] ${msg}`);
+  const logger = new FileLogger();
+  const log = (msg: string) => {
+    console.log(`[gridbot] ${msg}`);
+    logger.line("startup", msg);
+  };
 
   // 1. Credentials from env only. 2. Validate config; log fingerprint.
   const config = loadConfigFile();
@@ -270,7 +275,8 @@ async function main(): Promise<void> {
 
   const onEvent = (kind: string, message: string): void => {
     store.addEvent(kind, message);
-    if (!process.stdout.isTTY) log(`${kind}: ${message}`);
+    logger.line(kind, message);
+    if (!process.stdout.isTTY) console.log(`[gridbot] ${kind}: ${message}`);
   };
 
   // Gateway: the ONLY difference between shadow and real mode.
@@ -323,6 +329,7 @@ async function main(): Promise<void> {
     };
     const report = await reconcile(store, view);
     console.log(formatReconcileReport(report));
+    logger.line("reconcile", formatReconcileReport(report));
     if (!report.ok) {
       await alerts.send(`[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`);
       throw new Error("reconciliation found unrepairable mismatches — refusing to trade (see report above)");
@@ -426,15 +433,17 @@ async function main(): Promise<void> {
     });
   } else {
     log("no TTY — running headless (dashboard off, events logged); Ctrl+C for graceful shutdown");
-    setInterval(() => {
-      const m = getModel();
-      const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
-      log(
-        `price ${mid} | gate ${m.halted ? "HALTED" : m.gate.green ? "green" : `red (${m.gate.reasons[0] ?? ""})`} | ` +
-        `today ${m.perf.cyclesToday} cycles ${m.perf.pnlToday.toFixed(4)} | unrealized ${m.perf.unrealized.toFixed(4)} | weight ${m.apiWeight}`,
-      );
-    }, 30_000).unref();
   }
+  // Status heartbeat: always in the log file; echoed to stdout when headless.
+  setInterval(() => {
+    const m = getModel();
+    const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
+    const line =
+      `price ${mid} | gate ${m.halted ? "HALTED" : m.gate.green ? "green" : `red (${m.gate.reasons[0] ?? ""})`} | ` +
+      `today ${m.perf.cyclesToday} cycles ${m.perf.pnlToday.toFixed(4)} | unrealized ${m.perf.unrealized.toFixed(4)} | weight ${m.apiWeight}`;
+    logger.line("status", line);
+    if (!process.stdout.isTTY) console.log(`[gridbot] ${line}`);
+  }, 30_000).unref();
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -449,6 +458,7 @@ const runDirectly =
 if (runDirectly) {
   main().catch((e: unknown) => {
     console.error(`\n[gridbot] REFUSING TO START:\n${(e as Error).message}`);
+    new FileLogger().line("fatal", `REFUSING TO START: ${(e as Error).message}`);
     process.exit(1);
   });
 }

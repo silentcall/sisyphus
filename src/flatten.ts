@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfigFile, loadCredentials } from "./config.js";
 import { BinanceRest } from "./binanceRest.js";
 import { TelegramAlerts } from "./alerts.js";
+import { FileLogger } from "./logger.js";
 
 interface ExchangeOpenOrder {
   clientOrderId: string;
@@ -69,12 +70,17 @@ async function main(): Promise<void> {
     chatId: process.env["TELEGRAM_CHAT_ID"]?.trim() || null,
   });
 
-  console.log(`GridBot flatten — ${config.useTestnet ? "TESTNET" : "LIVE"} ${config.symbol}`);
-  if (config.shadowMode) console.log("note: shadowMode is on; any real orders on the exchange are canceled anyway.");
+  const logger = new FileLogger();
+  const out = (line: string): void => {
+    console.log(line);
+    logger.line("flatten", line);
+  };
+  out(`GridBot flatten — ${config.useTestnet ? "TESTNET" : "LIVE"} ${config.symbol}`);
+  if (config.shadowMode) out("note: shadowMode is on; any real orders on the exchange are canceled anyway.");
   await runFlatten({
     rest,
     symbol: config.symbol,
-    out: (line) => console.log(line),
+    out,
     alert: (text) => alerts.send(text),
   });
 }
@@ -86,6 +92,7 @@ if (runDirectly) {
   main().catch((e: unknown) => {
     console.error(`flatten FAILED: ${(e as Error).message}`);
     console.error("Open orders may still be resting — check the exchange UI directly.");
+    new FileLogger().line("fatal", `flatten FAILED: ${(e as Error).message}`);
     process.exit(1);
   });
 }

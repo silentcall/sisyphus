@@ -91,6 +91,13 @@ With no TTY (e.g. `nohup`), the dashboard is skipped and a status line is logged
 every 30 s instead. State lives in `gridbot.db` (`gridbot.shadow.db` in shadow
 mode); deleting it is safe only while no orders are resting.
 
+**Troubleshooting**: everything the bot does is appended to `gridbot.log`
+(git-ignored) — startup checks, reconcile reports, every order/gate/risk/ws
+event, a status heartbeat every 30 s, halts with reasons, flatten runs, and
+refusals to start. One timestamped line per event, so `grep halt gridbot.log`
+or `grep -c "\[cycle\]"` answer most questions. It rotates at 5 MB (one `.1`
+generation kept) and never contains credentials.
+
 **Try it without keys**: set `"shadowMode": true` in `gridbot.config.json` and use
 any dummy values for the Binance env vars — shadow mode runs the full engine
 against live market data and only stubs the final order call, simulating fills
