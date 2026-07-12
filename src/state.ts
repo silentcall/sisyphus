@@ -268,6 +268,13 @@ export class GridStore {
       .all() as OrderRow[];
   }
 
+  /** Orders with any executed quantity, newest first — the dashboard's trade history. */
+  recentFills(limit = 8): OrderRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM orders WHERE CAST(executedQty AS REAL) > 0 ORDER BY updatedAt DESC, rowid DESC LIMIT ?`)
+      .all(limit) as OrderRow[];
+  }
+
   ordersByStatus(status: OrderStatus): OrderRow[] {
     return this.#db.prepare(`SELECT * FROM orders WHERE status = ? ORDER BY createdAt`).all(status) as OrderRow[];
   }
@@ -311,6 +318,18 @@ export class GridStore {
       )
       .run(c.generation, c.level, c.qty, c.buyClientOrderId, c.sellClientOrderId,
         c.buyQuote, c.sellQuote, c.feeQuote, c.pnlQuote, c.closedAt);
+  }
+
+  /** Every recorded cycle, oldest first (offline reporting). */
+  allCycles(): CycleRow[] {
+    return this.#db.prepare(`SELECT * FROM cycles ORDER BY closedAt`).all() as CycleRow[];
+  }
+
+  /** Order counts by symbol/side/status (offline reporting). */
+  orderCounts(): { symbol: string; side: "BUY" | "SELL"; status: OrderStatus; n: number }[] {
+    return this.#db
+      .prepare(`SELECT symbol, side, status, COUNT(*) AS n FROM orders GROUP BY symbol, side, status`)
+      .all() as { symbol: string; side: "BUY" | "SELL"; status: OrderStatus; n: number }[];
   }
 
   /** Realized PnL and cycle count since a timestamp (risk.ts derives "today" from this). */

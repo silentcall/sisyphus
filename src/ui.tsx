@@ -75,6 +75,35 @@ export function levelRows(prices: readonly string[], openOrders: readonly OrderR
   return rows;
 }
 
+export interface FillRowView {
+  clientOrderId: string;
+  ts: number;
+  side: "BUY" | "SELL";
+  level: number;
+  qty: string;
+  avgPrice: string;
+  quote: string;
+  partial: boolean;
+}
+
+/** Trade-history rows from orders that have any executed quantity (newest first). */
+export function fillRows(orders: readonly OrderRow[]): FillRowView[] {
+  return orders.map((o) => {
+    const qty = Number(o.executedQty);
+    const quote = Number(o.cummulativeQuoteQty);
+    return {
+      clientOrderId: o.clientOrderId,
+      ts: o.updatedAt,
+      side: o.side,
+      level: o.level,
+      qty: o.executedQty,
+      avgPrice: qty > 0 ? (quote / qty).toFixed(2) : "…",
+      quote: quote.toFixed(2),
+      partial: o.status === "PARTIALLY_FILLED",
+    };
+  });
+}
+
 export function fmtPnl(n: number): string {
   return `${n >= 0 ? "+" : ""}${n.toFixed(4)}`;
 }
@@ -109,6 +138,7 @@ export interface DashboardModel {
     unrealizedLimit: number;
     inventoryBase: number;
   };
+  fills: FillRowView[];
   events: EventRow[];
   killArmed: boolean;
 }
@@ -228,6 +258,26 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
               on {model.perf.inventoryBase.toFixed(8)} base
               <Text dimColor> (halt at -{model.perf.unrealizedLimit})</Text>
             </Text>
+            {model.perf.cyclesAll === 0 && model.fills.length > 0 && (
+              <Text dimColor>
+                PnL stays 0 until a buy's paired sell fills — one full cycle realizes it
+              </Text>
+            )}
+          </Box>
+
+          {/* Trades */}
+          <Box borderStyle="round" paddingX={1} flexDirection="column">
+            <Text bold>Trades</Text>
+            {model.fills.length === 0 && <Text dimColor>no fills yet</Text>}
+            {model.fills.map((f) => (
+              <Text key={f.clientOrderId} wrap="truncate-end">
+                <Text dimColor>{fmtClock(f.ts)} </Text>
+                <Text color={f.side === "BUY" ? "green" : "cyan"}>{f.side.padEnd(4)}</Text>
+                <Text dimColor>{` L${f.level} `}</Text>
+                {f.qty} @ {f.avgPrice} = {f.quote}
+                {f.partial && <Text color="yellow"> PARTIAL</Text>}
+              </Text>
+            ))}
           </Box>
 
           {/* Events */}

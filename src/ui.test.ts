@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KillSwitchArmer, rangeBar, levelRows, fmtPnl, fmtClock } from "./ui.js";
+import { KillSwitchArmer, rangeBar, levelRows, fillRows, fmtPnl, fmtClock } from "./ui.js";
 import type { OrderRow } from "./state.js";
 
 test("kill switch: second press within the window fires", () => {
@@ -53,6 +53,27 @@ test("levelRows: top level first, resting order side/status attached, gaps expli
     { index: 1, price: "51000.00", side: null, status: null },
     { index: 0, price: "50000.00", side: "BUY", status: "NEW" },
   ]);
+});
+
+test("fillRows: average price from cumulative quote, partial flagged, zero qty guarded", () => {
+  const filled: OrderRow = {
+    ...openOrder(5, "BUY", "FILLED"),
+    executedQty: "0.00015000", cummulativeQuoteQty: "9.60000000", updatedAt: 1234,
+  };
+  const partial: OrderRow = {
+    ...openOrder(6, "SELL", "PARTIALLY_FILLED"),
+    executedQty: "0.00010000", cummulativeQuoteQty: "6.50000000",
+  };
+  const rows = fillRows([filled, partial]);
+  assert.equal(rows[0]!.avgPrice, "64000.00");
+  assert.equal(rows[0]!.quote, "9.60");
+  assert.equal(rows[0]!.ts, 1234);
+  assert.equal(rows[0]!.partial, false);
+  assert.equal(rows[1]!.side, "SELL");
+  assert.equal(rows[1]!.avgPrice, "65000.00");
+  assert.equal(rows[1]!.partial, true);
+  // Defensive: a zero-qty row must not divide by zero.
+  assert.equal(fillRows([openOrder(0, "BUY", "CANCELED")])[0]!.avgPrice, "…");
 });
 
 test("formatting helpers", () => {

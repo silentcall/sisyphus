@@ -14,7 +14,7 @@ import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.
 import { Engine, WouldMatchRejection, type OrderGateway } from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
-import { startDashboard, levelRows, KillSwitchArmer, type DashboardModel, type DashboardHandle } from "./ui.js";
+import { startDashboard, levelRows, fillRows, KillSwitchArmer, type DashboardModel, type DashboardHandle } from "./ui.js";
 import { FileLogger } from "./logger.js";
 
 // ---------------------------------------------------------------------------
@@ -415,6 +415,7 @@ async function main(): Promise<void> {
         unrealizedLimit: config.maxUnrealizedLossQuote,
         inventoryBase: unrealized.inventoryBase,
       },
+      fills: fillRows(store.recentFills(8)),
       events: store.recentEvents(10),
       killArmed: armer.armed,
     };

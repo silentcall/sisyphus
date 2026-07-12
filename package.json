@@ -14,6 +14,7 @@
     "start": "npm run build && node dist/app.js",
     "bot": "npm run build && node --env-file-if-exists=.env dist/index.js",
     "flatten": "node --env-file-if-exists=.env dist/flatten.js",
+    "report": "npm run build && node dist/report.js",
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "audit": "npm audit"
   },
