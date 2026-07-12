@@ -27,6 +27,8 @@ export const WS_API_TESTNET = "wss://ws-api.testnet.binance.vision/ws-api/v3";
 export interface WsLike {
   on(event: string, listener: (...args: unknown[]) => void): void;
   send(data: string): void;
+  /** WebSocket ping frame (liveness probe); real `ws` sockets have this. */
+  ping?(): void;
   close(): void;
 }
 
@@ -90,6 +92,14 @@ abstract class ReconnectingStream {
     this.#ws?.send(data);
   }
 
+  /** Send a WebSocket ping frame (liveness probe; no-op when unsupported). */
+  protected pingFrame(): void {
+    this.#ws?.ping?.();
+  }
+
+  /** Called on any WebSocket control frame (server ping / pong reply). */
+  protected onControlFrame(): void {}
+
   async #connect(): Promise<void> {
     if (this.#stopped) return;
     let target: string;
@@ -121,6 +131,8 @@ abstract class ReconnectingStream {
     ws.on("error", (err) => {
       this.ro.onEvent(`websocket error: ${(err as Error)?.message ?? "unknown"}`);
     });
+    ws.on("ping", () => this.onControlFrame()); // ws auto-pongs; both prove liveness
+    ws.on("pong", () => this.onControlFrame());
     ws.on("close", () => {
       if (this.#stableTimer) clearTimeout(this.#stableTimer);
       this.#stableTimer = null;
@@ -154,7 +166,13 @@ abstract class ReconnectingStream {
 export interface MarketStreamOptions {
   symbol: string;
   useTestnet: boolean;
-  /** Market data silent for longer than this -> onStale (Layer-2 halt). */
+  /**
+   * Halt when the market CONNECTION is unresponsive this long. Quiet markets
+   * are not stale: bookTicker only emits on best-bid/ask changes (testnet can
+   * be silent for long stretches), so past half this window we probe with a
+   * WebSocket ping — a pong proves the feed is alive and our last price is
+   * still current. No frames at all for the full window -> onStale (halt).
+   */
   staleDataHaltSec: number;
   onCandleClose: (candle: Candle) => void;
   onBookTicker: (bid: number, ask: number) => void;
@@ -173,9 +191,11 @@ export interface MarketStreamOptions {
 export class MarketStream extends ReconnectingStream {
   readonly #opts: MarketStreamOptions;
   readonly #nowFn: () => number;
-  #lastMessageAt: number;
+  /** Last proof the connection is alive: data frame OR ping/pong control frame. */
+  #lastLivenessAt: number;
   #staleTimer: NodeJS.Timeout | null = null;
   #staleReported = false;
+  #probeSent = false;
 
   constructor(opts: MarketStreamOptions) {
     super({
@@ -189,7 +209,7 @@ export class MarketStream extends ReconnectingStream {
     });
     this.#opts = opts;
     this.#nowFn = opts.nowFn ?? Date.now;
-    this.#lastMessageAt = this.#nowFn();
+    this.#lastLivenessAt = this.#nowFn();
   }
 
   protected url(): string {
@@ -199,7 +219,7 @@ export class MarketStream extends ReconnectingStream {
   }
 
   override start(): void {
-    this.#lastMessageAt = this.#nowFn();
+    this.#liveness();
     super.start();
     const interval = this.#opts.staleCheckIntervalMs ?? 1000;
     this.#staleTimer = setInterval(() => this.#checkStale(), interval);
@@ -211,24 +231,41 @@ export class MarketStream extends ReconnectingStream {
     super.stop();
   }
 
-  /** Milliseconds since the last market message (dashboard + risk checks). */
+  protected override onOpen(): void {
+    this.#liveness(); // a fresh connection starts a fresh watchdog window
+  }
+
+  protected override onControlFrame(): void {
+    this.#liveness(); // pong to our probe (or a server ping): connection is alive
+  }
+
+  /** Milliseconds since the connection last proved it was alive. */
   get silentForMs(): number {
-    return this.#nowFn() - this.#lastMessageAt;
+    return this.#nowFn() - this.#lastLivenessAt;
+  }
+
+  #liveness(): void {
+    this.#lastLivenessAt = this.#nowFn();
+    this.#staleReported = false;
+    this.#probeSent = false;
   }
 
   #checkStale(): void {
     const silent = this.silentForMs;
-    if (silent > this.#opts.staleDataHaltSec * 1000) {
-      if (!this.#staleReported) {
-        this.#staleReported = true;
-        this.#opts.onStale(silent);
-      }
+    const haltMs = this.#opts.staleDataHaltSec * 1000;
+    // Quiet for half the window: ask the socket directly instead of guessing.
+    if (silent > haltMs / 2 && !this.#probeSent) {
+      this.#probeSent = true;
+      this.pingFrame();
+    }
+    if (silent > haltMs && !this.#staleReported) {
+      this.#staleReported = true;
+      this.#opts.onStale(silent);
     }
   }
 
   protected handleMessage(text: string): void {
-    this.#lastMessageAt = this.#nowFn();
-    this.#staleReported = false;
+    this.#liveness();
 
     const msg = JSON.parse(text) as { stream?: string; data?: Record<string, unknown> };
     if (!msg.stream || !msg.data) return;

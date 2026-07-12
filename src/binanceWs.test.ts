@@ -10,11 +10,18 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 class FakeWs extends EventEmitter implements WsLike {
   closedByClient = false;
   sent: string[] = [];
+  pings = 0;
+  /** When true, liveness probes are answered like a live-but-quiet connection. */
+  autoPong = false;
   override on(event: string, listener: (...args: unknown[]) => void): this {
     return super.on(event, listener);
   }
   send(data: string): void {
     this.sent.push(data);
+  }
+  ping(): void {
+    this.pings++;
+    if (this.autoPong) queueMicrotask(() => this.emit("pong"));
   }
   close(): void {
     if (this.closedByClient) return;
@@ -101,17 +108,31 @@ test("market stream: bookTicker parses bid/ask", async () => {
   stream.stop();
 });
 
-test("staleness watchdog fires once per silent episode and re-arms on data", async () => {
+test("dead connection: probe goes unanswered, stale fires once, re-arms on data", async () => {
   const { factory, sockets } = fakeFactory("open");
   const { stream, stales } = marketStream({ staleDataHaltSec: 0.03 }, factory);
   stream.start();
   await sleep(60);
   assert.equal(stales.length, 1, "stale must fire exactly once while silent");
   assert.ok(stales[0]! >= 30);
+  assert.ok(sockets[0]!.pings >= 1, "watchdog must probe before declaring staleness");
 
   sockets[0]!.emit("message", klineMsg(false)); // any market message resets
   await sleep(60);
   assert.equal(stales.length, 2, "watchdog re-arms after data resumes");
+  stream.stop();
+});
+
+test("quiet-but-alive connection: pong answers the probe, never goes stale", async () => {
+  const { factory, sockets } = fakeFactory("open");
+  const { stream, stales } = marketStream({ staleDataHaltSec: 0.03 }, factory);
+  stream.start();
+  await sleep(5);
+  sockets[0]!.autoPong = true; // testnet-style silence: no data, but the socket answers
+
+  await sleep(120); // several full stale windows with zero market messages
+  assert.equal(stales.length, 0, "a live connection with a quiet book is NOT stale");
+  assert.ok(sockets[0]!.pings >= 2, "watchdog keeps probing through the quiet stretch");
   stream.stop();
 });
 

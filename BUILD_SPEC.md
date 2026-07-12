@@ -49,7 +49,7 @@ Evaluated continuously from live 1m klines + bookTicker. ALL must be green to pl
 | Realized daily loss ≥ `maxDailyLossQuote` | halt |
 | Unrealized loss on bot-held inventory ≥ `maxUnrealizedLossQuote` (mark-to-market of base quantity the bot bought and still holds, vs its actual cost) | halt — cancel-all + stop, but **never** market-sell inventory to "get flat"; disposal after a halt is a manual decision |
 | Price closes outside [lowerBound, upperBound] | halt (pause-buys-only mode is a config option) |
-| Market data stale > 10 s | halt — never trade blind on stale prices |
+| Market connection unresponsive > 10 s | halt — never trade blind. A *quiet* market is not stale (bookTicker only emits on best-bid/ask changes; testnet is often silent for long stretches): past half the window the watchdog probes with a WebSocket ping, and a pong proves the last price is still current. Only a connection that sends nothing and answers nothing for the full window halts. |
 | Reconciliation mismatch that can't be mechanically repaired | halt — never guess and continue |
 | HTTP 418 from Binance | halt — do NOT retry (extends the ban) |
 | WebSocket reconnect failures beyond retry budget | halt |
