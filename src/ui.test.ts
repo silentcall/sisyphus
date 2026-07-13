@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KillSwitchArmer, rangeBar, levelRows, fillRows, fmtPnl, fmtClock } from "./ui.js";
+import { KillSwitchArmer, rangeBar, levelRows, fillRows, fmtPnl, fmtClock, listBudget } from "./ui.js";
 import type { OrderRow } from "./state.js";
 
 test("kill switch: second press within the window fires", () => {
@@ -74,6 +74,19 @@ test("fillRows: average price from cumulative quote, partial flagged, zero qty g
   assert.equal(rows[1]!.partial, true);
   // Defensive: a zero-qty row must not divide by zero.
   assert.equal(fillRows([openOrder(0, "BUY", "CANCELED")])[0]!.avgPrice, "…");
+});
+
+test("listBudget: shrinks the lists so the dashboard never exceeds terminal height", () => {
+  assert.deepEqual(listBudget(24), { fills: 2, events: 3 }, "small terminal gets the floor");
+  assert.deepEqual(listBudget(60), { fills: 8, events: 10 }, "tall terminal gets the full lists");
+  const mid = listBudget(32);
+  assert.ok(mid.fills >= 2 && mid.fills < 8 && mid.events >= 3 && mid.events < 10);
+  // The invariant that prevents ink's full-screen-clear "blinking": total
+  // dashboard height (~26 fixed lines + the two lists) stays within rows.
+  for (const rows of [24, 28, 32, 40, 60]) {
+    const b = listBudget(rows);
+    assert.ok(26 + (b.fills - 2) + (b.events - 3) <= Math.max(rows, 26), `fits at ${rows} rows`);
+  }
 });
 
 test("formatting helpers", () => {

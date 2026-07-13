@@ -7,7 +7,7 @@
 //       on the exchange; the footer says so explicitly.
 
 import React, { useEffect, useState } from "react";
-import { Box, Text, render, useInput, useStdin } from "ink";
+import { Box, Text, render, useInput, useStdin, useStdout } from "ink";
 
 import type { OrderRow } from "./state.js";
 import type { EventRow } from "./state.js";
@@ -104,6 +104,19 @@ export function fillRows(orders: readonly OrderRow[]): FillRowView[] {
   });
 }
 
+/**
+ * How many trades/events rows fit without the dashboard exceeding the
+ * terminal height. Taller than the terminal makes ink CLEAR the whole screen
+ * on every repaint (the "blinking" failure mode) instead of updating in place.
+ */
+export function listBudget(terminalRows: number): { fills: number; events: number } {
+  const spare = Math.max(0, terminalRows - 26);
+  return {
+    fills: Math.min(8, 2 + Math.ceil(spare / 2)),
+    events: Math.min(10, 3 + Math.floor(spare / 2)),
+  };
+}
+
 export function fmtPnl(n: number): string {
   return `${n >= 0 ? "+" : ""}${n.toFixed(4)}`;
 }
@@ -159,6 +172,10 @@ const MODE_COLOR: Record<DashboardModel["mode"], string> = {
 export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React.ReactElement {
   // Raw mode is unavailable when stdin is piped (headless runs) — keys off there.
   const { isRawModeSupported } = useStdin();
+  const { stdout } = useStdout();
+  const budget = listBudget(stdout?.rows ?? 40);
+  const fills = model.fills.slice(0, budget.fills);
+  const events = model.events.slice(0, budget.events);
   useInput(
     (input) => {
       if (input === "k") onKillPress();
@@ -275,8 +292,8 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
           {/* Trades */}
           <Box borderStyle="round" paddingX={1} flexDirection="column">
             <Text bold>Trades</Text>
-            {model.fills.length === 0 && <Text dimColor>no fills yet</Text>}
-            {model.fills.map((f) => (
+            {fills.length === 0 && <Text dimColor>no fills yet</Text>}
+            {fills.map((f) => (
               <Text key={f.clientOrderId} wrap="truncate-end">
                 <Text dimColor>{fmtClock(f.ts)} </Text>
                 <Text color={f.side === "BUY" ? "green" : "cyan"}>{f.side.padEnd(4)}</Text>
@@ -290,8 +307,8 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
           {/* Events */}
           <Box borderStyle="round" paddingX={1} flexDirection="column" flexGrow={1}>
             <Text bold>Events</Text>
-            {model.events.length === 0 && <Text dimColor>none yet</Text>}
-            {model.events.map((e) => (
+            {events.length === 0 && <Text dimColor>none yet</Text>}
+            {events.map((e) => (
               <Text key={e.id} wrap="truncate-end">
                 <Text dimColor>{fmtClock(e.ts)} </Text>
                 <Text color="magenta">{e.kind}</Text> {e.message}
@@ -339,7 +356,13 @@ export function startDashboard(opts: {
   function Root(): React.ReactElement {
     const [model, setModel] = useState(opts.getModel);
     useEffect(() => {
-      forceRefresh = () => setModel(opts.getModel());
+      // Returning the previous reference when nothing visible changed makes
+      // React bail out entirely — the terminal is not repainted for identical
+      // frames (repainting 2x/s regardless is what reads as "blinking").
+      forceRefresh = () => {
+        const next = opts.getModel();
+        setModel((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+      };
       const t = setInterval(forceRefresh, opts.refreshMs ?? 500);
       return () => clearInterval(t);
     }, []);
