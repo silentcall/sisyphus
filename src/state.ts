@@ -138,6 +138,18 @@ CREATE TABLE IF NOT EXISTS events (
   kind    TEXT NOT NULL,
   message TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scans (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts        INTEGER NOT NULL,
+  symbol    TEXT NOT NULL,
+  role      TEXT NOT NULL CHECK (role IN ('incumbent','candidate')),
+  eligible  INTEGER NOT NULL,
+  unhealthy INTEGER,
+  score     REAL NOT NULL,
+  inputs    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scans_ts ON scans (ts);
 `;
 
 export class GridStore {
@@ -351,6 +363,47 @@ export class GridStore {
   getMeta(key: string): string | undefined {
     const r = this.#db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: string } | undefined;
     return r?.value;
+  }
+
+  // ---- autopilot scans (BUILD_SPEC.md Section 11.2 snapshots) ----
+
+  addScanRow(r: {
+    ts: number;
+    symbol: string;
+    role: "incumbent" | "candidate";
+    eligible: boolean;
+    unhealthy: boolean | null;
+    score: number;
+    /** JSON snapshot of every input — decisions must replay from this alone. */
+    inputs: string;
+  }): void {
+    this.#db
+      .prepare(`INSERT INTO scans (ts, symbol, role, eligible, unhealthy, score, inputs) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(r.ts, r.symbol, r.role, r.eligible ? 1 : 0, r.unhealthy === null ? null : r.unhealthy ? 1 : 0, r.score, r.inputs);
+  }
+
+  /** Incumbent health history, oldest first — R1 persistence is derived from this. */
+  incumbentScans(sinceMs: number): { ts: number; symbol: string; unhealthy: boolean }[] {
+    return (
+      this.#db
+        .prepare(`SELECT ts, symbol, unhealthy FROM scans WHERE role = 'incumbent' AND ts >= ? ORDER BY ts`)
+        .all(sinceMs) as { ts: number; symbol: string; unhealthy: number | null }[]
+    ).map((r) => ({ ts: r.ts, symbol: r.symbol, unhealthy: r.unhealthy === 1 }));
+  }
+
+  /** Events of one kind, newest first (health H3 reads 'gate' transitions). */
+  eventsByKind(kind: string, limit = 500): EventRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?`)
+      .all(kind, limit) as EventRow[];
+  }
+
+  /** When the current grid generation placed its first order (pair tenure). */
+  firstOrderTsForGeneration(generation: number): number | null {
+    const r = this.#db
+      .prepare(`SELECT MIN(createdAt) AS t FROM orders WHERE generation = ?`)
+      .get(generation) as { t: number | null };
+    return r.t;
   }
 
   addEvent(kind: string, message: string, ts = Date.now()): void {

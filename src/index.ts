@@ -372,6 +372,11 @@ async function main(): Promise<void> {
 
   // 8. Enter the engine loop (initial buys only when the gate is green).
   await engine.start(lastBid, lastAsk);
+  // Liveness markers for the Stage A tools (Section 11): `rotate` refuses to
+  // run while the heartbeat is fresh; `scan` treats lastHalt > lastStartAt as
+  // "currently halted".
+  store.setMeta("lastStartAt", String(Date.now()));
+  store.setMeta("heartbeatTs", String(Date.now()));
 
   // ---- UI / headless ----
   const armer = new KillSwitchArmer();
@@ -437,6 +442,7 @@ async function main(): Promise<void> {
   }
   // Status heartbeat: always in the log file; echoed to stdout when headless.
   setInterval(() => {
+    store.setMeta("heartbeatTs", String(Date.now()));
     const m = getModel();
     const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
     const line =

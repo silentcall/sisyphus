@@ -40,6 +40,39 @@ export interface GridBotConfig {
   maxUnrealizedLossQuote: number;
   staleDataHaltSec: number;
   telegramEnabled: boolean;
+
+  // ---- Autopilot (BUILD_SPEC.md Section 11). Stage A commands always work;
+  // ---- autopilotEnabled gates only the Stage B scheduler.
+  autopilotEnabled: boolean;
+  scanIntervalHours: number;
+  /** Symbols scanned in depth, by 24h quote volume (API weight budget). */
+  universeTop: number;
+  /** LIVE eligibility floor (quote); testnet substitutes liveness >= 0.5. */
+  minQuoteVolume24h: number;
+  /** Base assets excluded from the universe (stablecoins, wrapped/pegged). */
+  excludedBases: readonly string[];
+  /** H1: price outside range more than this % of the last 24 h. */
+  unhealthyOutOfRangePct: number;
+  /** H2: fewer cycles/day than this over 72 h (after 72 h tenure). */
+  starvationCyclesPerDay: number;
+  /** H3: Layer-1 gate red more than this % of the last 24 h. */
+  unhealthyGateRedPct: number;
+  /** H4: unrealized loss at or beyond this % of maxUnrealizedLossQuote, sustained. */
+  nearHaltUnrealizedPct: number;
+  /** R1: incumbent must be unhealthy continuously this many hours. */
+  unhealthyPersistHours: number;
+  /** R2: candidate score must be at least this multiple of the incumbent's (floored at 1/day). */
+  minScoreImprovement: number;
+  /** R3: minimum days between rotations. */
+  dwellDays: number;
+  /** R4: Stage B rotation budget per trailing 30 days (manual rotations exempt). */
+  maxRotationsPer30d: number;
+  /** R5: bot-held inventory (at cost, quote) above this blocks rotation. */
+  maxRotateInventoryQuote: number;
+  /** Alert cadence gate once rotation has been blocked this long. */
+  escalateAfterHours: number;
+  /** Profit banking ledger threshold (11.8). */
+  bankThresholdQuote: number;
 }
 
 /** Keys with spec defaults. lowerBound/upperBound are deliberately absent: set per deploy. */
@@ -67,6 +100,22 @@ export const CONFIG_DEFAULTS: Readonly<ConfigDefaults> = Object.freeze({
   maxUnrealizedLossQuote: 30,
   staleDataHaltSec: 10,
   telegramEnabled: true,
+  autopilotEnabled: false,
+  scanIntervalHours: 6,
+  universeTop: 40,
+  minQuoteVolume24h: 20_000_000,
+  excludedBases: Object.freeze(["USDC", "TUSD", "FDUSD", "USDP", "EUR", "AEUR", "WBTC", "WBETH", "BNSOL", "PAXG", "XAUT"]) as readonly string[],
+  unhealthyOutOfRangePct: 33,
+  starvationCyclesPerDay: 0.5,
+  unhealthyGateRedPct: 50,
+  nearHaltUnrealizedPct: 60,
+  unhealthyPersistHours: 24,
+  minScoreImprovement: 2.0,
+  dwellDays: 5,
+  maxRotationsPer30d: 2,
+  maxRotateInventoryQuote: 5,
+  escalateAfterHours: 72,
+  bankThresholdQuote: 10,
 });
 
 const KNOWN_KEYS: ReadonlySet<string> = new Set([
@@ -139,6 +188,15 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const shadowMode = bool("shadowMode");
   const telegramEnabled = bool("telegramEnabled");
   const pauseBuysOnRangeExit = bool("pauseBuysOnRangeExit");
+  const autopilotEnabled = bool("autopilotEnabled");
+
+  const excludedBasesRaw = merged["excludedBases"];
+  let excludedBases: readonly string[] = [];
+  if (!Array.isArray(excludedBasesRaw) || excludedBasesRaw.some((b) => typeof b !== "string" || b.trim() === "")) {
+    errors.push(`excludedBases must be an array of non-empty strings, got ${JSON.stringify(excludedBasesRaw)}`);
+  } else {
+    excludedBases = Object.freeze([...(excludedBasesRaw as string[])]);
+  }
 
   const symbolRaw = merged["symbol"];
   let symbol = "";
@@ -166,6 +224,20 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const maxDailyLossQuote = num("maxDailyLossQuote", { min: Number.MIN_VALUE });
   const maxUnrealizedLossQuote = num("maxUnrealizedLossQuote", { min: Number.MIN_VALUE });
   const staleDataHaltSec = num("staleDataHaltSec", { min: 1 });
+  const scanIntervalHours = num("scanIntervalHours", { min: 1 });
+  const universeTop = num("universeTop", { integer: true, min: 5, max: 100 });
+  const minQuoteVolume24h = num("minQuoteVolume24h", { min: 0 });
+  const unhealthyOutOfRangePct = num("unhealthyOutOfRangePct", { min: 1, max: 100 });
+  const starvationCyclesPerDay = num("starvationCyclesPerDay", { min: 0 });
+  const unhealthyGateRedPct = num("unhealthyGateRedPct", { min: 1, max: 100 });
+  const nearHaltUnrealizedPct = num("nearHaltUnrealizedPct", { min: 1, max: 100 });
+  const unhealthyPersistHours = num("unhealthyPersistHours", { min: 1 });
+  const minScoreImprovement = num("minScoreImprovement", { min: 1 });
+  const dwellDays = num("dwellDays", { min: 0 });
+  const maxRotationsPer30d = num("maxRotationsPer30d", { integer: true, min: 0 });
+  const maxRotateInventoryQuote = num("maxRotateInventoryQuote", { min: 0 });
+  const escalateAfterHours = num("escalateAfterHours", { min: 1 });
+  const bankThresholdQuote = num("bankThresholdQuote", { min: Number.MIN_VALUE });
 
   // Cross-field checks (only when the fields themselves parsed).
   if (isFiniteNumber(lowerBound) && isFiniteNumber(upperBound) && upperBound <= lowerBound) {
@@ -214,6 +286,10 @@ export function buildConfig(raw: unknown): GridBotConfig {
     volWindowMin, volBaselineMin, volRatioMax, spikeCandlePct, spikeCooldownMin,
     spreadMaxRatio, emaPeriod, emaSlopeMaxPct, pauseBuysOnRangeExit, maxDailyLossQuote,
     maxUnrealizedLossQuote, staleDataHaltSec, telegramEnabled,
+    autopilotEnabled, scanIntervalHours, universeTop, minQuoteVolume24h, excludedBases,
+    unhealthyOutOfRangePct, starvationCyclesPerDay, unhealthyGateRedPct, nearHaltUnrealizedPct,
+    unhealthyPersistHours, minScoreImprovement, dwellDays, maxRotationsPer30d,
+    maxRotateInventoryQuote, escalateAfterHours, bankThresholdQuote,
   });
 }
 

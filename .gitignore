@@ -16,3 +16,4 @@ node_modules/
 # Misc
 *.log
 .claude/settings.local.json
+*.bak-*
