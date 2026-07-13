@@ -268,6 +268,8 @@ async function main(): Promise<void> {
     botToken: creds.telegramBotToken,
     chatId: creds.telegramChatId,
     onEvent: (m) => store.addEvent("alert", m),
+    // Alerts usually fail during the outage they report — retry past it.
+    retryDelaysMs: [5_000, 30_000, 120_000],
   });
   const risk = new RiskMonitor(config, store);
 
@@ -312,6 +314,9 @@ async function main(): Promise<void> {
     generation,
     alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
     onEvent,
+    // Keep trying to get flat after a halt — the first attempt usually shares
+    // the outage that caused the halt (~9 min of coverage).
+    haltCancelRetryDelaysMs: [10_000, 30_000, 60_000, 120_000, 300_000],
   });
 
   // 6. Reconcile — halt on unrepairable mismatch.

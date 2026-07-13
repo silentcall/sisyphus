@@ -334,3 +334,50 @@ test("unknown executionReport is logged and ignored", async () => {
   assert.equal(engine.halted, false);
   store.close();
 });
+
+test("halt cleanup retries cancel-all through a network outage (the halt's own cause)", async () => {
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
+  const gateway = new TestGateway();
+  let failures = 2; // network down for the first two attempts
+  gateway.cancelAllOpen = async () => {
+    if (failures-- > 0) throw new Error("fetch failed");
+    gateway.cancelAllCalls++;
+    return 5;
+  };
+  const events: string[] = [];
+  const alerts: string[] = [];
+  const slept: number[] = [];
+  const engine = new Engine({
+    config: CONFIG, filters: FILTERS, store, gate: stubGate(), risk: new RiskMonitor(CONFIG, store), gateway,
+    alert: (t) => alerts.push(t),
+    onEvent: (k, m) => events.push(`${k}: ${m}`),
+    haltCancelRetryDelaysMs: [10, 20, 30],
+    sleepFn: async (ms) => { slept.push(ms); },
+  });
+  await engine.haltNow("market data stale for 10.9s");
+  assert.equal(gateway.cancelAllCalls, 1, "eventually succeeded exactly once");
+  assert.deepEqual(slept, [10, 20], "backed off per schedule, stopped after success");
+  assert.ok(events.some((e) => e.includes("attempt 1/4 FAILED") && e.includes("retrying")));
+  assert.ok(events.some((e) => e.includes("cancel-all issued (5 orders) on attempt 3")));
+  assert.ok(alerts.some((a) => a.includes("recovered")), "owner is told the cleanup landed");
+  store.close();
+});
+
+test("halt cleanup exhausting all retries alerts loudly with the flatten instruction", async () => {
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
+  const gateway = new TestGateway();
+  gateway.cancelAllOpen = async () => { throw new Error("fetch failed"); };
+  const events: string[] = [];
+  const alerts: string[] = [];
+  const engine = new Engine({
+    config: CONFIG, filters: FILTERS, store, gate: stubGate(), risk: new RiskMonitor(CONFIG, store), gateway,
+    alert: (t) => alerts.push(t),
+    onEvent: (k, m) => events.push(`${k}: ${m}`),
+    haltCancelRetryDelaysMs: [1, 1],
+    sleepFn: async () => {},
+  });
+  await engine.haltNow("test halt");
+  assert.ok(events.some((e) => e.includes("attempt 3/3 FAILED") && e.includes("flatten manually")));
+  assert.ok(alerts.some((a) => a.includes("FAILED after halt (3 attempts)")));
+  store.close();
+});

@@ -64,6 +64,13 @@ export interface EngineDeps {
   onEvent?: (kind: string, message: string) => void;
   nowFn?: () => number;
   generation?: number;
+  /**
+   * Backoff between cancel-all retries after a halt. A halt during a NETWORK
+   * outage (the common cause: the same outage that made data stale) fails its
+   * first cancel-all — one-shot cleanup would leave orders resting for hours.
+   */
+  haltCancelRetryDelaysMs?: readonly number[];
+  sleepFn?: (ms: number) => Promise<void>;
 }
 
 const PENDING_PAIR_ALERT_MS = 5 * 60_000;
@@ -74,6 +81,8 @@ export class Engine {
   readonly #d: Required<Pick<EngineDeps, "config" | "filters" | "store" | "gate" | "risk" | "gateway" | "alert">> &
     { onEvent: (kind: string, message: string) => void; nowFn: () => number; generation: number };
 
+  readonly #haltCancelRetryDelaysMs: readonly number[];
+  readonly #sleep: (ms: number) => Promise<void>;
   #halted = false;
   #haltReason: string | null = null;
   #buysPaused: string | null = null;
@@ -96,6 +105,8 @@ export class Engine {
       nowFn: deps.nowFn ?? Date.now,
       generation: deps.generation ?? 1,
     };
+    this.#haltCancelRetryDelaysMs = deps.haltCancelRetryDelaysMs ?? [];
+    this.#sleep = deps.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.levels = computeGridLevels(
       deps.config.lowerBound,
       deps.config.upperBound,
@@ -148,12 +159,25 @@ export class Engine {
     this.#d.onEvent("halt", reason);
     this.#d.alert(`HARD HALT: ${reason}`);
     return (async () => {
-      try {
-        const n = await this.#d.gateway.cancelAllOpen(this.#d.config.symbol);
-        this.#d.onEvent("halt", `cancel-all issued (${n} orders)`);
-      } catch (e) {
-        this.#d.onEvent("halt", `cancel-all FAILED: ${(e as Error).message} — flatten manually (npm run flatten)`);
-        this.#d.alert(`cancel-all FAILED after halt — run npm run flatten. ${(e as Error).message}`);
+      // The halt's own cause (usually a network outage) also breaks the first
+      // cancel-all — keep retrying so orders don't rest unmanaged for hours.
+      const delays = [0, ...this.#haltCancelRetryDelaysMs];
+      for (let attempt = 1; attempt <= delays.length; attempt++) {
+        if (delays[attempt - 1]! > 0) await this.#sleep(delays[attempt - 1]!);
+        try {
+          const n = await this.#d.gateway.cancelAllOpen(this.#d.config.symbol);
+          this.#d.onEvent("halt", `cancel-all issued (${n} orders)${attempt > 1 ? ` on attempt ${attempt}` : ""}`);
+          if (attempt > 1) this.#d.alert(`Halt cleanup recovered: cancel-all succeeded on attempt ${attempt} (${n} orders).`);
+          return;
+        } catch (e) {
+          const last = attempt === delays.length;
+          this.#d.onEvent(
+            "halt",
+            `cancel-all attempt ${attempt}/${delays.length} FAILED: ${(e as Error).message}` +
+              (last ? " — flatten manually (npm run flatten)" : " — retrying"),
+          );
+          if (last) this.#d.alert(`cancel-all FAILED after halt (${delays.length} attempts) — run npm run flatten. ${(e as Error).message}`);
+        }
       }
     })();
   }
