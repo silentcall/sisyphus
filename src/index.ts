@@ -427,6 +427,7 @@ async function main(): Promise<void> {
         unrealized: unrealized.pnlQuote,
         unrealizedLimit: config.maxUnrealizedLossQuote,
         inventoryBase: unrealized.inventoryBase,
+        banked: store.bankedTotal(),
       },
       fills: fillRows(store.recentFills(8)),
       events: store.recentEvents(10),

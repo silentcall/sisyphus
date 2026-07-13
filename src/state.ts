@@ -139,6 +139,13 @@ CREATE TABLE IF NOT EXISTS events (
   message TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS bank (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts               INTEGER NOT NULL,
+  amountQuote      REAL NOT NULL,
+  lifetimeNetQuote REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS scans (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
   ts        INTEGER NOT NULL,
@@ -363,6 +370,20 @@ export class GridStore {
   getMeta(key: string): string | undefined {
     const r = this.#db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: string } | undefined;
     return r?.value;
+  }
+
+  // ---- profit banking ledger (BUILD_SPEC.md Section 11.8) ----
+
+  addBankEntry(e: { ts: number; amountQuote: number; lifetimeNetQuote: number }): void {
+    this.#db
+      .prepare(`INSERT INTO bank (ts, amountQuote, lifetimeNetQuote) VALUES (?, ?, ?)`)
+      .run(e.ts, e.amountQuote, e.lifetimeNetQuote);
+  }
+
+  /** Everything banked so far. The bot never trades this — it is a ledger, not a balance. */
+  bankedTotal(): number {
+    const r = this.#db.prepare(`SELECT COALESCE(SUM(amountQuote), 0) AS total FROM bank`).get() as { total: number };
+    return r.total;
   }
 
   // ---- autopilot scans (BUILD_SPEC.md Section 11.2 snapshots) ----

@@ -137,6 +137,7 @@ export interface DashboardModel {
     unrealized: number;
     unrealizedLimit: number;
     inventoryBase: number;
+    banked: number;
   };
   fills: FillRowView[];
   events: EventRow[];
@@ -258,6 +259,12 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
               on {model.perf.inventoryBase.toFixed(8)} base
               <Text dimColor> (halt at -{model.perf.unrealizedLimit})</Text>
             </Text>
+            {model.perf.banked > 0 && (
+              <Text>
+                banked: <Text color="green">{fmtPnl(model.perf.banked)}</Text>
+                <Text dimColor> — move it off the exchange; the bot never trades it</Text>
+              </Text>
+            )}
             {model.perf.cyclesAll === 0 && model.fills.length > 0 && (
               <Text dimColor>
                 PnL stays 0 until a buy's paired sell fills — one full cycle realizes it

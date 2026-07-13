@@ -14,6 +14,7 @@
 // direction, max 5 attempts, then PENDING_PAIR retried on every tick. Never a
 // taker order. Every reprice is logged.
 
+import { bankableAmount } from "./bank.js";
 import type { GridBotConfig } from "./config.js";
 import type { SymbolFilters } from "./exchangeFilters.js";
 import { floorToStep, qtyForQuote, validateOrder } from "./exchangeFilters.js";
@@ -282,6 +283,15 @@ export class Engine {
       closedAt: this.#d.nowFn(),
     });
     this.#d.onEvent("cycle", `cycle closed at L${row.level}: PnL ${pnl.toFixed(4)} (fees ${fees.toFixed(4)})`);
+
+    // Profit banking (Section 11.8): ledger entry + nudge at the threshold.
+    const lifetimeNet = this.#d.store.realizedSince(0).pnlQuote;
+    const bankable = bankableAmount(lifetimeNet, this.#d.store.bankedTotal(), this.#d.config.bankThresholdQuote);
+    if (bankable > 0) {
+      this.#d.store.addBankEntry({ ts: this.#d.nowFn(), amountQuote: bankable, lifetimeNetQuote: lifetimeNet });
+      this.#d.onEvent("bank", `banked +${bankable.toFixed(2)} — move it out of the exchange account (ledger only; keys cannot withdraw)`);
+      this.#d.alert(`Banked +${bankable.toFixed(2)} — move it off the exchange. Lifetime realized net: ${lifetimeNet.toFixed(2)}.`);
+    }
 
     // Re-arm: a fresh BUY one level below (this is a NEW risk-adding order -> gated).
     const buyLevel = row.level - 1;

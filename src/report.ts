@@ -119,6 +119,7 @@ export function formatReport(input: {
   orderCounts: readonly { symbol: string; side: string; status: string; n: number }[];
   totalQuoteCapital: number;
   feesRecordedZero: boolean;
+  bankedQuote?: number;
 }): string {
   const lines: string[] = [];
   const all = cycleTotals(input.cycles);
@@ -131,6 +132,9 @@ export function formatReport(input: {
 
   lines.push(`Realized cycles (net of recorded fees)`);
   lines.push(`  all-time: ${all.cycles} cycle(s), net ${q(all.netQuote)} (gross ${q(all.grossQuote)}, fees ${all.feeQuote.toFixed(4)})`);
+  if ((input.bankedQuote ?? 0) > 0) {
+    lines.push(`  banked: ${q(input.bankedQuote!)} (Section 11.8 ledger — move it off the exchange)`);
+  }
   for (const { day, totals } of cyclesByDay(input.cycles))
     lines.push(`  ${day}: ${totals.cycles} cycle(s), net ${q(totals.netQuote)}`);
   for (const { key, totals } of cyclesByLevel(input.cycles))
@@ -202,6 +206,7 @@ function main(): void {
         orderCounts: counts,
         totalQuoteCapital: config.totalQuoteCapital,
         feesRecordedZero: cycles.length > 0 && cycles.every((c) => c.feeQuote === 0),
+        bankedQuote: store.bankedTotal(),
       }),
     );
   } finally {
