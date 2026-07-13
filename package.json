@@ -17,7 +17,8 @@
     "report": "npm run build && node dist/report.js",
     "scan": "npm run build && node dist/scan.js",
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
-    "audit": "npm audit"
+    "audit": "npm audit",
+    "rotate": "npm run build && node --env-file-if-exists=.env dist/rotate.js"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",

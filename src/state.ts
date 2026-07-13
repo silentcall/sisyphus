@@ -391,6 +391,15 @@ export class GridStore {
     ).map((r) => ({ ts: r.ts, symbol: r.symbol, unhealthy: r.unhealthy === 1 }));
   }
 
+  /** All rows of the most recent scan (rotate plans from this snapshot). */
+  latestScanRows(): { ts: number; symbol: string; role: string; eligible: boolean; score: number; inputs: string }[] {
+    return (
+      this.#db
+        .prepare(`SELECT ts, symbol, role, eligible, score, inputs FROM scans WHERE ts = (SELECT MAX(ts) FROM scans)`)
+        .all() as { ts: number; symbol: string; role: string; eligible: number; score: number; inputs: string }[]
+    ).map((r) => ({ ...r, eligible: r.eligible === 1 }));
+  }
+
   /** Events of one kind, newest first (health H3 reads 'gate' transitions). */
   eventsByKind(kind: string, limit = 500): EventRow[] {
     return this.#db

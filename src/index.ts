@@ -255,6 +255,14 @@ async function main(): Promise<void> {
 
   // State, alerts, risk.
   const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  // A half-finished rotation means the config and the exchange may disagree —
+  // starting the engine there would trade on a broken map (Section 11.7).
+  const rotationState = store.getMeta("rotationState");
+  if (rotationState) {
+    throw new Error(
+      `a rotation is in progress (state ${rotationState}) — finish or resume it with npm run rotate before starting the bot`,
+    );
+  }
   const alerts = new TelegramAlerts({
     enabled: config.telegramEnabled,
     botToken: creds.telegramBotToken,
