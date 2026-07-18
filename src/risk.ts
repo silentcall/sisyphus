@@ -7,6 +7,7 @@ import type { Candle } from "./regime.js";
 import type { GridStore } from "./state.js";
 
 export interface RiskConfig {
+  symbol: string;
   lowerBound: number;
   upperBound: number;
   maxDailyLossQuote: number;
@@ -81,7 +82,7 @@ export class RiskMonitor {
     // PENDING_PAIR row, not an open order — it is real inventory (bought,
     // unsold) and must count here or the unrealized-loss halt can never fire
     // on it (correctness review, 2026-07-18).
-    for (const p of this.#store.pendingPairs()) {
+    for (const p of this.#store.pendingPairs(this.#cfg.symbol)) {
       if (p.side !== "SELL") continue;
       inventoryBase += Number(p.qty);
       costQuote += p.costBasisQuote;

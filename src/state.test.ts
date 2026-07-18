@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 
 import { GridStore } from "./state.js";
 
@@ -117,6 +118,49 @@ test("transactions roll back atomically on failure", () => {
     }),
   );
   assert.equal(store.getOrder("g1_B_L3_tx1"), undefined, "insert inside failed txn must not persist");
+  store.close();
+});
+
+test("pendingPairs(symbol) filters to that symbol; the no-arg call sees everything (cross-symbol diagnostics)", () => {
+  const store = freshStore();
+  store.addPendingPair({ originClientOrderId: "a", symbol: "BTCUSDT", side: "SELL", level: 1, generation: 1, qty: "1", costBasisQuote: 10, createdAt: 1 });
+  store.addPendingPair({ originClientOrderId: "b", symbol: "ETHUSDT", side: "SELL", level: 1, generation: 1, qty: "1", costBasisQuote: 10, createdAt: 1 });
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+  assert.equal(store.pendingPairs("ETHUSDT").length, 1);
+  assert.equal(store.pendingPairs("SOLUSDT").length, 0);
+  assert.equal(store.pendingPairs().length, 2);
+  store.close();
+});
+
+test("migration: a DB from before pending_pairs.symbol existed gets the column added automatically", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gridbot-state-"));
+  const path = join(dir, "legacy.db");
+  const raw = new Database(path);
+  raw.exec(`
+    CREATE TABLE pending_pairs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      originClientOrderId TEXT NOT NULL,
+      side TEXT NOT NULL,
+      level INTEGER NOT NULL,
+      generation INTEGER NOT NULL,
+      qty TEXT NOT NULL,
+      costBasisQuote REAL NOT NULL,
+      createdAt INTEGER NOT NULL,
+      alerted INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  raw
+    .prepare(
+      `INSERT INTO pending_pairs (originClientOrderId, side, level, generation, qty, costBasisQuote, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run("legacy_buy", "SELL", 3, 1, "1.0", 10, 1000);
+  raw.close();
+
+  const store = new GridStore(path); // must not throw, must add the column
+  const rows = store.pendingPairs();
+  assert.equal(rows.length, 1, "the pre-existing row survives the migration");
+  assert.equal(rows[0]!.symbol, "", "legacy rows default to '' rather than crashing or guessing a symbol");
   store.close();
 });
 

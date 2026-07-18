@@ -93,16 +93,34 @@ export interface RotateDeps {
   nowFn?: () => number;
 }
 
+export interface MissedSellResult {
+  recorded: number;
+  /** Unsold remainder base qty from a sell that only partially filled before
+   *  flatten canceled it — there is no grid to re-place it on during a
+   *  rotation, so it must join disposal rather than vanish (same defect as
+   *  the live-engine partial-fill bug, correctness review 2026-07-18). */
+  strandedQty: number;
+}
+
 /** Record cycles for SELL fills that landed while no engine was alive (engine math, duplicate-guarded). */
-export function recordMissedSellCycles(store: GridStore, sellClientOrderIds: readonly string[], nowMs: number): number {
+export function recordMissedSellCycles(store: GridStore, sellClientOrderIds: readonly string[], nowMs: number): MissedSellResult {
   let recorded = 0;
+  let strandedQty = 0;
   for (const id of sellClientOrderIds) {
     const row = store.getOrder(id);
     if (!row || row.side !== "SELL" || Number(row.executedQty) <= 0) continue;
     if (store.cycleExistsForSell(row.clientOrderId)) continue;
     const buy = row.pairClientOrderId ? store.getOrder(row.pairClientOrderId) : undefined;
-    const buyQuote = buy ? Number(buy.cummulativeQuoteQty) : Number(row.price) * Number(row.executedQty);
-    const fees = (buy?.feeQuote ?? 0) + row.feeQuote;
+    const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
+    // Per-unit cost from the immutable original buy — see engine.ts#afterFill
+    // for why this is safe to prorate rather than charging the full buy cost
+    // against whatever fraction of the sell actually executed.
+    const unitNotional = hasBuy ? Number(buy!.cummulativeQuoteQty) / Number(buy!.executedQty) : Number(row.price);
+    const unitFee = hasBuy ? buy!.feeQuote / Number(buy!.executedQty) : 0;
+    const executedQty = Number(row.executedQty);
+    const origQty = Number(row.origQty);
+    const buyQuote = unitNotional * executedQty;
+    const fees = unitFee * executedQty + row.feeQuote;
     const sellQuote = Number(row.cummulativeQuoteQty);
     store.recordCycle({
       generation: row.generation, level: row.level, qty: row.executedQty,
@@ -110,8 +128,9 @@ export function recordMissedSellCycles(store: GridStore, sellClientOrderIds: rea
       buyQuote, sellQuote, feeQuote: fees, pnlQuote: sellQuote - buyQuote - fees, closedAt: nowMs,
     });
     recorded++;
+    if (executedQty < origQty) strandedQty += origQty - executedQty;
   }
-  return recorded;
+  return { recorded, strandedQty };
 }
 
 /** Base inventory awaiting paired sells, summed from open SELL rows (pre-flatten). */
@@ -171,13 +190,30 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
       throw new Error("reconcile found unrepairable mismatches — resolve manually, then rerun npm run rotate");
     }
     const sells = report.missedFills.filter((m) => m.side === "SELL").map((m) => m.clientOrderId);
-    const cycles = recordMissedSellCycles(store, sells, now());
-    if (cycles > 0) out(`recorded ${cycles} cycle(s) from sell fills that landed while the bot was down`);
+    const missedSells = recordMissedSellCycles(store, sells, now());
+    if (missedSells.recorded > 0) out(`recorded ${missedSells.recorded} cycle(s) from sell fills that landed while the bot was down`);
+    if (missedSells.strandedQty > 0) {
+      plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + missedSells.strandedQty) };
+      out(`+${missedSells.strandedQty} base from a partially-filled sell canceled during flatten joins the disposal`);
+    }
     const missedBuys = report.missedFills.filter((m) => m.side === "BUY");
     if (missedBuys.length > 0) {
       const extra = missedBuys.reduce((s, m) => s + Number(m.executedQty), 0);
       plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + extra) };
       out(`buy fill(s) landed while the bot was down: +${extra} base joins the disposal`);
+    }
+    // A PENDING_PAIR is inventory the engine bought but never managed to place
+    // a grid-level SELL for. Flatten only cancels EXCHANGE orders, so this
+    // never clears on its own — left alone, a later engine session on the NEW
+    // symbol would retry it there (correctness review, 2026-07-18: "manual
+    // rotation can carry an old pending pair into the new symbol"). Fold it
+    // into disposal, same as a missed buy fill, and clear the rows.
+    const stranded = store.pendingPairs(plan.fromSymbol);
+    if (stranded.length > 0) {
+      const extra = stranded.reduce((s, p) => s + Number(p.qty), 0);
+      plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + extra) };
+      for (const p of stranded) store.removePendingPair(p.id);
+      out(`${stranded.length} pending pair(s) totaling ${extra} base (grid SELL never placed) folded into disposal`);
     }
     persist(store, (state = "RECONCILED"), plan);
   }

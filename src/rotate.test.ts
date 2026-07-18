@@ -133,6 +133,62 @@ test("missed BUY fill joins the disposal; unauthorized disposal stops resumably"
   store.close();
 });
 
+test("bug fix: an outstanding PENDING_PAIR is folded into disposal, never carried to the new symbol", async () => {
+  const store = freshStore();
+  // Inventory bought (10 quote) whose paired SELL never placed — before this
+  // fix, this row would sit in pending_pairs forever with no symbol tag, and
+  // the NEXT engine session (now on SOLUSDT) would retry it there.
+  store.addPendingPair({
+    originClientOrderId: "g2_B_L5_ghost", symbol: "AVAXUSDT", side: "SELL", level: 6,
+    generation: 2, qty: "1.55", costBasisQuote: 10, createdAt: 1000,
+  });
+  const d = fakeDeps(store);
+  await assert.rejects(executeRotation(d, plan()), RotationStop, "unauthorized disposal must stop the machine");
+  const mid = readRotation(store);
+  assert.equal(mid?.state, "RECONCILED");
+  assert.equal(mid?.plan.disposeQty, "1.55", "the pending pair's qty joined disposal");
+  assert.equal(store.pendingPairs("AVAXUSDT").length, 0, "cleared — never left to leak into the next symbol");
+
+  const authorized = fakeDeps(store);
+  store.setMeta("rotationPlan", JSON.stringify({ ...mid!.plan, disposeAuthorized: true }));
+  await executeRotation(authorized);
+  assert.deepEqual(authorized.calls, ["dispose:AVAXUSDT:1.55", "config:SOLUSDT:72.6:78.98"]);
+  store.close();
+});
+
+test("bug fix: a partially-filled SELL canceled by flatten prorates its cycle and joins the remainder to disposal", async () => {
+  const store = freshStore();
+  const buy: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt"> = {
+    clientOrderId: "g2_B_L5_b", exchangeOrderId: 1, symbol: "AVAXUSDT", side: "BUY", generation: 2,
+    level: 5, price: "6.38", origQty: "1.56", executedQty: "1.56", cummulativeQuoteQty: "9.95",
+    status: "FILLED", pairClientOrderId: "g2_S_L6_s",
+  };
+  // Only half of the resting sell filled before flatten canceled the rest.
+  const sell = {
+    ...buy, clientOrderId: "g2_S_L6_s", side: "SELL" as const, level: 6, price: "6.436",
+    origQty: "1.56", executedQty: "0.78", cummulativeQuoteQty: "5.02", status: "CANCELED" as const,
+    pairClientOrderId: "g2_B_L5_b",
+  };
+  store.adoptOrder(buy);
+  store.adoptOrder(sell);
+
+  const d = fakeDeps(store, {
+    reconcileOldSymbol: async () =>
+      cleanReport({
+        missedFills: [{ clientOrderId: "g2_S_L6_s", side: "SELL", level: 6, generation: 2, executedQty: "0.78", cummulativeQuoteQty: "5.02", finalStatus: "CANCELED" }],
+      }),
+  });
+  await assert.rejects(executeRotation(d, plan()), RotationStop);
+  const mid = readRotation(store);
+  assert.equal(mid?.plan.disposeQty, "0.78", "the unsold half joins disposal, not lost");
+
+  const { pnlQuote, cycles } = store.realizedSince(0);
+  assert.equal(cycles, 1, "a cycle was recorded for the executed half");
+  const expectedCost = 9.95 * (0.78 / 1.56); // proportional, NOT the full buy cost
+  assert.ok(Math.abs(pnlQuote - (5.02 - expectedCost)) < 1e-9, `pnl was ${pnlQuote}`);
+  store.close();
+});
+
 test("missed SELL fill records its cycle exactly once (duplicate-guarded)", () => {
   const store = freshStore();
   const buy: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt"> = {
@@ -142,8 +198,8 @@ test("missed SELL fill records its cycle exactly once (duplicate-guarded)", () =
   const sell = { ...buy, clientOrderId: "g2_S_L6_s", side: "SELL" as const, level: 6, price: "6.436", cummulativeQuoteQty: "10.04", pairClientOrderId: "g2_B_L5_b" };
   store.adoptOrder(buy);
   store.adoptOrder(sell);
-  assert.equal(recordMissedSellCycles(store, ["g2_S_L6_s"], 9000), 1);
-  assert.equal(recordMissedSellCycles(store, ["g2_S_L6_s"], 9001), 0, "second pass records nothing");
+  assert.deepEqual(recordMissedSellCycles(store, ["g2_S_L6_s"], 9000), { recorded: 1, strandedQty: 0 });
+  assert.deepEqual(recordMissedSellCycles(store, ["g2_S_L6_s"], 9001), { recorded: 0, strandedQty: 0 }, "second pass records nothing");
   const c = store.allCycles()[0]!;
   assert.ok(Math.abs(c.pnlQuote - (10.04 - 9.95)) < 1e-9);
   store.close();

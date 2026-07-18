@@ -417,11 +417,29 @@ test("bug fix: a PENDING_PAIR's cost counts against the capital cap, same as an 
   // Inventory bought (10 quote) but its paired SELL never got placed yet —
   // previously invisible to #committedQuote, so it never constrained new buys.
   store.addPendingPair({
-    originClientOrderId: "ghost_buy", side: "SELL", level: 3, generation: 1,
+    originClientOrderId: "ghost_buy", symbol: "BTCUSDT", side: "SELL", level: 3, generation: 1,
     qty: "0.0002", costBasisQuote: 10, createdAt: Date.now(),
   });
   await engine.start(55499, 55501);
   assert.equal(gateway.placed.length, 2, "10 already committed by the pending pair leaves room for only 2 more x 10");
+  store.close();
+});
+
+test("bug fix: a pending pair left over from a DIFFERENT symbol is never retried by this engine", async () => {
+  const { engine, gateway, store } = build();
+  // Simulates the state right after a rotation: an old-symbol pending pair
+  // that rotate.ts failed to clean up (or predates this fix) must stay inert.
+  store.addPendingPair({
+    originClientOrderId: "old_symbol_ghost", symbol: "ETHUSDT", side: "SELL", level: 3,
+    generation: 1, qty: "5.0", costBasisQuote: 1000, createdAt: Date.now(),
+  });
+  await engine.start(55499, 55501);
+  await engine.onBookTicker(55499, 55501); // drives #retryPendingPairs
+  assert.ok(
+    !gateway.placed.some((p) => p.qty === "5.0"),
+    "the other symbol's pending pair must never be placed as an order on THIS symbol",
+  );
+  assert.equal(store.pendingPairs("ETHUSDT").length, 1, "left untouched for whoever owns ETHUSDT to resolve");
   store.close();
 });
 

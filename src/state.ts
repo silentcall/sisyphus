@@ -49,6 +49,10 @@ export interface OrderRow {
 export interface PendingPairRow {
   id: number;
   originClientOrderId: string;
+  /** The symbol this inventory was bought under — a rotation must never let a
+   *  leftover pending pair from the OLD symbol be retried against the NEW one
+   *  (correctness review, 2026-07-18). */
+  symbol: string;
   side: "BUY" | "SELL";
   level: number;
   generation: number;
@@ -123,6 +127,7 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS pending_pairs (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   originClientOrderId TEXT NOT NULL,
+  symbol              TEXT NOT NULL DEFAULT '',
   side                TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
   level               INTEGER NOT NULL,
   generation          INTEGER NOT NULL,
@@ -188,6 +193,16 @@ export class GridStore {
     this.#db.pragma("journal_mode = WAL");
     this.#db.pragma("synchronous = FULL");
     this.#db.exec(SCHEMA);
+    this.#migrate();
+  }
+
+  /** Additive, idempotent column migrations for DBs created before a schema
+   *  addition (CREATE TABLE IF NOT EXISTS never alters an existing table). */
+  #migrate(): void {
+    const cols = this.#db.prepare(`PRAGMA table_info(pending_pairs)`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === "symbol")) {
+      this.#db.exec(`ALTER TABLE pending_pairs ADD COLUMN symbol TEXT NOT NULL DEFAULT ''`);
+    }
   }
 
   close(): void {
@@ -324,14 +339,21 @@ export class GridStore {
   addPendingPair(p: Omit<PendingPairRow, "id" | "alerted">): void {
     this.#db
       .prepare(
-        `INSERT INTO pending_pairs (originClientOrderId, side, level, generation, qty, costBasisQuote, createdAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO pending_pairs (originClientOrderId, symbol, side, level, generation, qty, costBasisQuote, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(p.originClientOrderId, p.side, p.level, p.generation, p.qty, p.costBasisQuote, p.createdAt);
+      .run(p.originClientOrderId, p.symbol, p.side, p.level, p.generation, p.qty, p.costBasisQuote, p.createdAt);
   }
 
-  pendingPairs(): PendingPairRow[] {
-    return this.#db.prepare(`SELECT * FROM pending_pairs ORDER BY id`).all() as PendingPairRow[];
+  /** All pending pairs, or only the given symbol's — a running engine (or
+   *  RiskMonitor) must always pass its own symbol; an unfiltered call is for
+   *  cross-symbol diagnostics only (e.g. the R6 "no PENDING_PAIR outstanding"
+   *  rotation gate, which must catch stale pairs from ANY prior symbol). */
+  pendingPairs(symbol?: string): PendingPairRow[] {
+    if (symbol === undefined) {
+      return this.#db.prepare(`SELECT * FROM pending_pairs ORDER BY id`).all() as PendingPairRow[];
+    }
+    return this.#db.prepare(`SELECT * FROM pending_pairs WHERE symbol = ? ORDER BY id`).all(symbol) as PendingPairRow[];
   }
 
   removePendingPair(id: number): void {

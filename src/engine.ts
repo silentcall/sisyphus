@@ -313,7 +313,7 @@ export class Engine {
   async #afterFill(row: OrderRow): Promise<void> {
     if (row.side === "BUY") {
       if (row.pairClientOrderId !== null) return; // already paired (duplicate report)
-      if (this.#d.store.pendingPairs().some((p) => p.originClientOrderId === row.clientOrderId)) return;
+      if (this.#d.store.pendingPairs(this.#d.config.symbol).some((p) => p.originClientOrderId === row.clientOrderId)) return;
       const sellLevel = row.level + 1;
       const sellable = floorToStep(
         Math.max(Number(row.executedQty) - row.feeBase, 0),
@@ -415,6 +415,7 @@ export class Engine {
     if (!placed) {
       this.#d.store.addPendingPair({
         originClientOrderId: originId,
+        symbol: this.#d.config.symbol,
         side,
         level,
         generation: this.#d.generation,
@@ -527,7 +528,7 @@ export class Engine {
   // ---- pending pairs -------------------------------------------------------
 
   async #retryPendingPairs(): Promise<void> {
-    for (const pending of this.#d.store.pendingPairs()) {
+    for (const pending of this.#d.store.pendingPairs(this.#d.config.symbol)) {
       if (this.#halted) return;
       const level = this.#nearestPlaceableLevel(pending.side);
       if (level !== null) {
@@ -606,7 +607,7 @@ export class Engine {
             : Number(o.price) * remaining;
       }
     }
-    for (const p of this.#d.store.pendingPairs()) {
+    for (const p of this.#d.store.pendingPairs(this.#d.config.symbol)) {
       if (p.side !== "SELL") continue;
       committed += p.costBasisQuote;
     }

@@ -8,6 +8,7 @@ import { GridStore } from "./state.js";
 import { RiskMonitor, utcMidnight, type RiskConfig } from "./risk.js";
 
 const CFG: RiskConfig = {
+  symbol: "BTCUSDT",
   lowerBound: 50000,
   upperBound: 60000,
   maxDailyLossQuote: 25,
@@ -86,7 +87,7 @@ test("bug fix: a PENDING_PAIR (bought, unsold, no SELL order placed yet) counts 
   // (e.g. would-match repriced out) and is held only as a pending pair —
   // no open order represents this inventory at all.
   store.addPendingPair({
-    originClientOrderId: "g1_B_L2_x", side: "SELL", level: 3, generation: 1,
+    originClientOrderId: "g1_B_L2_x", symbol: "BTCUSDT", side: "SELL", level: 3, generation: 1,
     qty: "0.002", costBasisQuote: 110, createdAt: NOW,
   });
   const snap = risk.unrealized(51000);
