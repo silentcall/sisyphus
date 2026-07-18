@@ -120,6 +120,23 @@ test("transactions roll back atomically on failure", () => {
   store.close();
 });
 
+test("daily_stats upsert is idempotent per (day, generation, source)", () => {
+  const store = freshStore();
+  const stats = {
+    cycles: 2, grossQuote: 4, feeQuote: 0.1, netQuote: 3.9,
+    medianCycleMin: 750, medianFillLatencyMin: 30,
+    gateRedPct: 25, outOfRangePct: 25, inventoryPctTW: 5,
+    inventoryDrawdownQuote: -1, zigzagReversals: 3, captureRatio: 2 / 3,
+  };
+  store.upsertDailyStats({ day: "2026-07-18", generation: 3, symbol: "LINKUSDT", stats, now: 1 });
+  store.upsertDailyStats({ day: "2026-07-18", generation: 3, symbol: "LINKUSDT", stats: { ...stats, cycles: 5 }, now: 2 });
+  const rows = store.listDailyStats();
+  assert.equal(rows.length, 1, "recomputing a day replaces, never duplicates");
+  assert.equal(rows[0]!["cycles"], 5);
+  assert.equal(rows[0]!["captureRatio"], 2 / 3);
+  store.close();
+});
+
 test("meta and events round-trip", () => {
   const store = freshStore();
   store.setMeta("generation", "3");

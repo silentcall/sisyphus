@@ -444,3 +444,211 @@ Concurrent multi-pair trading (a future section, not this one); any leverage, ma
 futures; any taker orders; any price prediction, ML, or LLM decision-making; remote
 control of rotation (Telegram stays outbound-only); reducing any Section 3 protection to
 make rotation easier.
+
+---
+
+# GridBot v2 (Sections 12–16) — merged from UPGRADE_SPEC.md 2026-07-18
+
+Approved and merged per the Section-11 workflow. Section 13.4 amends 11.16's
+multi-pair non-goal (gated on G3); everything else in 11.16 stands.
+
+
+## 12.0 Where we actually are (evidence, 2026-07-16)
+
+Every claim below is queryable from `gridbot.db`:
+
+| Fact | Value |
+|---|---|
+| Completed cycles (all time) | 15 over ~3 days (2026-07-13 → 07-15) |
+| Gross realized PnL | +1.2697 USDT, avg 0.0846/cycle |
+| Cycle rate | ~5/day on AVAXUSDT, step ≈ 0.84% |
+| Fees paid | **0.0000 — testnet charges nothing** |
+| Halts | 7 (all infrastructure: stale data, ws), zero reconcile mismatches |
+| Rotations executed | 1 (ETH→AVAX, 2026-07-12), procedure clean |
+| Autopilot | Stage A live; Stage B gated behind the 2-week 11.14 gate |
+
+**The professional read**: the *engine* is validated-in-progress; the *economics* are
+completely unvalidated. Extrapolating testnet numbers (0.32 USDT/day on 120 USDT ≈ 97%/yr)
+is fantasy for three reasons: (1) zero fees — live fees take ~25% of gross at our 4×
+spacing rule; (2) testnet fill liquidity is fake — live fill frequency will differ, usually
+downward; (3) three calm days contain zero trend events, and trends are where grids lose.
+**The highest-expected-value "strategy upgrade" available today is not a new strategy —
+it is finishing Phases 2–3 of Section 9 so we get real fee-paid data.** Every section
+below is sequenced after, or in parallel with, that.
+
+### What a professional trader would say about this system
+
+Grid trading has no predictive edge and never will. Its realistic income sources, in
+order of controllability:
+
+1. **Fee efficiency** — the only line item we control 100%. At 0.1%/side, fees are 25%
+   of gross per cycle. BNB discount cuts that to ~19%. Zero-maker-fee pairs cut it to ~0
+   and collapse `sMin`, multiplying viable cycle count. This is the biggest lever.
+2. **Time-in-productive-regime** — Section 11 already attacks this (rotation). v2 extends
+   it: re-ranging in place, and eventually 2–3 concurrent pairs to diversify regime risk.
+3. **Spacing efficiency** — step size is currently derived from a 24h high-low heuristic.
+   The optimal step maximizes `cycles(s) × (s − roundTripFee)`, and we already have the
+   zigzag machinery to measure `cycles(s)` empirically. Pure math, no prediction.
+4. **Not losing** — the strategy's whole downside is trend inventory. We do not fight it
+   with prediction (LOCKED, and correctly so); we fight it with measurement, capped
+   exposure, and honest accounting. No change to Section 2 or 3 is proposed.
+
+What we will NOT do, restated: no martingale, no taker orders, no leverage, no
+prediction/ML/LLM in any decision loop, no unlocking Section 2. All v2 features tune
+**parameters** (step, range, symbol, capital split) via deterministic replayable rules;
+the replace-on-fill machine itself is untouched.
+
+---
+
+## 12. Measurement and the paper lab (build first — everything else depends on it)
+
+You cannot improve what you cannot compare. Two deliverables:
+
+### 12.1 Performance ledger (extends report.ts + state.ts)
+
+New derived metrics, computed from existing tables, shown in `npm run report` and
+persisted daily to a `daily_stats` table (one row per day per generation):
+
+- **Net-of-fee PnL** split: gross, fees, net (already per-cycle; aggregate daily).
+- **Cycle economics**: cycles/day, median time-to-complete per cycle, median
+  time-buy-resting-before-fill (fill latency tells us if our levels are competitive).
+- **Regime accounting**: % of day gate-red by reason, % of day price out of range,
+  % of capital deployed as inventory (time-weighted).
+- **Capture ratio**: cycles completed ÷ zigzag reversals `Z(step)` actually available
+  that day (from the scanner's own math on that day's klines). This is THE grid KPI:
+  it separates "market gave nothing" from "market gave 12 reversals and we caught 4".
+- **Inventory drawdown**: worst intraday mark-to-market on bot-held inventory.
+
+### 12.2 Shadow lab — parallel parameter trials on live data
+
+Shadow mode (Section 4) already runs the full engine against live data with stubbed
+placement. The lab runs **N shadow instances with different configs simultaneously**
+against the same live stream, each writing to its own SQLite file
+(`gridbot.shadow.<label>.db`):
+
+- `npm run lab -- --matrix lab.config.json` — array of config overrides
+  (e.g. step multipliers 1.0×/1.5×/2.0× of `sMin`, different numGrids), one shadow
+  engine per entry, one shared market WebSocket (fan-out internally; no extra
+  connections, no API weight).
+- Runs alongside the real bot; read-only wrt exchange. Daily report table compares
+  net PnL, cycles, capture ratio per variant.
+- **Decision rule, stated in advance** (no p-hacking): a variant must beat the
+  incumbent config's net PnL over ≥ 14 days AND ≥ 30 completed cycles before its
+  parameters are adopted, and adoption is a manual config change (Stage-A style).
+- Honest caveat, documented in README: shadow fills are simulated by price-cross;
+  they ignore queue position, so shadow slightly overstates fill rates uniformly
+  across variants. Valid for *comparing* variants, weak for absolute projection.
+
+### 12.3 Backtester (offline replay)
+
+Same engine-in-shadow, fed historical 1m klines from REST (or cached CSV) instead of
+the live stream, at full speed. Purpose: sweep step sizes and range widths over months
+of history per symbol, including trend periods testnet never showed us. Output: the
+same daily_stats schema, tagged `backtest`. Zero new dependencies (klines via existing
+`binanceRest.ts`). Explicitly labeled in every report: backtest fills are optimistic;
+use for ranking parameters, never for projecting income.
+
+## 13. Strategy-parameter upgrades (deterministic, replayable, Section 2 untouched)
+
+### 13.1 Fee-tier attack (biggest lever, smallest code)
+
+- README + startup check: warn loudly at startup if BNB fee discount is not active
+  (detectable from the actual fee asset on the first live fill; until then, from
+  config `feePctPerSide` vs 0.00075).
+- **Zero-maker-fee pair support**: Binance periodically runs 0-fee maker promos
+  (historically FDUSD-quoted pairs). Support a configurable quote asset (currently
+  hardcoded USDT in scanner eligibility) and a per-symbol `feePctPerSide` override.
+  When round-trip fee is 0, `sMin` from the Section-11 formula collapses to 0 — so add
+  an **absolute spacing floor**: `stepPct ≥ max(feeFloor, minStepAbsPct)` with
+  `minStepAbsPct` default 0.15% (below that, spread + tick noise eats the cycle;
+  value to be re-derived from live spread data in the lab).
+- Scanner scores fee-adjusted: `O = Z(sMin_symbol) × liveness` already uses `sMin`;
+  make `sMin` per-symbol (fee-aware), so a 0-fee pair with modest oscillation can
+  legitimately outrank a fee-paying pair with more.
+
+### 13.2 Optimal step derivation (replaces the 24h high-low heuristic)
+
+The scanner already computes zigzag reversals `Z(s)`. Extend it to evaluate a small
+fixed grid of candidate steps `s ∈ {1.0, 1.25, 1.5, 2.0, 2.5, 3.0} × sMin` and pick
+`s* = argmax Z(s) × (s − roundTripFeePct)` — expected net capture per unit capital,
+measured, not predicted. Use `s*` in range derivation (11.4) instead of
+`(H−L)/m/numGrids`. Deterministic, persisted in the scan snapshot, golden-file tested
+like everything else. This is the single most professional quantitative upgrade
+available: it converts our existing measurement into sizing.
+
+### 13.3 Re-range in place ("rotation to yourself")
+
+Observed problem class: symbol is fine, range went stale (price drifted but no trend).
+Today that requires a full rotation decision. Add `RERANGE` as a rotation-plan type:
+identical 11.7 state machine (stop → flatten → reconcile → reconfigure → resume), same
+symbol, new bounds from 11.4/13.2. Governance mirrors Section 11 but cheaper thresholds
+because we keep the symbol's economics knowledge:
+
+- Trigger (advisor prints it; Stage B may execute it): H1 out-of-range signal ≥ its
+  threshold AND trend filter green (we re-range into oscillation, never into a trend)
+  AND R5/R6 (inventory ≤ cap, sane state) AND ≥ `rerangeDwellHours` (48) since last
+  re-range. Counts against a separate budget `maxRerangesPer30d` (default 4).
+- Never re-ranges while any Layer-2 halt condition is near (unrealized loss ≥ 40% of
+  max): a drifted range with heavy inventory is a *trend* symptom; re-ranging would
+  crystallize the loss pattern martingale-style thinking pretends to fix. Wait or halt.
+
+### 13.4 Concurrent multi-pair (2–3 grids) — last, and only after live Phase 3
+
+Portfolio effect, not more edge: 2–3 uncorrelated grids smooth the cycle income stream
+and cut single-regime risk. Explicitly out of 11.16's non-goals, so this *amends* that
+section when merged. Prerequisites: Section 9 Phase 3 passed on one pair, Stage B
+passed on testnet, and the paper lab (12.2) proving the second pair's params first.
+
+- One process, N engine instances, one market WS (multiplexed streams — already how
+  Binance streams work), one user-data WS (fills route by symbol), per-symbol DB
+  namespacing via a `symbol` column on orders/cycles/meta-per-instance (schema
+  migration, chaos-tested like everything).
+- **Capital is partitioned, never shared**: `totalQuoteCapital` split by explicit
+  per-instance allocation; sum ≤ total; a halted instance's capital is NOT
+  redeployed to survivors (that's drawdown-chasing — same family as martingale).
+- Layer-2 halts stay per-instance, plus one **global kill**: aggregate realized daily
+  loss across instances ≥ `maxDailyLossQuoteGlobal` halts everything.
+- Correlation floor in the scanner: candidate's 24h 1m-return correlation with every
+  running pair ≤ `maxPairCorrelation` (default 0.7) — two grids on BTC-beta clones is
+  one grid with extra steps.
+
+## 14. Capital and promotion plan (the money part, honestly)
+
+Sequenced gates. Each gate is the existing Section 9/11.14 machinery — this section
+only adds the capital schedule on top:
+
+| Gate | What must be true | Then |
+|---|---|---|
+| G1 (now → ~2 weeks) | Section 9 Phase 1 + 11.14 Stage A testnet pass | Start Phase 2 shadow-on-live **and the 12.2 lab at the same time** — same infrastructure, zero extra risk |
+| G2 | Phase 2 pass; lab has ≥ 14 days of variant data | Live micro (Phase 3): 120 USDT, params chosen by lab evidence, BNB discount on, fee-asset verified on first fill |
+| G3 | Phase 3 pass (4+ wks, zero reconcile faults, ≥ 1 volatile event survived, honest net-of-fee accounting) | Scale to 500 USDT on the same single pair. Nothing else changes. Expectation set in writing: at realistic capture, single-digit USDT/month — we are buying *data and proof*, not income yet |
+| G4 | 8+ wks live, capture ratio ≥ 0.5, max drawdown within Layer-2 budget, banking ritual exercised ≥ 3× | Multi-pair (13.4) with 2 pairs, 1000–2000 USDT total. This is the first configuration where the income is worth the electricity |
+| G5 | — | Separate discussion, per Section 9 Phase 4. Not specified here on purpose |
+
+Standing rules, unchanged and restated: bank ledger fires every +10 net; banked money
+never re-enters `totalQuoteCapital`; scaling only ever moves one gate at a time; any
+reconcile mismatch or unexplained accounting gap at any gate resets that gate's clock.
+
+## 15. Build order (extends Section 10/11.15; each step strict-clean + tested)
+
+17. `daily_stats` table + report metrics incl. capture ratio (12.1).
+18. Shadow lab multiplexer + `npm run lab` + comparison report (12.2).
+19. Backtester feed (historical klines → shadow engine) (12.3).
+20. Per-symbol fee/quote support + absolute spacing floor + fee-aware scanner (13.1).
+21. Optimal-step `s*` in scanner + range derivation (13.2), golden-file tests.
+22. `RERANGE` plan type in rotate.ts + advisor wiring + chaos tests (13.3).
+23. Multi-instance engine + schema migration + global kill (13.4) — **gated on G3;
+    do not start earlier.**
+
+Steps 17–19 are safe to build during the current testnet soak (read-only / shadow).
+Steps 20–21 land before G2 so the live-micro deployment uses them. Step 22 after
+Stage B testnet. Step 23 is deliberately last.
+
+## 16. Non-goals (v2)
+
+Everything in 11.16 that isn't explicitly amended here, plus: no dynamic grids that
+move orders without the full stop-flatten-reconcile cycle (order state must never
+drift from DB state); no cross-instance capital rebalancing; no "recovery mode" after
+losses of any kind; no fee-promo chasing that violates the liquidity floors (a 0-fee
+pair still needs real volume); no reduction of any existing gate, halt, or budget to
+make any v2 feature fire more often.

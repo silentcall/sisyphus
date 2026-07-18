@@ -157,6 +157,27 @@ CREATE TABLE IF NOT EXISTS scans (
   inputs    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_scans_ts ON scans (ts);
+
+CREATE TABLE IF NOT EXISTS daily_stats (
+  day                    TEXT    NOT NULL,  -- YYYY-MM-DD (UTC)
+  generation             INTEGER NOT NULL,
+  source                 TEXT    NOT NULL DEFAULT 'live',  -- live|shadow|backtest (12.3)
+  symbol                 TEXT    NOT NULL,
+  cycles                 INTEGER NOT NULL,
+  grossQuote             REAL    NOT NULL,
+  feeQuote               REAL    NOT NULL,
+  netQuote               REAL    NOT NULL,
+  medianCycleMin         REAL,
+  medianFillLatencyMin   REAL,
+  gateRedPct             REAL    NOT NULL,
+  outOfRangePct          REAL    NOT NULL,
+  inventoryPctTW         REAL    NOT NULL,
+  inventoryDrawdownQuote REAL    NOT NULL,
+  zigzagReversals        INTEGER NOT NULL,
+  captureRatio           REAL,
+  computedAt             INTEGER NOT NULL,
+  PRIMARY KEY (day, generation, source)
+);
 `;
 
 export class GridStore {
@@ -410,6 +431,57 @@ export class GridStore {
         .prepare(`SELECT ts, symbol, unhealthy FROM scans WHERE role = 'incumbent' AND ts >= ? ORDER BY ts`)
         .all(sinceMs) as { ts: number; symbol: string; unhealthy: number | null }[]
     ).map((r) => ({ ts: r.ts, symbol: r.symbol, unhealthy: r.unhealthy === 1 }));
+  }
+
+  // ---- daily performance ledger (BUILD_SPEC.md 12.1) ----
+
+  /** Every order that executed anything, in fill-time order (12.1 timeline). */
+  filledOrders(): OrderRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM orders WHERE CAST(executedQty AS REAL) > 0 ORDER BY updatedAt`)
+      .all() as OrderRow[];
+  }
+
+  upsertDailyStats(r: {
+    day: string;
+    generation: number;
+    source?: string;
+    symbol: string;
+    stats: {
+      cycles: number; grossQuote: number; feeQuote: number; netQuote: number;
+      medianCycleMin: number | null; medianFillLatencyMin: number | null;
+      gateRedPct: number; outOfRangePct: number; inventoryPctTW: number;
+      inventoryDrawdownQuote: number; zigzagReversals: number; captureRatio: number | null;
+    };
+    now?: number;
+  }): void {
+    const s = r.stats;
+    this.#db
+      .prepare(
+        `INSERT INTO daily_stats (day, generation, source, symbol, cycles, grossQuote, feeQuote, netQuote,
+           medianCycleMin, medianFillLatencyMin, gateRedPct, outOfRangePct, inventoryPctTW,
+           inventoryDrawdownQuote, zigzagReversals, captureRatio, computedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (day, generation, source) DO UPDATE SET
+           symbol = excluded.symbol, cycles = excluded.cycles, grossQuote = excluded.grossQuote,
+           feeQuote = excluded.feeQuote, netQuote = excluded.netQuote,
+           medianCycleMin = excluded.medianCycleMin, medianFillLatencyMin = excluded.medianFillLatencyMin,
+           gateRedPct = excluded.gateRedPct, outOfRangePct = excluded.outOfRangePct,
+           inventoryPctTW = excluded.inventoryPctTW, inventoryDrawdownQuote = excluded.inventoryDrawdownQuote,
+           zigzagReversals = excluded.zigzagReversals, captureRatio = excluded.captureRatio,
+           computedAt = excluded.computedAt`,
+      )
+      .run(
+        r.day, r.generation, r.source ?? "live", r.symbol, s.cycles, s.grossQuote, s.feeQuote, s.netQuote,
+        s.medianCycleMin, s.medianFillLatencyMin, s.gateRedPct, s.outOfRangePct, s.inventoryPctTW,
+        s.inventoryDrawdownQuote, s.zigzagReversals, s.captureRatio, r.now ?? Date.now(),
+      );
+  }
+
+  listDailyStats(source = "live"): Record<string, unknown>[] {
+    return this.#db
+      .prepare(`SELECT * FROM daily_stats WHERE source = ? ORDER BY day, generation`)
+      .all(source) as Record<string, unknown>[];
   }
 
   /** All rows of the most recent scan (rotate plans from this snapshot). */

@@ -5,8 +5,12 @@
 
 import { pathToFileURL } from "node:url";
 
-import { loadConfigFile } from "./config.js";
+import { loadConfigFile, type GridBotConfig } from "./config.js";
 import { GridStore, type CycleRow, type OrderRow } from "./state.js";
+import { BinanceRest } from "./binanceRest.js";
+import { computeDailyStats, type DayKline, type DailyStats } from "./dailyStats.js";
+import { parseGateTransitions } from "./scan.js";
+import { utcMidnight } from "./risk.js";
 
 // ---------------------------------------------------------------------------
 // Pure aggregation helpers (exported for tests)
@@ -180,10 +184,108 @@ export function formatReport(input: {
 }
 
 // ---------------------------------------------------------------------------
+// Daily ledger (BUILD_SPEC.md 12.1, step 17)
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 24 * 3_600_000;
+
+/** One line per (day, generation): the metrics that tell us WHY a day was
+ *  slow — capture ratio above all. */
+export function formatDailyStats(
+  rows: { day: string; generation: number; stats: DailyStats }[],
+): string {
+  const lines = ["", "Daily ledger (12.1) — capture = cycles / reversals the market offered at our step"];
+  if (rows.length === 0) {
+    lines.push("  (no complete data yet)");
+    return lines.join("\n");
+  }
+  for (const { day, generation, stats: s } of rows) {
+    const capture = s.captureRatio === null
+      ? `-/-${""}`
+      : `${s.cycles}/${s.zigzagReversals}=${s.captureRatio.toFixed(2)}`;
+    lines.push(
+      `  ${day}  g${generation}  cycles ${s.cycles}  net ${q(s.netQuote)}  capture ${capture}  ` +
+      `gate-red ${s.gateRedPct.toFixed(0)}%  out-of-range ${s.outOfRangePct.toFixed(0)}%  ` +
+      `inventory ${s.inventoryPctTW.toFixed(0)}%tw  worst-dd ${s.inventoryDrawdownQuote.toFixed(2)}` +
+      (s.medianFillLatencyMin !== null ? `  fill-lat ${s.medianFillLatencyMin.toFixed(0)}m` : ""),
+    );
+  }
+  lines.push("  capture near 0 with reversals > 0 = OUR step/range missed a market that was cycling.");
+  return lines.join("\n");
+}
+
+/** Fetch one UTC day of 1m klines (two chunks — the API caps at 1000). */
+async function dayKlines(rest: BinanceRest, symbol: string, dayStartMs: number, dayEndMs: number): Promise<DayKline[]> {
+  const out: DayKline[] = [];
+  for (let cursor = dayStartMs; cursor < dayEndMs; ) {
+    const raw = (await rest.publicGet("/api/v3/klines", {
+      symbol, interval: "1m", startTime: cursor, endTime: dayEndMs - 1, limit: 1000,
+    })) as [number, string, string, string, string][];
+    if (!Array.isArray(raw) || raw.length === 0) break;
+    for (const k of raw) out.push({ openTime: k[0], high: Number(k[2]), low: Number(k[3]), close: Number(k[4]) });
+    cursor = raw[raw.length - 1]![0] + 60_000;
+    if (raw.length < 1000) break;
+  }
+  return out;
+}
+
+/** Compute, persist, and return the last `maxDays` UTC days of stats. Kline
+ *  history is fetched for the CURRENT symbol only, so days before a symbol
+ *  switch are skipped (their cycles live in the archived run anyway). */
+export async function buildDailyStats(
+  store: GridStore,
+  config: GridBotConfig,
+  maxDays = 7,
+  nowMs = Date.now(),
+): Promise<{ day: string; generation: number; stats: DailyStats }[]> {
+  const rest = new BinanceRest({ apiKey: "", apiSecret: "", useTestnet: config.useTestnet });
+  const gates = parseGateTransitions(store.eventsByKind("gate", 1_000_000));
+  const fills = store.filledOrders().map((o) => ({
+    ts: o.updatedAt, side: o.side, qtyBase: Number(o.executedQty),
+    quote: Number(o.cummulativeQuoteQty), createdAt: o.createdAt,
+  }));
+  const cycles = store.allCycles();
+  const mid = (config.lowerBound + config.upperBound) / 2;
+  const stepFraction = (config.upperBound - config.lowerBound) / config.numGrids / mid;
+  const currentGen = Number(store.getMeta("generation") ?? "1");
+
+  const firstActivity = Math.min(...fills.map((f) => f.ts), ...cycles.map((c) => c.closedAt), nowMs);
+  const firstDay = Math.max(utcMidnight(firstActivity), utcMidnight(nowMs) - (maxDays - 1) * DAY_MS);
+
+  const rows: { day: string; generation: number; stats: DailyStats }[] = [];
+  for (let dayStart = firstDay; dayStart < nowMs; dayStart += DAY_MS) {
+    const dayEnd = Math.min(dayStart + DAY_MS, nowMs);
+    const klines = await dayKlines(rest, config.symbol, dayStart, dayEnd);
+    if (klines.length === 0) continue;
+    const dayCycles = cycles.filter((c) => c.closedAt >= dayStart && c.closedAt < dayEnd);
+    const stats = computeDailyStats({
+      dayStartMs: dayStart,
+      dayEndMs: dayEnd,
+      cycles: cycles.map((c) => ({
+        closedAt: c.closedAt, pnlQuote: c.pnlQuote, feeQuote: c.feeQuote,
+        buyCreatedAt: store.getOrder(c.buyClientOrderId)?.createdAt ?? null,
+      })),
+      fills,
+      gateTransitions: gates,
+      klines,
+      stepFraction,
+      lowerBound: config.lowerBound,
+      upperBound: config.upperBound,
+      totalQuoteCapital: config.totalQuoteCapital,
+    });
+    const generation = dayCycles.at(-1)?.generation ?? currentGen;
+    const day = new Date(dayStart).toISOString().slice(0, 10);
+    store.upsertDailyStats({ day, generation, symbol: config.symbol, stats, now: nowMs });
+    rows.push({ day, generation, stats });
+  }
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
-function main(): void {
+async function main(): Promise<void> {
   const config = loadConfigFile();
   const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
   const store = new GridStore(dbPath);
@@ -209,6 +311,12 @@ function main(): void {
         bankedQuote: store.bankedTotal(),
       }),
     );
+    try {
+      console.log(formatDailyStats(await buildDailyStats(store, config)));
+    } catch (e) {
+      // The core report must never die on a kline fetch: the ledger is additive.
+      console.log(`\nDaily ledger (12.1): unavailable — ${(e as Error).message}`);
+    }
   } finally {
     store.close();
   }
@@ -216,4 +324,4 @@ function main(): void {
 
 const runDirectly =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (runDirectly) main();
+if (runDirectly) void main();
