@@ -30,6 +30,8 @@ export interface WsLike {
   /** WebSocket ping frame (liveness probe); real `ws` sockets have this. */
   ping?(): void;
   close(): void;
+  /** Immediate teardown without a close handshake; real `ws` sockets have this. */
+  terminate?(): void;
 }
 
 export type WsFactory = (url: string) => WsLike;
@@ -81,10 +83,18 @@ abstract class ReconnectingStream {
     this.#ws = null;
   }
 
-  /** Close the current socket so the normal reconnect path builds a fresh one. */
+  /** Tear down the current socket so the normal reconnect path builds a fresh one.
+   *  Uses terminate() when available: a half-open connection (dead peer, no TCP
+   *  reset) never completes a close handshake, so close() alone can hang. */
   protected forceReconnect(reason: string): void {
     this.ro.onEvent(`reconnecting: ${reason}`);
-    this.#ws?.close();
+    const ws = this.#ws;
+    if (!ws) {
+      this.#scheduleReconnect(reason);
+      return;
+    }
+    if (ws.terminate) ws.terminate();
+    else ws.close();
   }
 
   /** Send a frame on the current socket (no-op when disconnected). */
@@ -261,6 +271,9 @@ export class MarketStream extends ReconnectingStream {
     if (silent > haltMs && !this.#staleReported) {
       this.#staleReported = true;
       this.#opts.onStale(silent);
+      // A half-open socket emits no close event, so nothing else would ever
+      // rebuild the connection — tear it down and let the backoff path retry.
+      this.forceReconnect(`market data stale for ${(silent / 1000).toFixed(1)}s`);
     }
   }
 
@@ -347,6 +360,15 @@ export interface UserDataStreamOptions {
   backoffCapMs?: number;
   maxReconnectAttempts?: number;
   stableConnectionMs?: number;
+  /**
+   * Reconnect when the connection is unresponsive this long. The server pings
+   * every 20s, so a healthy connection is never silent for a minute; past half
+   * this window we probe with a WebSocket ping. Unlike the market stream this
+   * does not halt — a resubscribe restores the stream, and startup
+   * reconciliation covers fills missed during any gap.
+   */
+  staleReconnectSec?: number;
+  staleCheckIntervalMs?: number;
   nowFn?: () => number;
 }
 
@@ -354,6 +376,9 @@ export class UserDataStream extends ReconnectingStream {
   readonly #opts: UserDataStreamOptions;
   readonly #nowFn: () => number;
   #subscribeId: string | null = null;
+  #lastLivenessAt: number;
+  #staleTimer: NodeJS.Timeout | null = null;
+  #probeSent = false;
 
   constructor(opts: UserDataStreamOptions) {
     super({
@@ -367,14 +392,55 @@ export class UserDataStream extends ReconnectingStream {
     });
     this.#opts = opts;
     this.#nowFn = opts.nowFn ?? Date.now;
+    this.#lastLivenessAt = this.#nowFn();
   }
 
   protected url(): string {
     return this.#opts.useTestnet ? WS_API_TESTNET : WS_API_LIVE;
   }
 
+  override start(): void {
+    this.#liveness();
+    super.start();
+    const interval = this.#opts.staleCheckIntervalMs ?? 1000;
+    this.#staleTimer = setInterval(() => this.#checkStale(), interval);
+  }
+
+  override stop(): void {
+    if (this.#staleTimer) clearInterval(this.#staleTimer);
+    this.#staleTimer = null;
+    super.stop();
+  }
+
+  protected override onControlFrame(): void {
+    this.#liveness();
+  }
+
+  protected override onClosed(): void {
+    this.#liveness(); // the reconnect path owns recovery; watchdog re-arms fresh
+  }
+
+  #liveness(): void {
+    this.#lastLivenessAt = this.#nowFn();
+    this.#probeSent = false;
+  }
+
+  #checkStale(): void {
+    const silent = this.#nowFn() - this.#lastLivenessAt;
+    const staleMs = (this.#opts.staleReconnectSec ?? 60) * 1000;
+    if (silent > staleMs / 2 && !this.#probeSent) {
+      this.#probeSent = true;
+      this.pingFrame();
+    }
+    if (silent > staleMs) {
+      this.#liveness(); // fresh window for the rebuilt connection
+      this.forceReconnect(`user data stream unresponsive for ${(silent / 1000).toFixed(1)}s`);
+    }
+  }
+
   /** Subscribe on every (re)connect: signature subscription, any key type. */
   protected override onOpen(): void {
+    this.#liveness();
     const timestamp = this.#nowFn();
     // Signature payload: params except `signature`, alphabetical, k=v&k=v.
     const signature = this.#opts.sign(`apiKey=${this.#opts.apiKey}&timestamp=${timestamp}`);
@@ -389,6 +455,7 @@ export class UserDataStream extends ReconnectingStream {
   }
 
   protected handleMessage(text: string): void {
+    this.#liveness();
     const msg = JSON.parse(text) as Record<string, unknown>;
 
     // Response to our subscribe request.

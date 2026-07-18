@@ -7,6 +7,17 @@ import type { Candle } from "./regime.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Poll for a condition instead of sleeping a fixed span: under full-suite
+ *  load a timer can overrun by tens of ms, which fixed sleeps mistake for
+ *  extra silence. */
+async function waitFor(cond: () => boolean, what: string, timeoutMs = 2_000): Promise<void> {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > timeoutMs) assert.fail(`timed out waiting for ${what}`);
+    await sleep(2);
+  }
+}
+
 class FakeWs extends EventEmitter implements WsLike {
   closedByClient = false;
   sent: string[] = [];
@@ -108,19 +119,41 @@ test("market stream: bookTicker parses bid/ask", async () => {
   stream.stop();
 });
 
-test("dead connection: probe goes unanswered, stale fires once, re-arms on data", async () => {
+test("dead connection: probe goes unanswered, stale fires, socket is rebuilt", async (t) => {
   const { factory, sockets } = fakeFactory("open");
   const { stream, stales } = marketStream({ staleDataHaltSec: 0.03 }, factory);
   stream.start();
-  await sleep(60);
-  assert.equal(stales.length, 1, "stale must fire exactly once while silent");
+  t.after(() => stream.stop());
+  await waitFor(() => stales.length >= 1, "staleness on the silent socket");
   assert.ok(stales[0]! >= 30);
   assert.ok(sockets[0]!.pings >= 1, "watchdog must probe before declaring staleness");
+  // A half-open socket never emits close on its own — staleness must tear it
+  // down so the reconnect path builds a fresh one (the 2026-07-17 outage bug).
+  assert.equal(sockets[0]!.closedByClient, true, "stale connection must be torn down");
+  await waitFor(() => sockets.length >= 2, "a replacement socket");
 
-  sockets[0]!.emit("message", klineMsg(false)); // any market message resets
-  await sleep(60);
-  assert.equal(stales.length, 2, "watchdog re-arms after data resumes");
-  stream.stop();
+  const before = stales.length;
+  sockets[sockets.length - 1]!.emit("message", klineMsg(false)); // data resumes
+  await waitFor(() => stales.length > before, "the watchdog to re-arm after data resumes");
+});
+
+test("stale teardown prefers terminate() when the socket supports it", async (t) => {
+  const { factory, sockets } = fakeFactory("open");
+  let terminated = 0;
+  const withTerminate = (url: string): WsLike => {
+    const ws = factory(url) as FakeWs & { terminate?: () => void };
+    ws.terminate = () => {
+      terminated++;
+      ws.close();
+    };
+    return ws;
+  };
+  const { stream, stales } = marketStream({ staleDataHaltSec: 0.03 }, withTerminate);
+  stream.start();
+  t.after(() => stream.stop());
+  await waitFor(() => terminated >= 1, "terminate() on the stale socket");
+  assert.ok(stales.length >= 1, "teardown must come from the staleness path");
+  await waitFor(() => sockets.length >= 2, "a replacement socket");
 });
 
 test("quiet-but-alive connection: pong answers the probe, never goes stale", async () => {
@@ -293,6 +326,54 @@ test("user stream: resubscribes with a fresh request after a reconnect", async (
   assert.notEqual(second.id, sentSubscribe(sockets[0]!).id, "each subscription gets a fresh request id");
   assert.equal(signedPayloads.length, 2, "signed again on reconnect");
   stream.stop();
+});
+
+test("user stream: silent connection is probed, then rebuilt and resubscribed", async (t) => {
+  const { factory, sockets } = fakeFactory("open");
+  const signedPayloads: string[] = [];
+  const stream = new UserDataStream({
+    useTestnet: true,
+    apiKey: USER_API_KEY,
+    sign: (payload) => {
+      signedPayloads.push(payload);
+      return "sig";
+    },
+    onExecutionReport: () => {},
+    onFatal: () => {},
+    wsFactory: factory,
+    backoffBaseMs: 5,
+    staleReconnectSec: 0.03,
+    staleCheckIntervalMs: 5,
+  });
+  stream.start();
+  t.after(() => stream.stop());
+  await waitFor(() => sockets[0]?.closedByClient === true, "teardown of the unresponsive stream");
+  assert.ok(sockets[0]!.pings >= 1, "watchdog must probe the quiet connection first");
+  await waitFor(() => sockets.length >= 2, "a replacement socket");
+  await waitFor(() => signedPayloads.length >= 2, "resubscription on the replacement connection");
+});
+
+test("user stream: server pings keep a quiet connection alive (no reconnect)", async (t) => {
+  const { factory, sockets } = fakeFactory("open");
+  const stream = new UserDataStream({
+    useTestnet: true,
+    apiKey: USER_API_KEY,
+    sign: () => "sig",
+    onExecutionReport: () => {},
+    onFatal: () => {},
+    wsFactory: factory,
+    backoffBaseMs: 5,
+    staleReconnectSec: 0.03,
+    staleCheckIntervalMs: 5,
+  });
+  stream.start();
+  t.after(() => stream.stop());
+  await waitFor(() => sockets.length >= 1, "the first socket");
+  sockets[0]!.autoPong = true; // our probes answered, like the real 20s server pings
+  sockets[0]!.emit("pong"); // reset the silence window in case start() was delayed
+  await sleep(120);
+  assert.equal(sockets.length, 1, "an alive-but-quiet user stream must not be rebuilt");
+  assert.equal(sockets[0]!.closedByClient, false);
 });
 
 test("non-executionReport frames are ignored", async () => {
