@@ -136,6 +136,52 @@ export function eligibilityReasons(
 }
 
 // ---------------------------------------------------------------------------
+// 13.2 — optimal step derivation (replaces the 24h high-low heuristic)
+// ---------------------------------------------------------------------------
+
+/** Candidate step multiples of sMin, fixed in the spec — no fitting. */
+export const STEP_MULTIPLES = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0] as const;
+
+export interface StepCandidate {
+  multiple: number;
+  stepFraction: number;
+  reversals: number;
+  /** Z(s) x (s - roundTripFee): expected net capture per unit capital. */
+  netCapture: number;
+}
+
+export interface OptimalStep {
+  stepFraction: number;
+  multiple: number;
+  netCapture: number;
+  /** Every candidate evaluated, for the snapshot (replayable byte-for-byte). */
+  candidates: StepCandidate[];
+}
+
+/**
+ * s* = argmax Z(s) x (s - roundTripFee) over the fixed multiples of sMin —
+ * measured expected net capture, no prediction. Ties (including the all-zero
+ * dead market) resolve to the SMALLEST step: more, smaller cycles at equal
+ * net keeps inventory hold times short.
+ */
+export function optimalStep(
+  closes: readonly number[],
+  sMin: number,
+  roundTripFeeFraction: number,
+): OptimalStep {
+  const candidates: StepCandidate[] = STEP_MULTIPLES.map((multiple) => {
+    const stepFraction = sMin * multiple;
+    const reversals = zigzagReversals(closes, stepFraction);
+    return { multiple, stepFraction, reversals, netCapture: reversals * (stepFraction - roundTripFeeFraction) };
+  });
+  let best = candidates[0]!;
+  for (const c of candidates) {
+    if (c.netCapture > best.netCapture) best = c;
+  }
+  return { stepFraction: best.stepFraction, multiple: best.multiple, netCapture: best.netCapture, candidates };
+}
+
+// ---------------------------------------------------------------------------
 // 11.4 — deterministic range derivation
 // ---------------------------------------------------------------------------
 
@@ -167,10 +213,12 @@ export function deriveRange(
   filters: Pick<SymbolFilters, "tickSize">,
   /** Per-symbol sMin override (13.1); default derives from cfg. */
   sMinOverride?: number,
+  /** 13.2: measured optimal step s*; replaces the 24h high-low heuristic. */
+  stepFractionOverride?: number,
 ): DerivedRange | null {
   if (!(p.mid > 0) || !(p.high24h >= p.low24h)) return null;
   const sMin = sMinOverride ?? sMinFraction(cfg);
-  const stepPct = Math.max(sMin * 1.05, (p.high24h - p.low24h) / p.mid / cfg.numGrids);
+  const stepPct = Math.max(sMin * 1.05, stepFractionOverride ?? (p.high24h - p.low24h) / p.mid / cfg.numGrids);
   const half = stepPct * (cfg.numGrids / 2);
 
   for (let widen = 0; widen <= 1; widen++) {

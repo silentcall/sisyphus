@@ -10,8 +10,8 @@ import { parseSymbolFilters } from "./exchangeFilters.js";
 import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import {
-  sMinFraction, sMinForSymbol, opportunityScore, eligibilityReasons, deriveRange,
-  type DerivedRange, type OpportunityScore,
+  sMinFraction, sMinForSymbol, opportunityScore, eligibilityReasons, deriveRange, optimalStep,
+  type DerivedRange, type OpportunityScore, type OptimalStep,
 } from "./scanner.js";
 import { evaluateHealth, gateRedPct, type GateTransition, type HealthVerdict } from "./health.js";
 import { evaluateRotationRules, type ScanOutcome } from "./autopilot.js";
@@ -28,6 +28,8 @@ interface SymbolReport {
   quoteVolume24h: number;
   /** The per-symbol viable step actually used for this row (13.1). */
   sMin: number;
+  /** 13.2: measured optimal step for this symbol (drives range derivation). */
+  optimal: OptimalStep | null;
 }
 
 function baseUrl(cfg: GridBotConfig): string {
@@ -124,6 +126,9 @@ export async function performScan(
             // lowers the viable step and legitimately raises the score.
             const sMinSym = sMinForSymbol(cfg, symbol);
             const score = opportunityScore(closes, sMinSym);
+            // 13.2: s* = argmax Z(s) x (s - roundTripFee) — measured, not predicted.
+            const roundTrip = 2 * (cfg.feeOverridesBySymbol[symbol] ?? cfg.feePctPerSide);
+            const optimal = optimalStep(closes, sMinSym, roundTrip);
             const reasons = eligibilityReasons(
               {
                 symbol, status: s["status"] as string, quoteAsset: s["quoteAsset"] as string,
@@ -133,14 +138,14 @@ export async function performScan(
               cfg, quoteAsset,
             );
             const lastClose = closes.at(-1) ?? 0;
-            const range = deriveRange({ mid: lastClose, high24h: high, low24h: low }, cfg, filters, sMinSym);
+            const range = deriveRange({ mid: lastClose, high24h: high, low24h: low }, cfg, filters, sMinSym, optimal.stepFraction);
             if (range === null) reasons.push("no valid range derivable");
-            reports.push({ symbol, eligible: reasons.length === 0, reasons, score, range, lastClose, quoteVolume24h: volume.get(symbol) ?? 0, sMin: sMinSym });
+            reports.push({ symbol, eligible: reasons.length === 0, reasons, score, range, lastClose, quoteVolume24h: volume.get(symbol) ?? 0, sMin: sMinSym, optimal });
           } catch (e) {
             reports.push({
               symbol, eligible: false, reasons: [`scan failed: ${(e as Error).message}`],
               score: { revPerDay: 0, liveness: 0, score: 0 }, range: null, lastClose: 0, quoteVolume24h: 0,
-              sMin: sMinForSymbol(cfg, symbol),
+              sMin: sMinForSymbol(cfg, symbol), optimal: null,
             });
           }
         }
@@ -180,7 +185,7 @@ export async function performScan(
         eligible: r.eligible, unhealthy: isInc ? health.unhealthy : null, score: r.score.score,
         inputs: JSON.stringify({
           reasons: r.reasons, score: r.score, range: r.range, lastClose: r.lastClose,
-          quoteVolume24h: r.quoteVolume24h, sMin: r.sMin, ...(isInc ? { health } : {}),
+          quoteVolume24h: r.quoteVolume24h, sMin: r.sMin, optimalStep: r.optimal, ...(isInc ? { health } : {}),
         }),
       });
     }
@@ -220,11 +225,18 @@ export async function performScan(
       out(
         `  ${r.symbol.padEnd(12)} score ${r.score.score.toFixed(1).padStart(6)}` +
         ` (${r.score.revPerDay.toFixed(1)} rev/day x ${(r.score.liveness * 100).toFixed(0)}% live)` +
+        (r.optimal ? ` s* ${(r.optimal.stepFraction * 100).toFixed(2)}% (${r.optimal.multiple}x)` : "") +
         (r.range ? ` range ${r.range.lowerBound}-${r.range.upperBound} step ${r.range.stepPctAtTop.toFixed(2)}%` : ""),
       );
     }
     out(`\n=== incumbent ${cfg.symbol} ===`);
     out(`  score ${incScore.toFixed(1)} (${(inc?.score.revPerDay ?? 0).toFixed(1)} rev/day x ${((inc?.score.liveness ?? 0) * 100).toFixed(0)}% live)`);
+    if (inc?.optimal) {
+      out(
+        `  optimal step s* ${(inc.optimal.stepFraction * 100).toFixed(2)}% (${inc.optimal.multiple}x sMin, ` +
+        `${inc.optimal.candidates.find((c) => c.multiple === inc.optimal!.multiple)?.reversals ?? 0} reversals/24h measured)`,
+      );
+    }
     out(health.unhealthy ? `  UNHEALTHY:\n${health.reasons.map((r) => `    ${r}`).join("\n")}` : "  healthy — all H rules green");
     out(`\n=== rotation checklist ===`);
     for (const r of rules) out(`  ${r.ok ? "PASS" : "no  "} ${r.name}: ${r.detail}`);

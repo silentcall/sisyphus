@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   sMinFraction, sMinForSymbol, zigzagReversals, liveness, opportunityScore, scoreImprovementRatio,
-  eligibilityReasons, deriveRange,
+  eligibilityReasons, deriveRange, optimalStep, STEP_MULTIPLES,
 } from "./scanner.js";
 import { CONFIG_DEFAULTS } from "./config.js";
 
@@ -22,6 +22,53 @@ test("sMinForSymbol (13.1): a fee override changes the viable step for THAT symb
   const cfg = { minSpacingFeeMultiple: 4, feePctPerSide: 0.001, minStepAbsPct: 0.15, feeOverridesBySymbol: { AAAFDUSD: 0 } };
   assert.equal(sMinForSymbol(cfg, "AAAFDUSD"), 0.0015, "0-fee promo pair: absolute floor");
   assert.equal(sMinForSymbol(cfg, "LINKUSDT"), 0.008, "everyone else keeps the fee-derived sMin");
+});
+
+test("optimalStep (13.2): picks argmax Z(s) x (s - fee) over the fixed multiples", () => {
+  // Square wave swinging exactly +-1.5%: reversals survive every step up to
+  // 1.5% and vanish above it. sMin 0.8%, round trip 0.2%.
+  const closes: number[] = [];
+  for (let i = 0; i < 200; i++) closes.push(i % 2 === 0 ? 100 : 101.5);
+  const sMin = 0.008;
+  const fee = 0.002;
+  const result = optimalStep(closes, sMin, fee);
+
+  assert.equal(result.candidates.length, STEP_MULTIPLES.length, "every multiple evaluated and persisted");
+  // Brute-force the expected winner from the same public primitives.
+  let expected = result.candidates[0]!;
+  for (const m of STEP_MULTIPLES) {
+    const s = sMin * m;
+    const net = zigzagReversals(closes, s) * (s - fee);
+    if (net > expected.netCapture) expected = { multiple: m, stepFraction: s, reversals: zigzagReversals(closes, s), netCapture: net };
+  }
+  assert.equal(result.multiple, expected.multiple);
+  assert.ok(result.multiple >= 1.25, "1.5% swings reward a step above 1.0x sMin (0.8%)");
+  assert.ok(result.stepFraction <= 0.015, "steps above the swing amplitude capture nothing");
+});
+
+test("optimalStep (13.2): a dead market ties at zero and resolves to the SMALLEST step", () => {
+  const flat = Array<number>(100).fill(100);
+  const result = optimalStep(flat, 0.008, 0.002);
+  assert.equal(result.multiple, 1.0, "zero everywhere: prefer more, smaller cycles (shortest holds)");
+  assert.equal(result.netCapture, 0);
+  assert.ok(result.candidates.every((c) => c.reversals === 0));
+});
+
+test("optimalStep (13.2): deterministic — same inputs, byte-identical output", () => {
+  const closes = Array.from({ length: 500 }, (_, i) => 100 + Math.sin(i / 7) * 2);
+  assert.deepEqual(optimalStep(closes, 0.008, 0.002), optimalStep(closes, 0.008, 0.002));
+});
+
+test("deriveRange (13.2): an s* override replaces the 24h high-low heuristic", () => {
+  const filters = { tickSize: "0.01000000" };
+  const heuristic = deriveRange({ mid: 100, high24h: 130, low24h: 70 }, { ...feeCfg, numGrids: 10 }, filters);
+  const measured = deriveRange({ mid: 100, high24h: 130, low24h: 70 }, { ...feeCfg, numGrids: 10 }, filters, undefined, 0.012);
+  assert.ok(heuristic !== null && measured !== null);
+  assert.ok(
+    measured.upperBound - measured.lowerBound < heuristic.upperBound - heuristic.lowerBound,
+    "a measured 1.2% step ignores the wild 60% high-low band and hugs the price",
+  );
+  assert.ok(Math.abs(measured.stepPctAtTop - 1.2) < 0.15, `step ~1.2%, got ${measured.stepPctAtTop}`);
 });
 
 test("zigzag: monotone trend has zero reversals regardless of size", () => {
