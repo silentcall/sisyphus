@@ -6,10 +6,12 @@ import { join } from "node:path";
 
 import {
   executeRotation, readRotation, RotationStop, recordMissedSellCycles,
-  inventoryQtyFromOpenSells, planFromScan, type RotateDeps, type RotationPlan,
+  inventoryQtyFromOpenSells, planFromScan, disposeInventoryCore, DisposalPartial, WouldMatchDisposal,
+  type RotateDeps, type RotationPlan, type DisposalOps,
 } from "./rotate.js";
 import { GridStore, type OrderRow } from "./state.js";
 import type { ReconcileReport } from "./reconcile.js";
+import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 
 const HOUR = 3_600_000;
 
@@ -133,6 +135,39 @@ test("missed BUY fill joins the disposal; unauthorized disposal stops resumably"
   store.close();
 });
 
+test("bug fix: a DisposalPartial persists the TRUE remainder — resume never resubmits the original amount", async () => {
+  const store = freshStore();
+  const withBuy = fakeDeps(store, {
+    reconcileOldSymbol: async () =>
+      cleanReport({
+        missedFills: [{ clientOrderId: "g2_B_L5_x", side: "BUY", level: 5, generation: 2, executedQty: "2.00", cummulativeQuoteQty: "12.7", finalStatus: "FILLED" }],
+      }),
+  });
+  await assert.rejects(executeRotation(withBuy, plan()), RotationStop);
+  const afterReconcile = readRotation(store);
+  assert.equal(afterReconcile?.plan.disposeQty, "2");
+
+  // Authorize; disposal itself only manages to sell part of it before exhausting its attempts.
+  const partial = fakeDeps(store, {
+    disposeInventory: async (s, q) => {
+      partial.calls.push(`dispose:${s}:${q}`);
+      throw new DisposalPartial("0.8", "disposal incomplete after 4 maker attempts: sold 1.2, 0.8 still held");
+    },
+  });
+  store.setMeta("rotationPlan", JSON.stringify({ ...afterReconcile!.plan, disposeAuthorized: true }));
+  await assert.rejects(executeRotation(partial), RotationStop);
+  assert.deepEqual(partial.calls, ["dispose:AVAXUSDT:2"]);
+  const afterPartial = readRotation(store);
+  assert.equal(afterPartial?.state, "RECONCILED", "not yet DISPOSED");
+  assert.equal(afterPartial?.plan.disposeQty, "0.8", "the plan now holds the TRUE remainder, not the original 2.00");
+
+  // Resume: must submit only the remainder.
+  const finishing = fakeDeps(store);
+  await executeRotation(finishing);
+  assert.deepEqual(finishing.calls, ["dispose:AVAXUSDT:0.8", "config:SOLUSDT:72.6:78.98"]);
+  store.close();
+});
+
 test("bug fix: an outstanding PENDING_PAIR is folded into disposal, never carried to the new symbol", async () => {
   const store = freshStore();
   // Inventory bought (10 quote) whose paired SELL never placed — before this
@@ -212,6 +247,126 @@ test("inventoryQtyFromOpenSells sums remaining sell qty only", () => {
     pairClientOrderId: null, feeQuote: 0, feeBase: 0, createdAt: 0, updatedAt: 0,
   });
   assert.equal(inventoryQtyFromOpenSells([row("SELL", "1.5", "0.5"), row("SELL", "2", "0"), row("BUY", "9", "0")]), 3);
+});
+
+// ---------------------------------------------------------------------------
+// disposeInventoryCore (bug fix #4: cumulative-executed tracking, never
+// trusting a cancel race's -2011 as proof of a fill)
+// ---------------------------------------------------------------------------
+
+const DISPOSAL_FILTERS: SymbolFilters = parseSymbolFilters({
+  symbol: "AVAXUSDT", baseAsset: "AVAX", quoteAsset: "USDT",
+  filters: [
+    { filterType: "PRICE_FILTER", minPrice: "0.001", maxPrice: "1000000", tickSize: "0.001" },
+    { filterType: "LOT_SIZE", minQty: "0.01", maxQty: "9000", stepSize: "0.01" },
+    { filterType: "NOTIONAL", minNotional: "5.00" },
+  ],
+});
+
+/** Minimal DisposalOps with instant sleep and deterministic client order IDs;
+ *  each test overrides queryOrder/cancelOrder/placeMakerSell as needed. */
+function fakeOps(bid = 20): DisposalOps {
+  let n = 0;
+  return {
+    bidPrice: async () => bid,
+    placeMakerSell: async () => {},
+    queryOrder: async () => ({ status: "FILLED", executedQty: "0" }),
+    cancelOrder: async () => {},
+    sleep: async () => {}, // instant in tests
+    nowFn: () => n++,
+  };
+}
+
+/** queryOrder that stays "resting" (null → poll continues) for the first
+ *  `pollsBeforeAnswer` calls within EACH attempt, then answers from `answers`
+ *  (one entry per attempt, in order) as the post-cancel verification. */
+function pollThenAnswer(answers: readonly { status: string; executedQty: string }[], pollsBeforeAnswer = 10) {
+  let pollsThisAttempt = 0;
+  let attemptIdx = 0;
+  return async (): Promise<{ status: string; executedQty: string } | null> => {
+    if (pollsThisAttempt < pollsBeforeAnswer) {
+      pollsThisAttempt++;
+      return null;
+    }
+    pollsThisAttempt = 0;
+    return answers[attemptIdx++] ?? { status: "CANCELED", executedQty: "0" };
+  };
+}
+
+test("bug fix: disposal tracks CUMULATIVE executed qty — a partial fill is never resold on the next attempt", async () => {
+  const ops = fakeOps(20); // bid high enough that the 0.4 remainder clears minNotional
+  ops.queryOrder = pollThenAnswer([
+    { status: "CANCELED", executedQty: "0.60" }, // attempt 1: 0.60 of 1.00 filled before cancel
+    { status: "CANCELED", executedQty: "0.00" }, // attempt 2 (target now 0.40): nothing fills
+    { status: "CANCELED", executedQty: "0.00" }, // attempt 3
+    { status: "CANCELED", executedQty: "0.00" }, // attempt 4 — exhausted
+  ]);
+  const out: string[] = [];
+  await assert.rejects(
+    disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l)),
+    (e: unknown) => {
+      assert.ok(e instanceof DisposalPartial);
+      assert.equal((e as DisposalPartial).remainingQty, "0.40", `expected 0.40 remaining, got ${(e as DisposalPartial).remainingQty}`);
+      return true;
+    },
+  );
+  // Attempt 1 legitimately offers the full 1.00 (nothing executed yet); every
+  // attempt AFTER that must submit only the REMAINDER (0.40), never resubmit
+  // the original 1.00 again — the exact defect finding #4 describes.
+  assert.equal(out.filter((l) => l.includes("SELL 1.00 @")).length, 1, "the full amount is offered exactly once");
+  assert.equal(out.filter((l) => l.includes("SELL 0.40 @")).length, 3, "every subsequent attempt targets the remainder");
+});
+
+test("bug fix: a cancel race is always re-verified via queryOrder, never assumed filled from the cancel response alone", async () => {
+  const ops = fakeOps(50); // bid high enough that the 0.20 remainder is never dust
+  const answer = pollThenAnswer([{ status: "CANCELED", executedQty: "0.30" }]);
+  let verified = false;
+  ops.queryOrder = async () => {
+    const a = await answer();
+    if (a !== null) verified = true;
+    return a;
+  };
+  ops.cancelOrder = async () => {}; // Binance -2011 equivalent: the cancel itself proves nothing
+  const out: string[] = [];
+  await assert.rejects(
+    disposeInventoryCore("AVAXUSDT", "0.50", DISPOSAL_FILTERS, ops, (l) => out.push(l)),
+    (e: unknown) => {
+      assert.ok(e instanceof DisposalPartial);
+      assert.equal((e as DisposalPartial).remainingQty, "0.20", "reflects the QUERIED truth, not an assumption");
+      return true;
+    },
+  );
+  assert.ok(verified, "queryOrder must be consulted after every cancel, never skipped");
+});
+
+test("disposal: a fully successful attempt returns cleanly with no DisposalPartial", async () => {
+  const ops = fakeOps(20);
+  ops.queryOrder = async () => ({ status: "FILLED", executedQty: "1.00" }); // fills on the very first poll
+  const out: string[] = [];
+  await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l));
+  assert.ok(out.some((l) => l.includes("SELL 1.00 @")), out.join("|"));
+});
+
+test("disposal: a would-match reprice on one attempt does not lose the target quantity", async () => {
+  const ops = fakeOps(20);
+  let placements = 0;
+  ops.placeMakerSell = async () => {
+    placements++;
+    if (placements === 1) throw new WouldMatchDisposal(); // book moved; must retry, not give up
+  };
+  ops.queryOrder = async () => ({ status: "FILLED", executedQty: "1.00" });
+  const out: string[] = [];
+  await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l));
+  assert.ok(out.some((l) => l.includes("SELL 1.00 @")), out.join("|"));
+  assert.ok(placements >= 2, "a would-match reprice must retry, not abandon disposal");
+});
+
+test("disposal: a dust remainder stops cleanly instead of retrying forever", async () => {
+  const ops = fakeOps(6.5); // 0.30 * 6.5 = 1.95, below minNotional 5.00 — dust
+  ops.queryOrder = async () => ({ status: "FILLED", executedQty: "0.70" });
+  const out: string[] = [];
+  await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l));
+  assert.ok(out.some((l) => l.includes("dust")), out.join("|"));
 });
 
 test("planFromScan: picks best eligible, honors --to, rejects stale scans", () => {

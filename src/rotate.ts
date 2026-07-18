@@ -18,7 +18,7 @@ import { createInterface } from "node:readline/promises";
 
 import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
 import { BinanceRest, BinanceApiError } from "./binanceRest.js";
-import { parseSymbolFilters } from "./exchangeFilters.js";
+import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { floorToStep } from "./exchangeFilters.js";
 import { GridStore, type OrderRow } from "./state.js";
 import { reconcile, formatReconcileReport, type ExchangeOrder, type ReconcileReport } from "./reconcile.js";
@@ -80,6 +80,16 @@ function clearRotation(store: GridStore): void {
 /** Stops the machine WITHOUT clearing state — resolve, then rerun to resume. */
 export class RotationStop extends Error {}
 
+/** disposeInventory sold SOME but not all of the target quantity — carries
+ *  the true remainder so the caller can persist it instead of resubmitting
+ *  the original (already-partially-sold) amount on the next attempt. */
+export class DisposalPartial extends Error {
+  constructor(public readonly remainingQty: string, message: string) {
+    super(message);
+    this.name = "DisposalPartial";
+  }
+}
+
 export interface RotateDeps {
   store: GridStore;
   /** True while the engine's heartbeat is fresh — rotation must refuse. */
@@ -131,6 +141,102 @@ export function recordMissedSellCycles(store: GridStore, sellClientOrderIds: rea
     if (executedQty < origQty) strandedQty += origQty - executedQty;
   }
   return { recorded, strandedQty };
+}
+
+// ---------------------------------------------------------------------------
+// Disposal (11.7 manual --dispose): maker-only, cumulative-executed-tracked
+// ---------------------------------------------------------------------------
+
+/** The exchange operations disposal needs, injected so the retry/accounting
+ *  logic (finding #4) is testable without a live REST client. */
+export interface DisposalOps {
+  bidPrice: (symbol: string) => Promise<number>;
+  /** Throws WouldMatch-like (caller treats as "reprice, try again") on -2010. */
+  placeMakerSell: (symbol: string, qty: string, price: string, clientOrderId: string) => Promise<void>;
+  /** null = the exchange has no record of this order (e.g. Binance -2013). */
+  queryOrder: (symbol: string, clientOrderId: string) => Promise<{ status: string; executedQty: string } | null>;
+  /** Never throws for "already gone" (-2011) — swallow it; the caller ALWAYS
+   *  re-queries afterward rather than trusting a cancel response as proof of fill. */
+  cancelOrder: (symbol: string, clientOrderId: string) => Promise<void>;
+  sleep: (ms: number) => Promise<void>;
+  nowFn?: () => number;
+}
+
+export class WouldMatchDisposal extends Error {}
+
+/**
+ * Maker-only disposal of `qty` base on `symbol`, tracking CUMULATIVE executed
+ * quantity across attempts (finding #4: the original resubmitted the full
+ * original qty on every attempt, which could oversell past what's actually
+ * held once an earlier attempt had partially filled). Never trusts a cancel
+ * race's "-2011 unknown order" as proof of a fill — always re-queries the
+ * order's true terminal state.
+ */
+export async function disposeInventoryCore(
+  symbol: string,
+  qty: string,
+  filters: SymbolFilters,
+  ops: DisposalOps,
+  out: (line: string) => void,
+): Promise<void> {
+  const now = ops.nowFn ?? Date.now;
+  const target = Number(floorToStep(qty, filters.stepSize));
+  let totalExecuted = 0;
+  const tickDecimals = Math.max(0, filters.tickSize.replace(/0+$/, "").split(".")[1]?.length ?? 0);
+  const isDust = (remaining: number, bid: number): boolean =>
+    remaining <= 0 || remaining * bid < Number(filters.minNotional);
+
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const remaining = Number(floorToStep(target - totalExecuted, filters.stepSize));
+    const bid = await ops.bidPrice(symbol);
+    if (isDust(remaining, bid)) {
+      if (remaining > 0) out(`remaining ${remaining} is dust (below step or minNotional at current book) — leaving it, cannot be sold further`);
+      return;
+    }
+    const remainingStr = floorToStep(remaining, filters.stepSize);
+    const tick = Number(filters.tickSize);
+    const price = (Math.ceil(bid / tick) * tick + tick).toFixed(tickDecimals);
+    const clientOrderId = `rotD${now().toString(36)}${attempt}`;
+    try {
+      await ops.placeMakerSell(symbol, remainingStr, price, clientOrderId);
+    } catch (e) {
+      if (e instanceof WouldMatchDisposal) continue; // book moved; retry this same attempt slot
+      throw e;
+    }
+    out(`disposal attempt ${attempt}: SELL ${remainingStr} @ ${price} (${clientOrderId})`);
+
+    let settledThisAttempt = false;
+    for (let poll = 0; poll < 10; poll++) {
+      await ops.sleep(3000);
+      const o = await ops.queryOrder(symbol, clientOrderId);
+      if (o === null) continue; // exchange doesn't know it yet/anymore — keep polling this window
+      if (o.status === "FILLED") {
+        totalExecuted += Number(o.executedQty);
+        settledThisAttempt = true;
+        break;
+      }
+      if (o.status !== "NEW" && o.status !== "PARTIALLY_FILLED") break; // terminal, not filled — fall through to reconcile below
+    }
+    if (settledThisAttempt) {
+      if (totalExecuted >= target) return;
+      continue;
+    }
+
+    // Not filled within the polling window: cancel, then ALWAYS verify the
+    // true terminal state — a cancel racing a fill must never be assumed
+    // either way (finding #4: -2011 previously meant "treat as filled").
+    await ops.cancelOrder(symbol, clientOrderId);
+    const final = await ops.queryOrder(symbol, clientOrderId);
+    if (final !== null) totalExecuted += Number(final.executedQty);
+    if (final !== null && final.status === "FILLED" && totalExecuted >= target) return;
+  }
+
+  const remainingQty = floorToStep(Math.max(0, target - totalExecuted), filters.stepSize);
+  if (Number(remainingQty) <= 0) return;
+  throw new DisposalPartial(
+    remainingQty,
+    `disposal incomplete after 4 maker attempts: sold ${totalExecuted}, ${remainingQty} still held on ${symbol}`,
+  );
 }
 
 /** Base inventory awaiting paired sells, summed from open SELL rows (pre-flatten). */
@@ -226,8 +332,19 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
           `rerun as npm run rotate -- --dispose (maker-only sell), or sell manually and rerun to resume`,
         );
       }
-      await deps.disposeInventory(plan.fromSymbol, plan.disposeQty);
-      out(`disposed ${plan.disposeQty} base maker-only on ${plan.fromSymbol}`);
+      try {
+        await deps.disposeInventory(plan.fromSymbol, plan.disposeQty);
+        out(`disposed ${plan.disposeQty} base maker-only on ${plan.fromSymbol}`);
+      } catch (e) {
+        if (e instanceof DisposalPartial) {
+          // Persist the TRUE remainder — resuming must never resubmit the
+          // original amount and oversell what's already gone (finding #4).
+          plan = { ...plan, disposeQty: e.remainingQty };
+          persist(store, state, plan);
+          throw new RotationStop(`${e.message} — rerun npm run rotate to continue with the remainder (already authorized)`);
+        }
+        throw e;
+      }
     }
     persist(store, (state = "DISPOSED"), plan);
   }
@@ -313,41 +430,36 @@ export function makeRotateDeps(opts: {
     disposeInventory: async (symbol, qty) => {
       const info = (await rest.publicGet("/api/v3/exchangeInfo", { symbol })) as { symbols?: unknown[] };
       const filters = parseSymbolFilters(info.symbols?.[0]);
-      const sellQty = floorToStep(qty, filters.stepSize);
-      const book = (await rest.publicGet("/api/v3/ticker/bookTicker", { symbol })) as { bidPrice: string };
-      if (Number(sellQty) <= 0 || Number(sellQty) * Number(book.bidPrice) < Number(filters.minNotional)) {
-        out(`disposal qty ${qty} is dust (below step or minNotional) — leaving it, it cannot be sold`);
-        return;
-      }
-      // Maker-only: one tick above best bid, repriced up to 4 times. Never MARKET.
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        const bid = Number(((await rest.publicGet("/api/v3/ticker/bookTicker", { symbol })) as { bidPrice: string }).bidPrice);
-        const tick = Number(filters.tickSize);
-        const price = (Math.ceil(bid / tick) * tick + tick).toFixed(Math.max(0, filters.tickSize.replace(/0+$/, "").split(".")[1]?.length ?? 0));
-        const clientOrderId = `rotD${Date.now().toString(36)}${attempt}`;
-        try {
-          await rest.signed("POST", "/api/v3/order", {
-            symbol, side: "SELL", type: "LIMIT_MAKER", quantity: sellQty, price, newClientOrderId: clientOrderId,
-          });
-        } catch (e) {
-          if (e instanceof BinanceApiError && e.binanceCode === -2010) continue; // would match: reprice
-          throw e;
-        }
-        out(`disposal attempt ${attempt}: SELL ${sellQty} @ ${price} (${clientOrderId})`);
-        for (let poll = 0; poll < 10; poll++) {
-          await new Promise((r) => setTimeout(r, 3000));
-          const o = (await rest.signed("GET", "/api/v3/order", { symbol, origClientOrderId: clientOrderId })) as { status: string };
-          if (o.status === "FILLED") return;
-          if (o.status !== "NEW" && o.status !== "PARTIALLY_FILLED") break;
-        }
-        try {
-          await rest.signed("DELETE", "/api/v3/order", { symbol, origClientOrderId: clientOrderId });
-        } catch (e) {
-          if (e instanceof BinanceApiError && e.binanceCode === -2011) return; // already gone = filled
-          throw e;
-        }
-      }
-      throw new Error("disposal timed out after 4 maker attempts — inventory still held; rerun npm run rotate to retry");
+      const ops: DisposalOps = {
+        bidPrice: async (s) => Number(((await rest.publicGet("/api/v3/ticker/bookTicker", { symbol: s })) as { bidPrice: string }).bidPrice),
+        placeMakerSell: async (s, sellQty, price, clientOrderId) => {
+          try {
+            await rest.signed("POST", "/api/v3/order", {
+              symbol: s, side: "SELL", type: "LIMIT_MAKER", quantity: sellQty, price, newClientOrderId: clientOrderId,
+            });
+          } catch (e) {
+            if (e instanceof BinanceApiError && e.binanceCode === -2010) throw new WouldMatchDisposal();
+            throw e;
+          }
+        },
+        queryOrder: async (s, clientOrderId) => {
+          try {
+            return (await rest.signed("GET", "/api/v3/order", { symbol: s, origClientOrderId: clientOrderId })) as { status: string; executedQty: string };
+          } catch (e) {
+            if (e instanceof BinanceApiError && e.binanceCode === -2013) return null; // exchange has no record — never guess
+            throw e;
+          }
+        },
+        cancelOrder: async (s, clientOrderId) => {
+          try {
+            await rest.signed("DELETE", "/api/v3/order", { symbol: s, origClientOrderId: clientOrderId });
+          } catch (e) {
+            if (!(e instanceof BinanceApiError && e.binanceCode === -2011)) throw e; // else: already gone — queryOrder settles the truth
+          }
+        },
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      };
+      await disposeInventoryCore(symbol, qty, filters, ops, out);
     },
     writeConfigPatch: (p) => {
       const path = "gridbot.config.json";
