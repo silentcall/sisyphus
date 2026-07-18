@@ -88,6 +88,12 @@ export class Engine {
   #halted = false;
   #haltReason: string | null = null;
   #buysPaused: string | null = null;
+  /** True while the user-data stream is disconnected: a fill during this gap
+   *  would be invisible, so no NEW risk-adding order may be placed until a
+   *  reconciliation barrier confirms nothing was missed (correctness review,
+   *  2026-07-18, finding #3). Paired SELLs still process normally on
+   *  reconnect-driven catch-up — this only blocks fresh #armGrid buys. */
+  #userStreamGap = false;
   #lastBid = 0;
   #lastAsk = 0;
   #lastGateGreen: boolean | null = null;
@@ -127,6 +133,10 @@ export class Engine {
 
   get buysPaused(): string | null {
     return this.#buysPaused;
+  }
+
+  get userStreamGap(): boolean {
+    return this.#userStreamGap;
   }
 
   get currentPrice(): number {
@@ -219,6 +229,31 @@ export class Engine {
         }
       }
     })();
+  }
+
+  // ---- user-data stream health (finding #3) --------------------------------
+
+  /** Host calls this the moment the user-data stream disconnects: any fill
+   *  between now and a confirmed reconnect+reconcile would be invisible. */
+  pauseForStreamGap(reason: string): Promise<void> {
+    return this.#enqueue(async () => {
+      if (this.#userStreamGap) return;
+      this.#userStreamGap = true;
+      this.#d.onEvent("stream", `user-data stream gap: pausing new orders — ${reason}`);
+    });
+  }
+
+  /** Host calls this only after reconciling past the gap (missed fills
+   *  replayed) — never on the subscribe response alone, which proves the
+   *  stream is back but nothing about what was missed while it was down. */
+  resumeAfterStreamGap(): Promise<void> {
+    return this.#enqueue(async () => {
+      if (!this.#userStreamGap) return;
+      this.#userStreamGap = false;
+      this.#d.onEvent("stream", "user-data stream reconciled — resuming");
+      if (this.#gateGreen()) await this.#armGrid();
+      await this.#retryPendingPairs();
+    });
   }
 
   // ---- market events -------------------------------------------------------
@@ -497,7 +532,7 @@ export class Engine {
 
   /** Place BUYs at every unoccupied level strictly below price (cold start and re-arm). */
   async #armGrid(): Promise<void> {
-    if (this.#halted || this.#buysPaused !== null || !this.#gateGreen()) return;
+    if (this.#halted || this.#buysPaused !== null || this.#userStreamGap || !this.#gateGreen()) return;
     const bid = this.#lastBid;
     if (!(bid > 0)) return;
 

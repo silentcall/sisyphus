@@ -360,13 +360,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   });
 
   // 6. Reconcile — halt on unrepairable mismatch.
+  // Hoisted: the reconnect-reconciliation barrier (step 7, finding #3) reuses
+  // this same view after the initial startup reconcile below.
+  let view: ExchangeView | undefined;
   if (config.shadowMode) {
     // Shadow orders don't survive restarts; discard leftovers from a prior run.
     const leftovers = store.openOrders();
     for (const row of leftovers) store.closeOrder(row.clientOrderId, "EXPIRED");
     if (leftovers.length > 0) onEvent("shadow", `discarded ${leftovers.length} stale shadow order(s) from a previous run`);
   } else {
-    const view: ExchangeView = {
+    view = {
       openOrders: async () => (await rest.signed("GET", "/api/v3/openOrders", { symbol: config.symbol })) as ExchangeOrder[],
       queryOrder: async (clientOrderId) => {
         try {
@@ -390,6 +393,29 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
   }
 
+  /** Reconnect-reconciliation barrier (finding #3): a reconnect alone proves
+   *  only that the stream is back, not that nothing was missed while it was
+   *  down — re-run the same reconcile the startup sequence trusts, THEN
+   *  resume order placement. A failure here halts, exactly like startup. */
+  const reconcileAfterGap = async (): Promise<void> => {
+    if (!view) return; // shadow mode: no real exchange to drift from
+    try {
+      const report = await reconcile(store, view);
+      logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
+      if (!report.ok) {
+        onEvent("reconcile", `post-reconnect reconciliation failed — halting:\n${formatReconcileReport(report)}`);
+        await engine.haltNow("post-reconnect reconciliation found unrepairable mismatches");
+        return;
+      }
+      if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
+      await engine.resumeAfterStreamGap();
+    } catch (e) {
+      // Network still unstable, most likely: stay paused: new orders remain
+      // blocked until a LATER reconnect's reconciliation succeeds.
+      onEvent("reconcile", `post-reconnect reconciliation errored: ${(e as Error).message} — staying paused`);
+    }
+  };
+
   // 7. WebSockets + staleness watchdog.
   const market = new MarketStream({
     symbol: config.symbol,
@@ -412,6 +438,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (!config.shadowMode) {
     // Binance removed the listenKey endpoints (HTTP 410); fills arrive via the
     // WebSocket API signature subscription instead (works with HMAC keys).
+    let firstSubscribeResolve: (() => void) | null = null;
+    const firstSubscribed = new Promise<void>((resolve) => {
+      firstSubscribeResolve = resolve;
+    });
+    let engineStarted = false; // distinguishes the initial connection from a later reconnect
     userStream = new UserDataStream({
       useTestnet: config.useTestnet,
       apiKey: creds.apiKey,
@@ -419,8 +450,30 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       onExecutionReport: (r) => void engine.onExecutionReport(r),
       onFatal: (reason) => void engine.haltNow(reason),
       onEvent: (m) => onEvent("ws", m),
+      onSubscribed: () => {
+        if (firstSubscribeResolve) {
+          firstSubscribeResolve();
+          firstSubscribeResolve = null;
+          return; // the pre-engine-start reconcile above already covers this window
+        }
+        if (engineStarted) void reconcileAfterGap();
+      },
+      onDisconnected: () => {
+        if (engineStarted) void engine.pauseForStreamGap("user data stream disconnected");
+      },
     });
     userStream.start();
+    // Never place an order blind to fills (finding #3): wait for the FIRST
+    // confirmed subscription before arming the grid. A generous timeout —
+    // startup already validated connectivity, so this should be seconds.
+    const timeoutMs = 15_000;
+    await Promise.race([
+      firstSubscribed,
+      new Promise<void>((_, reject) =>
+        setTimeout(() => reject(new Error("user-data stream did not subscribe within 15s")), timeoutMs),
+      ),
+    ]);
+    engineStarted = true;
   }
 
   // 8. Enter the engine loop (initial buys only when the gate is green).
@@ -473,6 +526,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       halted: engine.halted,
       haltReason: engine.haltReason,
       buysPaused: engine.buysPaused,
+      userStreamGap: engine.userStreamGap,
       levels: levelRows(engine.levels, store.openOrders()),
       perf: {
         cyclesToday: today.cycles,

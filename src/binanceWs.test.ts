@@ -206,6 +206,8 @@ function userStream(factory: (url: string) => WsLike) {
   const fatals: string[] = [];
   const events: string[] = [];
   const signedPayloads: string[] = [];
+  const subscribed: number[] = [];
+  const disconnected: number[] = [];
   const stream = new UserDataStream({
     useTestnet: true,
     apiKey: USER_API_KEY,
@@ -216,11 +218,13 @@ function userStream(factory: (url: string) => WsLike) {
     onExecutionReport: (r) => reports.push(r),
     onFatal: (r) => fatals.push(r),
     onEvent: (m) => events.push(m),
+    onSubscribed: () => subscribed.push(subscribed.length),
+    onDisconnected: () => disconnected.push(disconnected.length),
     wsFactory: factory,
     backoffBaseMs: 5,
     nowFn: () => 1750000000000,
   });
-  return { stream, reports, fatals, events, signedPayloads };
+  return { stream, reports, fatals, events, signedPayloads, subscribed, disconnected };
 }
 
 /** The subscribe frame a FakeWs received, parsed. */
@@ -325,6 +329,24 @@ test("user stream: resubscribes with a fresh request after a reconnect", async (
   assert.equal(second.method, "userDataStream.subscribe.signature");
   assert.notEqual(second.id, sentSubscribe(sockets[0]!).id, "each subscription gets a fresh request id");
   assert.equal(signedPayloads.length, 2, "signed again on reconnect");
+  stream.stop();
+});
+
+test("bug fix: onSubscribed fires on the FIRST connection and again on every reconnect; onDisconnected marks the gap", async () => {
+  const { factory, sockets } = fakeFactory("open");
+  const { stream, subscribed, disconnected } = userStream(factory);
+  stream.start();
+  await sleep(10);
+  replyToSubscribe(sockets[0]!);
+  assert.equal(subscribed.length, 1, "the host must be told about the FIRST subscription, not just reconnects");
+  assert.equal(disconnected.length, 0);
+
+  sockets[0]!.emit("close");
+  assert.equal(disconnected.length, 1, "the gap begins the instant the socket closes, not after reconnect completes");
+  await sleep(30);
+  assert.equal(sockets.length, 2, "reconnected");
+  replyToSubscribe(sockets[1]!);
+  assert.equal(subscribed.length, 2, "the host must reconcile again on EVERY reconnect, not just the first connection");
   stream.stop();
 });
 

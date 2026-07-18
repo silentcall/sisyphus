@@ -425,6 +425,40 @@ test("bug fix: a PENDING_PAIR's cost counts against the capital cap, same as an 
   store.close();
 });
 
+test("bug fix: pauseForStreamGap blocks new BUY placements; resumeAfterStreamGap re-arms them", async () => {
+  const { engine, store, gateway, events } = build();
+  await engine.start(55499, 55501);
+  const placedBefore = gateway.placed.length;
+
+  await engine.pauseForStreamGap("user data stream disconnected");
+  assert.equal(engine.userStreamGap, true);
+  // A tick that would normally re-arm (e.g. a fresh bookTicker after a cancel
+  // freed capacity) must place NOTHING while the stream gap is open.
+  await engine.onBookTicker(55499, 55501);
+  assert.equal(gateway.placed.length, placedBefore, "no new orders while blind to fills");
+  assert.ok(events.some((e) => e.includes("stream") && e.includes("pausing new orders")));
+
+  await engine.resumeAfterStreamGap();
+  assert.equal(engine.userStreamGap, false);
+  assert.ok(events.some((e) => e.includes("stream") && e.includes("resuming")));
+  store.close();
+});
+
+test("bug fix: pause/resume are idempotent — a second pause or an unpaused resume is a silent no-op", async () => {
+  const { engine, store, events } = build();
+  await engine.start(55499, 55501);
+  await engine.pauseForStreamGap("first");
+  const afterFirst = events.length;
+  await engine.pauseForStreamGap("second"); // already paused: must not re-log or reset anything
+  assert.equal(events.length, afterFirst, "a redundant pause logs nothing new");
+
+  await engine.resumeAfterStreamGap();
+  const afterResume = events.length;
+  await engine.resumeAfterStreamGap(); // already resumed: no-op
+  assert.equal(events.length, afterResume, "a redundant resume logs nothing new");
+  store.close();
+});
+
 test("bug fix: a pending pair left over from a DIFFERENT symbol is never retried by this engine", async () => {
   const { engine, gateway, store } = build();
   // Simulates the state right after a rotation: an old-symbol pending pair

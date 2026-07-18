@@ -360,6 +360,18 @@ export interface UserDataStreamOptions {
   sign: (payload: string) => string;
   onExecutionReport: (report: ExecutionReport) => void;
   onFatal: (reason: string) => void;
+  /**
+   * Fires every time the subscription is CONFIRMED (status 200) — including
+   * every reconnect, not just the first connection. The host must treat this
+   * as "the stream is back, but anything could have happened while it was
+   * down" and reconcile before resuming order placement (correctness review,
+   * 2026-07-18, finding #3: a reconnect alone previously resumed trading with
+   * no re-sync, so a fill during the gap could go undetected indefinitely).
+   */
+  onSubscribed?: () => void;
+  /** Fires the moment the underlying socket closes — a fill gap begins here,
+   *  before the reconnect/backoff path even starts. */
+  onDisconnected?: () => void;
   onEvent?: (message: string) => void;
   wsFactory?: WsFactory;
   backoffBaseMs?: number;
@@ -370,8 +382,8 @@ export interface UserDataStreamOptions {
    * Reconnect when the connection is unresponsive this long. The server pings
    * every 20s, so a healthy connection is never silent for a minute; past half
    * this window we probe with a WebSocket ping. Unlike the market stream this
-   * does not halt — a resubscribe restores the stream, and startup
-   * reconciliation covers fills missed during any gap.
+   * does not halt — a resubscribe restores the stream, and the host's
+   * onSubscribed-triggered reconciliation covers fills missed during the gap.
    */
   staleReconnectSec?: number;
   staleCheckIntervalMs?: number;
@@ -424,6 +436,7 @@ export class UserDataStream extends ReconnectingStream {
 
   protected override onClosed(): void {
     this.#liveness(); // the reconnect path owns recovery; watchdog re-arms fresh
+    this.#opts.onDisconnected?.();
   }
 
   #liveness(): void {
@@ -473,6 +486,7 @@ export class UserDataStream extends ReconnectingStream {
       if (msg["status"] === 200) {
         const result = msg["result"] as { subscriptionId?: number } | undefined;
         this.ro.onEvent(`user data stream subscribed (subscriptionId ${result?.subscriptionId ?? "?"})`);
+        this.#opts.onSubscribed?.();
       } else {
         const error = msg["error"] as { code?: number; msg?: string } | undefined;
         // A rejected subscription means trading blind on fills: halt, don't loop.

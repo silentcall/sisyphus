@@ -142,6 +142,9 @@ export interface DashboardModel {
   halted: boolean;
   haltReason: string | null;
   buysPaused: string | null;
+  /** True while blind to fills after a user-data stream disconnect, until a
+   *  reconnect+reconciliation barrier confirms nothing was missed. */
+  userStreamGap: boolean;
   levels: LevelRowView[];
   perf: {
     cyclesToday: number;
@@ -231,6 +234,9 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
         )}
         {model.buysPaused !== null && !model.halted && (
           <Text color="yellow">buys paused: {model.buysPaused}</Text>
+        )}
+        {model.userStreamGap && !model.halted && (
+          <Text color="yellow">buys paused: user-data stream gap, reconciling on reconnect</Text>
         )}
         {model.autopilot !== null && <Text dimColor>autopilot: {model.autopilot}</Text>}
       </Box>
