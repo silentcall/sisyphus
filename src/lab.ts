@@ -97,7 +97,10 @@ export function createInstances(opts: {
   onEvent: (label: string, kind: string, message: string) => void;
   gateFactory?: (config: GridBotConfig) => GateLike;
   dbPathFor?: (label: string) => string;
+  /** Virtual clock for the backtester; every DB timestamp goes through it. */
+  nowFn?: () => number;
 }): LabInstance[] {
+  const nowFn = opts.nowFn ?? Date.now;
   return opts.variants.map((v) => {
     const config = variantConfig(opts.baseRaw, v);
     const store = new GridStore((opts.dbPathFor ?? shadowDbPath)(v.label));
@@ -129,7 +132,7 @@ export function createInstances(opts: {
     );
 
     const onEvent = (kind: string, message: string): void => {
-      store.addEvent(kind, message);
+      store.addEvent(kind, message, nowFn());
       opts.onEvent(v.label, kind, message);
     };
     let engineRef: Engine | null = null;
@@ -156,6 +159,7 @@ export function createInstances(opts: {
       alert: () => {}, // the lab never sends Telegram — it is an experiment, not operations
       onEvent,
       generation,
+      nowFn,
     });
     engineRef = engine;
     return { label: v.label, config, store, engine, gateway };

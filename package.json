@@ -18,6 +18,7 @@
     "scan": "npm run build && node dist/scan.js",
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "lab": "npm run build && node dist/lab.js",
+    "backtest": "npm run build && node dist/backtest.js",
     "audit": "npm audit",
     "rotate": "npm run build && node --env-file-if-exists=.env dist/rotate.js"
   },

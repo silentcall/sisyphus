@@ -84,6 +84,8 @@ npm run rotate     # switch pairs via the crash-safe rotation state machine
                    #  -- --dispose to authorize maker-only inventory disposal)
 npm run lab        # shadow lab: N parameter variants trading the same live
                    # stream in parallel, one DB per variant (see below)
+npm run backtest   # replay historical 1m klines through the same variants
+                   # (-- --days 30); ranks parameters incl. trend periods
 npm test           # unit tests + chaos suite
 ```
 

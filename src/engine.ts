@@ -172,7 +172,7 @@ export class Engine {
       try {
         const res = await this.#d.gateway.cancelOrder(this.#d.config.symbol, o.clientOrderId);
         if (res === "canceled") {
-          this.#d.store.closeOrder(o.clientOrderId, "CANCELED");
+          this.#d.store.closeOrder(o.clientOrderId, "CANCELED", this.#d.nowFn());
           this.#d.onEvent("order", `canceled stale g${o.generation} BUY at L${o.level} (${o.clientOrderId}) — re-placing at current sizing`);
         } else {
           // Filled or already canceled: the execution report (or the next
@@ -276,6 +276,7 @@ export class Engine {
         exchangeOrderId: r.orderId,
         feeQuoteDelta: feeQuote,
         feeBaseDelta: feeBase,
+        now: this.#d.nowFn(),
       });
       if (!known) {
         this.#d.onEvent("warn", `executionReport for unknown order ${r.clientOrderId} (${r.status}) — ignored`);
@@ -419,6 +420,7 @@ export class Engine {
       price,
       origQty: qty,
       pairClientOrderId: pairOf,
+      now: this.#d.nowFn(),
     });
     try {
       const res = await this.#d.gateway.placeLimitMaker({
@@ -428,13 +430,13 @@ export class Engine {
         qty,
         clientOrderId,
       });
-      this.#d.store.ackOrder(clientOrderId, res.orderId);
-      if (pairOf) this.#d.store.setPair(pairOf, clientOrderId);
+      this.#d.store.ackOrder(clientOrderId, res.orderId, this.#d.nowFn());
+      if (pairOf) this.#d.store.setPair(pairOf, clientOrderId, this.#d.nowFn());
       this.#d.onEvent("order", `${side} ${qty} @ ${price} (L${level}) placed as ${clientOrderId}`);
       return "placed";
     } catch (e) {
       if (e instanceof WouldMatchRejection) {
-        this.#d.store.closeOrder(clientOrderId, "REJECTED");
+        this.#d.store.closeOrder(clientOrderId, "REJECTED", this.#d.nowFn());
         this.#d.onEvent("pair", `${clientOrderId} rejected: would immediately match`);
         return "would-match";
       }

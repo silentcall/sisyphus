@@ -242,6 +242,8 @@ export interface BuildDailyStatsOptions {
   source?: string;
   /** Kline supplier override (the lab report shares one cache across variants). */
   klinesFor?: (symbol: string, dayStartMs: number, dayEndMs: number) => Promise<DayKline[]>;
+  /** Explicit window start (backtests know theirs; default = first DB activity). */
+  firstActivityMs?: number;
 }
 
 /** Compute, persist, and return the last `maxDays` UTC days of stats. Kline
@@ -265,7 +267,8 @@ export async function buildDailyStats(
   const stepFraction = (config.upperBound - config.lowerBound) / config.numGrids / mid;
   const currentGen = Number(store.getMeta("generation") ?? "1");
 
-  const firstActivity = Math.min(...fills.map((f) => f.ts), ...cycles.map((c) => c.closedAt), nowMs);
+  const firstActivity =
+    opts.firstActivityMs ?? Math.min(...fills.map((f) => f.ts), ...cycles.map((c) => c.closedAt), nowMs);
   const firstDay = Math.max(utcMidnight(firstActivity), utcMidnight(nowMs) - (maxDays - 1) * DAY_MS);
 
   const rows: { day: string; generation: number; stats: DailyStats }[] = [];
