@@ -67,6 +67,13 @@ test("all errors are reported at once, not just the first", () => {
   assert.ok(errs.length >= 4, `expected >= 4 errors, got: ${errs.join(" | ")}`);
 });
 
+test("Stage B precondition: autopilotEnabled requires pauseBuysOnRangeExit", () => {
+  const errs = errorsOf(() => buildConfig({ ...VALID, autopilotEnabled: true }));
+  assert.ok(errs.some((e) => e.includes("autopilotEnabled requires pauseBuysOnRangeExit")));
+  const ok = buildConfig({ ...VALID, autopilotEnabled: true, pauseBuysOnRangeExit: true });
+  assert.equal(ok.autopilotEnabled, true);
+});
+
 test("fee-aware spacing: too-tight grid refuses to start with explanatory message", () => {
   // step = 100 = ~0.17% of 60000 < required 0.8%
   const errs = errorsOf(() => buildConfig({ lowerBound: 59000, upperBound: 60000 }));

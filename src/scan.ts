@@ -10,10 +10,11 @@ import { parseSymbolFilters } from "./exchangeFilters.js";
 import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import {
-  sMinFraction, opportunityScore, scoreImprovementRatio, eligibilityReasons, deriveRange,
+  sMinFraction, opportunityScore, eligibilityReasons, deriveRange,
   type DerivedRange, type OpportunityScore,
 } from "./scanner.js";
 import { evaluateHealth, gateRedPct, type GateTransition, type HealthVerdict } from "./health.js";
+import { evaluateRotationRules, type ScanOutcome } from "./autopilot.js";
 
 const HOUR = 3_600_000;
 
@@ -79,15 +80,18 @@ export function unhealthyStreakMs(
   return streakStart === null ? 0 : nowMs - streakStart;
 }
 
-async function main(): Promise<void> {
-  const cfg = loadConfigFile();
+/** Full Stage A scan: fetch, score, persist the snapshot, print the report,
+ *  and return the structured outcome (also the Stage B scheduler's input). */
+export async function performScan(
+  cfg: GridBotConfig,
+  store: GridStore,
+  out: (s: string) => void,
+): Promise<ScanOutcome> {
   const base = baseUrl(cfg);
-  const store = new GridStore(cfg.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
   const now = Date.now();
   const sMin = sMinFraction(cfg);
-  const out = (s: string): void => console.log(s);
 
-  try {
+  {
     // ---- universe ----------------------------------------------------------
     const info = (await getJson(`${base}/api/v3/exchangeInfo`)) as { symbols: Record<string, unknown>[] };
     const tickers = (await getJson(`${base}/api/v3/ticker/24hr`)) as { symbol: string; quoteVolume: string }[];
@@ -185,19 +189,22 @@ async function main(): Promise<void> {
     const haltedNow = lastHalt !== undefined && Date.parse(lastHalt.split(" ")[0] ?? "") > lastStartAt;
     const heartbeat = Number(store.getMeta("heartbeatTs") ?? "0");
 
-    const rules: [string, boolean, string][] = [
-      ["R1 persistence", health.unhealthy && streakMs >= cfg.unhealthyPersistHours * HOUR,
-        health.unhealthy ? `unhealthy streak ${(streakMs / HOUR).toFixed(1)}h of ${cfg.unhealthyPersistHours}h required` : "incumbent is healthy"],
-      ["R2 improvement", best !== undefined && scoreImprovementRatio(best.score.score, incScore) >= cfg.minScoreImprovement,
-        best ? `best ${best.symbol} ${best.score.score.toFixed(1)} vs incumbent ${incScore.toFixed(1)} = ${scoreImprovementRatio(best.score.score, incScore).toFixed(2)}x (need ${cfg.minScoreImprovement}x)` : "no eligible candidate"],
-      ["R3 dwell", lastRotationAt === undefined || now - Number(lastRotationAt) >= cfg.dwellDays * 24 * HOUR,
-        lastRotationAt ? `last rotation ${((now - Number(lastRotationAt)) / (24 * HOUR)).toFixed(1)}d ago (need ${cfg.dwellDays}d)` : "no rotations yet"],
-      ["R4 budget", rotations30d < cfg.maxRotationsPer30d, `${rotations30d}/${cfg.maxRotationsPer30d} rotations in 30d (Stage B only — manual is never blocked)`],
-      ["R5 inventory", unrealized.costQuote <= cfg.maxRotateInventoryQuote,
-        `held inventory ${unrealized.costQuote.toFixed(2)} quote at cost (max ${cfg.maxRotateInventoryQuote})`],
-      ["R6 sane state", !haltedNow && store.pendingPairs().length === 0,
-        haltedNow ? "bot is HALTED — resolve the halt first, halts dominate rotation" : store.pendingPairs().length > 0 ? "PENDING_PAIR outstanding" : "no halt, no pending pairs"],
-    ];
+    const rules = evaluateRotationRules(
+      {
+        unhealthy: health.unhealthy,
+        streakMs,
+        bestSymbol: best?.symbol ?? null,
+        bestScore: best?.score.score ?? 0,
+        incumbentScore: incScore,
+        lastRotationAtMs: lastRotationAt === undefined ? null : Number(lastRotationAt),
+        rotations30d,
+        inventoryCostQuote: unrealized.costQuote,
+        haltedNow,
+        pendingPairCount: store.pendingPairs().length,
+        nowMs: now,
+      },
+      cfg,
+    );
 
     // ---- output -------------------------------------------------------------
     out(`\n=== candidates (eligible ${candidates.length}, sMin ${(sMin * 100).toFixed(2)}%) ===`);
@@ -212,13 +219,29 @@ async function main(): Promise<void> {
     out(`  score ${incScore.toFixed(1)} (${(inc?.score.revPerDay ?? 0).toFixed(1)} rev/day x ${((inc?.score.liveness ?? 0) * 100).toFixed(0)}% live)`);
     out(health.unhealthy ? `  UNHEALTHY:\n${health.reasons.map((r) => `    ${r}`).join("\n")}` : "  healthy — all H rules green");
     out(`\n=== rotation checklist ===`);
-    for (const [name, ok, detail] of rules) out(`  ${ok ? "PASS" : "no  "} ${name}: ${detail}`);
-    const allPass = rules.every(([, ok]) => ok);
+    for (const r of rules) out(`  ${r.ok ? "PASS" : "no  "} ${r.name}: ${r.detail}`);
+    const allPass = rules.every((r) => r.ok);
     out("");
     if (heartbeat > now - 90_000) out("note: the bot is RUNNING (fresh heartbeat) — rotate requires stopping it first.");
     out(allPass && best
       ? `RECOMMENDATION: rotate to ${best.symbol} (range ${best.range?.lowerBound}-${best.range?.upperBound}) — npm run rotate`
-      : `RECOMMENDATION: stay on ${cfg.symbol} — ${rules.filter(([, ok]) => !ok).map(([n]) => n).join(", ")} not met`);
+      : `RECOMMENDATION: stay on ${cfg.symbol} — ${rules.filter((r) => !r.ok).map((r) => r.name).join(", ")} not met`);
+
+    return {
+      ts: now,
+      rules,
+      best: best && best.range ? { symbol: best.symbol, score: best.score.score, range: best.range } : null,
+      unhealthy: health.unhealthy,
+      streakMs,
+    };
+  }
+}
+
+async function main(): Promise<void> {
+  const cfg = loadConfigFile();
+  const store = new GridStore(cfg.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  try {
+    await performScan(cfg, store, (s) => console.log(s));
   } finally {
     store.close();
   }

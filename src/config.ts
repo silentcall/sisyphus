@@ -278,6 +278,16 @@ export function buildConfig(raw: unknown): GridBotConfig {
     }
   }
 
+  // Stage B precondition (BUILD_SPEC.md Section 11.10): in hard-halt mode a
+  // range exit halts the bot before H1 can accumulate evidence, and a halted
+  // bot never rotates — autopilot would silently degrade to advisor-only.
+  if (autopilotEnabled === true && pauseBuysOnRangeExit !== true) {
+    errors.push(
+      "autopilotEnabled requires pauseBuysOnRangeExit: true — " +
+      "in hard-halt mode a range exit halts the bot and Stage B can never act (Section 11.10)",
+    );
+  }
+
   if (errors.length > 0) throw new ConfigError(errors);
 
   return Object.freeze({

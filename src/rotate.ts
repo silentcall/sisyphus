@@ -246,25 +246,21 @@ export function planFromScan(
   return eligible[0]!;
 }
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const dispose = args.includes("--dispose");
-  const toIdx = args.indexOf("--to");
-  const toOverride = toIdx >= 0 ? (args[toIdx + 1] ?? null) : null;
-
-  const config = loadConfigFile();
-  const creds = loadCredentials({ telegramEnabled: false });
-  const rest = new BinanceRest({ apiKey: creds.apiKey, apiSecret: creds.apiSecret, useTestnet: config.useTestnet });
-  const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
-  const logger = new FileLogger();
-  const out = (line: string): void => {
-    console.log(line);
-    logger.line("rotate", line);
-  };
-
-  const deps: RotateDeps = {
+/** Real-exchange RotateDeps, shared by the CLI and the Stage B scheduler.
+ *  Stage B overrides heartbeatFresh with () => false: it stopped the engine
+ *  itself, and the just-written heartbeat would otherwise refuse it. */
+export function makeRotateDeps(opts: {
+  rest: BinanceRest;
+  store: GridStore;
+  out: (line: string) => void;
+  heartbeatFresh?: () => boolean;
+}): RotateDeps {
+  const { rest, store, out } = opts;
+  return {
     store,
-    heartbeatFresh: () => Date.now() - Number(store.getMeta("heartbeatTs") ?? "0") < HEARTBEAT_FRESH_MS,
+    heartbeatFresh:
+      opts.heartbeatFresh ??
+      (() => Date.now() - Number(store.getMeta("heartbeatTs") ?? "0") < HEARTBEAT_FRESH_MS),
     cancelAllOpen: (symbol) => runFlatten({ rest, symbol, out }),
     reconcileOldSymbol: (symbol) =>
       reconcile(store, {
@@ -327,6 +323,24 @@ async function main(): Promise<void> {
     },
     out,
   };
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const dispose = args.includes("--dispose");
+  const toIdx = args.indexOf("--to");
+  const toOverride = toIdx >= 0 ? (args[toIdx + 1] ?? null) : null;
+
+  const config = loadConfigFile();
+  const creds = loadCredentials({ telegramEnabled: false });
+  const rest = new BinanceRest({ apiKey: creds.apiKey, apiSecret: creds.apiSecret, useTestnet: config.useTestnet });
+  const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const logger = new FileLogger();
+  const out = (line: string): void => {
+    console.log(line);
+    logger.line("rotate", line);
+  };
+  const deps = makeRotateDeps({ rest, store, out });
 
   try {
     const existing = readRotation(store);

@@ -16,6 +16,9 @@ import { RiskMonitor, utcMidnight } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
 import { startDashboard, levelRows, fillRows, KillSwitchArmer, type DashboardModel, type DashboardHandle } from "./ui.js";
 import { FileLogger } from "./logger.js";
+import { performScan } from "./scan.js";
+import { AutopilotScheduler } from "./autopilot.js";
+import { executeRotation, makeRotateDeps, RotationStop, type RotationPlan } from "./rotate.js";
 
 // ---------------------------------------------------------------------------
 // Helpers (exported for tests)
@@ -209,7 +212,17 @@ export class ShadowGateway implements OrderGateway {
 // Startup sequence (spec Section 4, exact order)
 // ---------------------------------------------------------------------------
 
-async function main(): Promise<void> {
+// Signal/rejection handlers are registered ONCE in main and dispatch to the
+// live session through these — sessions come and go across Stage B rotations.
+let currentShutdown: (reason: string) => void = () => process.exit(0);
+let currentUnhandled: (e: unknown) => void = (e) => {
+  throw e instanceof Error ? e : new Error(String(e));
+};
+
+/** One engine lifetime. Resolves ONLY when the Stage B autopilot asks for a
+ *  rotation (quit paths exit the process, as before); the caller then runs
+ *  the 11.7 machine on the returned store and starts a fresh session. */
+async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   const logger = new FileLogger();
   const log = (msg: string) => {
     console.log(`[gridbot] ${msg}`);
@@ -394,12 +407,22 @@ async function main(): Promise<void> {
   // ---- UI / headless ----
   const armer = new KillSwitchArmer();
   let ui: DashboardHandle | null = null;
+  let statusTimer: NodeJS.Timeout | null = null;
+  let autopilot: AutopilotScheduler | null = null;
 
-  const shutdown = (reason: string): void => {
-    onEvent("shutdown", reason);
+  /** Stop everything that drives the engine; leaves the store open. */
+  const stopAll = (): void => {
+    autopilot?.stop();
+    if (statusTimer) clearInterval(statusTimer);
+    statusTimer = null;
     market.stop();
     userStream?.stop();
     ui?.unmount();
+  };
+
+  const shutdown = (reason: string): void => {
+    onEvent("shutdown", reason);
+    stopAll();
     store.close();
     console.log(`\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`);
     process.exit(0);
@@ -455,7 +478,7 @@ async function main(): Promise<void> {
     log("no TTY — running headless (dashboard off, events logged); Ctrl+C for graceful shutdown");
   }
   // Status heartbeat: always in the log file; echoed to stdout when headless.
-  setInterval(() => {
+  statusTimer = setInterval(() => {
     store.setMeta("heartbeatTs", String(Date.now()));
     const m = getModel();
     const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
@@ -464,13 +487,98 @@ async function main(): Promise<void> {
       `today ${m.perf.cyclesToday} cycles ${m.perf.pnlToday.toFixed(4)} | unrealized ${m.perf.unrealized.toFixed(4)} | weight ${m.apiWeight}`;
     logger.line("status", line);
     if (!process.stdout.isTTY) console.log(`[gridbot] ${line}`);
-  }, 30_000).unref();
+  }, 30_000);
+  statusTimer.unref();
 
-  process.on("SIGINT", () => shutdown("SIGINT"));
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
-  process.on("unhandledRejection", (e) => {
+  currentShutdown = shutdown;
+  currentUnhandled = (e) => {
     void engine.haltNow(`unhandled rejection: ${(e as Error)?.message ?? String(e)}`);
+  };
+
+  // ---- Stage B autopilot (Section 11.10) ----
+  // The session promise resolves only here: when every rotation rule passes,
+  // the scheduler stops the engine it lives in and hands the plan to main.
+  return await new Promise<{ plan: RotationPlan; store: GridStore }>((resolve) => {
+    if (!config.autopilotEnabled) return;
+    if (config.shadowMode) {
+      onEvent("autopilot", "Stage B is inert in shadow mode — there are no real orders to rotate");
+      return;
+    }
+    autopilot = new AutopilotScheduler({
+      config,
+      // The scan report goes to the log, not the dashboard's stdout.
+      scan: () => performScan(config, store, (s) => logger.line("scan", s)),
+      requestRotation: (req) => {
+        const plan: RotationPlan = {
+          fromSymbol: config.symbol,
+          toSymbol: req.toSymbol,
+          lowerBound: req.lowerBound,
+          upperBound: req.upperBound,
+          // Stage B never sells inventory to free itself (R5 capped what we
+          // can strand); buy fills discovered mid-rotation stop the machine.
+          disposeQty: "0",
+          disposeAuthorized: false,
+          scanTs: req.scanTs,
+          createdAt: Date.now(),
+        };
+        void alerts.send(`[${mode} ${config.symbol}] AUTOPILOT: rotating to ${req.toSymbol} [${req.lowerBound}, ${req.upperBound}]`);
+        onEvent("autopilot", `stopping engine for rotation ${config.symbol} -> ${req.toSymbol}`);
+        stopAll();
+        resolve({ plan, store });
+      },
+      alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
+      onEvent,
+      getMeta: (k) => store.getMeta(k),
+      setMeta: (k, v) => store.setMeta(k, v),
+    });
+    autopilot.start();
   });
+}
+
+/** Stage B rotation between sessions: the engine is already stopped, so the
+ *  11.7 machine runs with heartbeatFresh overridden to false. Any stop or
+ *  failure keeps the persisted rotation state and exits loudly — startup
+ *  refuses to trade until a human resumes with npm run rotate. */
+async function runStageBRotation(plan: RotationPlan, store: GridStore, logger: FileLogger): Promise<void> {
+  const config = loadConfigFile(); // still the OLD symbol; rotation reconfigures it
+  const creds = loadCredentials({ telegramEnabled: config.telegramEnabled });
+  const rest = new BinanceRest({ apiKey: creds.apiKey, apiSecret: creds.apiSecret, useTestnet: config.useTestnet });
+  const alerts = new TelegramAlerts({
+    enabled: config.telegramEnabled,
+    botToken: creds.telegramBotToken,
+    chatId: creds.telegramChatId,
+    onEvent: (m) => store.addEvent("alert", m),
+    retryDelaysMs: [5_000, 30_000, 120_000],
+  });
+  const out = (line: string): void => {
+    logger.line("rotate", line);
+    if (!process.stdout.isTTY) console.log(`[gridbot] rotate: ${line}`);
+  };
+
+  try {
+    await executeRotation(makeRotateDeps({ rest, store, out, heartbeatFresh: () => false }), plan);
+    await alerts.send(`AUTOPILOT: rotation ${plan.fromSymbol} -> ${plan.toSymbol} complete — restarting on the new pair`);
+  } catch (e) {
+    const msg = e instanceof RotationStop ? e.message : (e as Error).message;
+    await alerts.send(
+      `AUTOPILOT: rotation ${plan.fromSymbol} -> ${plan.toSymbol} STOPPED: ${msg} — ` +
+      `the bot is DOWN until a human resumes with npm run rotate`,
+    );
+    throw e;
+  } finally {
+    store.close();
+  }
+}
+
+async function main(): Promise<void> {
+  process.on("SIGINT", () => currentShutdown("SIGINT"));
+  process.on("SIGTERM", () => currentShutdown("SIGTERM"));
+  process.on("unhandledRejection", (e) => currentUnhandled(e));
+
+  for (;;) {
+    const { plan, store } = await runSession();
+    await runStageBRotation(plan, store, new FileLogger());
+  }
 }
 
 const runDirectly =
