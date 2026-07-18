@@ -1,8 +1,9 @@
 {
-  "name": "gridbot",
+  "name": "sisyphus",
   "version": "0.1.0",
   "private": true,
-  "description": "Self-hosted fee-aware grid trading bot for Binance Spot with a deterministic regime gate. Validation and learning project — not an income system.",
+  "description": "Sisyphus — a self-hosted, fee-aware grid trading bot for Binance Spot with a deterministic regime gate. The boulder always rolls back down; we profit on the way. Validation and learning project — not an income system.",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"

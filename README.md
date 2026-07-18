@@ -1,21 +1,30 @@
-# GridBot
+# Sisyphus
+
+*The boulder always rolls back down. We profit on the way.*
 
 A self-hosted, fee-aware grid trading bot for **Binance Spot**, running on your own PC. Static-range grid, maker-only orders (`LIMIT_MAKER`), with a deterministic two-layer regime gate that pauses trading in hostile conditions and hard-halts on real danger.
 
 > **Honest framing**: this is a validation and learning project, not an income system. Grid trading harvests volatility and **loses money in strong trends**. The gate logic is deterministic risk management, not prediction. There is deliberately no martingale or double-down logic, and there never will be.
 
-Authoritative design document: [BUILD_SPEC.md](BUILD_SPEC.md).
+Authoritative design document: [BUILD_SPEC.md](BUILD_SPEC.md) (includes the v2 measurement/upgrade sections, [BUILD_SPEC.md §12–16](BUILD_SPEC.md)).
 
 ## Status
 
-All ten build steps from BUILD_SPEC.md Section 10 are implemented, with 124 passing
-tests including the kill/restart chaos suite. **Validation Phase 1 (1–2 weeks on
-testnet) is now in progress** — the promotion gates in Section 9 still apply, and
-live trading remains locked behind them.
+All ten base build steps (BUILD_SPEC.md Section 10) plus the full autopilot and
+v2 measurement layer (Sections 11–16, steps 11–21) are implemented and tested —
+258 passing tests including the kill/restart chaos suite, the rotation state
+machine, and a 6-agent correctness review with every critical/high finding
+fixed (see [CODEBASE_REVIEW.md](CODEBASE_REVIEW.md)). Stage B autopilot
+(automatic rotation) is active on testnet. **Live trading remains locked
+behind the promotion gates in Section 9** — `useTestnet` stays `true` until a
+human deliberately flips it.
 
-Known limitation: commissions paid in BNB are not converted to quote currency
-(the bot warns when it sees one), so enable the BNB discount only after this is
-addressed — or accept slightly overstated PnL during validation.
+Known limitation: commissions paid in an asset that's neither the pair's quote
+nor base currency (e.g. BNB, if the fee discount is active) are not converted
+to quote value for PnL — the bot warns the first time it sees this, and PnL is
+slightly overstated until it's addressed. Separately, the bot cross-checks the
+BNB discount configuration (`feePctPerSide`) against the actual fee asset on
+the first live fill and warns loudly on any mismatch.
 
 ## Requirements
 
@@ -30,7 +39,7 @@ These steps are **non-negotiable**. A key created wrong is the single biggest ri
 2. When (and only when) you create a **live** key:
    - Enable **Spot trading only**. Do not enable margin, futures, or transfers.
    - **Withdrawals: DISABLED.** The bot never needs them; a leaked key must not be able to move funds off the exchange.
-   - **IP whitelist**: restrict the key to the public IP of the machine running GridBot. An un-whitelisted key is disabled by Binance after 90 days for good reason.
+   - **IP whitelist**: restrict the key to the public IP of the machine running Sisyphus. An un-whitelisted key is disabled by Binance after 90 days for good reason.
 3. Copy `.env.example` to `.env` and fill in the key and secret. `.env` is git-ignored from the first commit — keep it that way.
 4. If a key ever ends up in a commit, a log, or a paste: **revoke and rotate it immediately.** History rewriting is not sufficient.
 
@@ -79,7 +88,7 @@ At startup the bot logs a 12-character **config fingerprint** so every run is at
 ## Running
 
 ```sh
-npm start          # the GridBot app: a menu for Setup / Start / Flatten / Events —
+npm start          # the Sisyphus app: a menu for Setup / Start / Flatten / Events —
                    # nothing to remember, arrow keys + Enter
 npm run bot        # run the trading engine directly (dashboard in a TTY,
                    # headless logs otherwise — e.g. under nohup)
