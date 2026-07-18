@@ -229,16 +229,32 @@ async function dayKlines(rest: BinanceRest, symbol: string, dayStartMs: number, 
   return out;
 }
 
+/** The config slice the ledger needs — the lab report passes a stored subset. */
+export type LedgerConfig = Pick<
+  GridBotConfig,
+  "symbol" | "lowerBound" | "upperBound" | "numGrids" | "totalQuoteCapital" | "useTestnet"
+>;
+
+export interface BuildDailyStatsOptions {
+  maxDays?: number;
+  nowMs?: number;
+  /** daily_stats source tag: live (default) | shadow | backtest. */
+  source?: string;
+  /** Kline supplier override (the lab report shares one cache across variants). */
+  klinesFor?: (symbol: string, dayStartMs: number, dayEndMs: number) => Promise<DayKline[]>;
+}
+
 /** Compute, persist, and return the last `maxDays` UTC days of stats. Kline
  *  history is fetched for the CURRENT symbol only, so days before a symbol
  *  switch are skipped (their cycles live in the archived run anyway). */
 export async function buildDailyStats(
   store: GridStore,
-  config: GridBotConfig,
-  maxDays = 7,
-  nowMs = Date.now(),
+  config: LedgerConfig,
+  opts: BuildDailyStatsOptions = {},
 ): Promise<{ day: string; generation: number; stats: DailyStats }[]> {
+  const { maxDays = 7, nowMs = Date.now(), source = "live" } = opts;
   const rest = new BinanceRest({ apiKey: "", apiSecret: "", useTestnet: config.useTestnet });
+  const klinesFor = opts.klinesFor ?? ((symbol, s, e) => dayKlines(rest, symbol, s, e));
   const gates = parseGateTransitions(store.eventsByKind("gate", 1_000_000));
   const fills = store.filledOrders().map((o) => ({
     ts: o.updatedAt, side: o.side, qtyBase: Number(o.executedQty),
@@ -255,7 +271,7 @@ export async function buildDailyStats(
   const rows: { day: string; generation: number; stats: DailyStats }[] = [];
   for (let dayStart = firstDay; dayStart < nowMs; dayStart += DAY_MS) {
     const dayEnd = Math.min(dayStart + DAY_MS, nowMs);
-    const klines = await dayKlines(rest, config.symbol, dayStart, dayEnd);
+    const klines = await klinesFor(config.symbol, dayStart, dayEnd);
     if (klines.length === 0) continue;
     const dayCycles = cycles.filter((c) => c.closedAt >= dayStart && c.closedAt < dayEnd);
     const stats = computeDailyStats({
@@ -275,7 +291,7 @@ export async function buildDailyStats(
     });
     const generation = dayCycles.at(-1)?.generation ?? currentGen;
     const day = new Date(dayStart).toISOString().slice(0, 10);
-    store.upsertDailyStats({ day, generation, symbol: config.symbol, stats, now: nowMs });
+    store.upsertDailyStats({ day, generation, source, symbol: config.symbol, stats, now: nowMs });
     rows.push({ day, generation, stats });
   }
   return rows;

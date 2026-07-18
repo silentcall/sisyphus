@@ -82,6 +82,8 @@ npm run scan       # autopilot Stage A: score candidate pairs, health-check the
 npm run rotate     # switch pairs via the crash-safe rotation state machine
                    # (-- --to SYMBOL to override the scan's pick,
                    #  -- --dispose to authorize maker-only inventory disposal)
+npm run lab        # shadow lab: N parameter variants trading the same live
+                   # stream in parallel, one DB per variant (see below)
 npm test           # unit tests + chaos suite
 ```
 
@@ -116,6 +118,19 @@ event, a status heartbeat every 30 s, halts with reasons, flatten runs, and
 refusals to start. One timestamped line per event, so `grep halt gridbot.log`
 or `grep -c "\[cycle\]"` answer most questions. It rotates at 5 MB (one `.1`
 generation kept) and never contains credentials.
+
+**Shadow lab** (BUILD_SPEC 12.2): `cp lab.config.example.json lab.config.json`,
+edit the variants (config overrides per label — bounds, numGrids, quotePerOrder;
+symbol is pinned to the base config), then `npm run lab`. Each variant runs the
+full engine in shadow mode against the same live stream and writes to its own
+`gridbot.shadow.<label>.db`. It is read-only with respect to the exchange and
+safe to run alongside the real bot. `npm run lab -- --report` prints the daily
+comparison (net, cycles, capture ratio per variant). **Decision rule, fixed in
+advance**: a variant must beat the incumbent's net PnL over ≥ 14 days AND ≥ 30
+completed cycles before its parameters are adopted — and adoption is a manual
+config change. Caveat: shadow fills are simulated by price-cross and ignore
+queue position, so fill rates are slightly optimistic — uniformly across
+variants; valid for comparing them, weak for projecting income.
 
 **Try it without keys**: set `"shadowMode": true` in `gridbot.config.json` and use
 any dummy values for the Binance env vars — shadow mode runs the full engine

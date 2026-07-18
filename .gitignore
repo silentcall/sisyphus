@@ -5,6 +5,7 @@
 
 # Local state (deploy-specific; keep the .example committed instead)
 gridbot.config.json
+lab.config.json
 *.db
 *.db-wal
 *.db-shm
