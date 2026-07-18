@@ -57,6 +57,8 @@ function scriptedIO(opts: {
   secrets?: string[];
   mid?: number | null;
   existingFiles?: string[];
+  /** Existing file contents; keys also count as existing files. */
+  files?: Record<string, string>;
 }): ScriptedIO {
   const secrets = [...(opts.secrets ?? [])];
   const written = new Map<string, { content: string; mode?: number }>();
@@ -66,7 +68,8 @@ function scriptedIO(opts: {
     written,
     ask: async (question, def) => {
       for (const [needle, answer] of Object.entries(opts.answers ?? {})) {
-        if (question.includes(needle)) return answer;
+        // "" means the user pressed Enter: the default applies, like realAsk.
+        if (question.includes(needle)) return answer === "" ? def ?? "" : answer;
       }
       return def ?? "";
     },
@@ -76,7 +79,12 @@ function scriptedIO(opts: {
       if (opts.mid === null || opts.mid === undefined) throw new Error("no price feed");
       return opts.mid;
     },
-    fileExists: (p) => (opts.existingFiles ?? []).includes(p),
+    fileExists: (p) => (opts.existingFiles ?? []).includes(p) || p in (opts.files ?? {}),
+    readFile: (p) => {
+      const content = (opts.files ?? {})[p];
+      if (content === undefined) throw new Error(`no scripted content for ${p}`);
+      return content;
+    },
     writeFile: (path, content, mode) => {
       written.set(path, { content, mode });
     },
@@ -158,6 +166,65 @@ test("wizard aborts on empty credentials instead of writing a broken .env", asyn
   const result = await runSetup(io);
   assert.equal(result.status, "aborted");
   assert.equal(io.written.size, 0);
+});
+
+test("a base-only symbol like 'btc' is caught AT ITS PROMPT and the USDT pair suggested", async () => {
+  const io = scriptedIO({
+    // First answer is "btc"; the re-ask ("full pair" prompt) takes its default,
+    // which must now be the suggested BTCUSDT.
+    answers: { "Symbol (full pair)": "", "Symbol": "btc" },
+    secrets: ["k", "s"],
+    mid: 64265,
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+  assert.ok(io.output.some((l) => l.includes('"BTC" is only a base asset')), io.output.join("|"));
+  const config = JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>;
+  assert.equal(config["symbol"], "BTCUSDT");
+});
+
+test("a hopeless symbol aborts after 5 attempts instead of looping or refusing at the end", async () => {
+  const io = scriptedIO({
+    answers: { "Symbol (full pair)": "b!", "Symbol": "b!" },
+    mid: 64265,
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "aborted");
+  assert.equal(io.written.size, 0);
+});
+
+test("rewrite preserves hand-added keys the wizard does not ask about", async () => {
+  const io = scriptedIO({
+    answers: { ".env already exists": "y" },
+    mid: 64265,
+    existingFiles: [".env"],
+    files: {
+      "gridbot.config.json": JSON.stringify({
+        symbol: "LINKUSDT", lowerBound: 8.131, upperBound: 8.845,
+        pauseBuysOnRangeExit: true, autopilotEnabled: true, staleDataHaltSec: 30,
+      }),
+    },
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+  const config = JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>;
+  assert.equal(config["symbol"], "BTCUSDT", "asked values win over the old file");
+  assert.equal(config["autopilotEnabled"], true, "unasked keys survive the rewrite");
+  assert.equal(config["pauseBuysOnRangeExit"], true);
+  assert.equal(config["staleDataHaltSec"], 30);
+  assert.ok(io.output.some((l) => l.includes("kept existing keys")), io.output.join("|"));
+  assert.doesNotThrow(() => buildConfig(config), "merged config must start the bot");
+});
+
+test("a corrupt existing config file is warned about, not fatal", async () => {
+  const io = scriptedIO({
+    secrets: ["k", "s"],
+    mid: 64265,
+    files: { "gridbot.config.json": "{not json" },
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+  assert.ok(io.output.some((l) => l.includes("not valid JSON")), io.output.join("|"));
 });
 
 test("price feed failure falls back to manual bounds", async () => {

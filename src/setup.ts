@@ -10,8 +10,8 @@
 // The flow lives in runSetup(io) with all I/O injected, so tests drive the
 // whole wizard without a terminal; main() wires real readline/fs/REST.
 
-import { existsSync, writeFileSync, chmodSync } from "node:fs";
-import { createInterface, type Interface } from "node:readline";
+import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 import { buildConfig, configFingerprint, ConfigError } from "./config.js";
@@ -61,6 +61,7 @@ export interface SetupIO {
   /** Current mid price for the symbol; throw when unavailable. */
   fetchMid(symbol: string, useTestnet: boolean): Promise<number>;
   fileExists(path: string): boolean;
+  readFile(path: string): string;
   writeFile(path: string, content: string, mode?: number): void;
 }
 
@@ -72,6 +73,27 @@ export type SetupResult =
 async function askBool(io: SetupIO, question: string, def: boolean): Promise<boolean> {
   const a = (await io.ask(`${question} (y/n)`, def ? "y" : "n")).toLowerCase();
   return a === "y" || a === "yes" || a === "true";
+}
+
+/** Same rule buildConfig enforces — checked HERE so a bad symbol is caught at
+ *  its own prompt, not at the end of the wizard after everything else is typed. */
+const SYMBOL_RE = /^[A-Z0-9]{5,20}$/;
+
+/** Ask for the trading pair until it passes the bot's symbol rule. A base-only
+ *  answer like "btc" suggests the USDT pair as the next default. */
+async function askSymbol(io: SetupIO): Promise<string | null> {
+  let def = "BTCUSDT";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = (await io.ask(attempt === 0 ? "Symbol" : "Symbol (full pair)", def)).toUpperCase();
+    if (SYMBOL_RE.test(raw)) return raw;
+    if (/^[A-Z0-9]{2,4}$/.test(raw)) {
+      def = `${raw}USDT`;
+      io.out(`  "${raw}" is only a base asset — a full pair looks like ${def} (Enter accepts it)`);
+    } else {
+      io.out(`  "${raw}" is not a valid pair — expected an uppercase pair like BTCUSDT`);
+    }
+  }
+  return null;
 }
 
 async function askNum(io: SetupIO, question: string, def: number): Promise<number> {
@@ -101,7 +123,11 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   const shadowMode = await askBool(io, "Shadow mode (full engine on live data, but NO orders are placed)", false);
 
   // --- market ---
-  const symbol = (await io.ask("Symbol", "BTCUSDT")).toUpperCase();
+  const symbol = await askSymbol(io);
+  if (symbol === null) {
+    io.out("no valid symbol after 5 attempts — nothing was written.");
+    return { status: "aborted", reason: "invalid symbol" };
+  }
 
   let suggested: { lower: number; upper: number } | null = null;
   try {
@@ -133,10 +159,23 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   }
 
   // --- validate with the bot's own startup rules ---
-  const rawConfig = {
+  // Keys the wizard doesn't ask about (autopilotEnabled, pauseBuysOnRangeExit,
+  // staleDataHaltSec, ...) are carried over from the existing file, never
+  // silently dropped by a rewrite.
+  const asked = {
     useTestnet, shadowMode, symbol, lowerBound, upperBound,
     numGrids, quotePerOrder, totalQuoteCapital, feePctPerSide, telegramEnabled,
   };
+  let existing: Record<string, unknown> = {};
+  if (io.fileExists("gridbot.config.json")) {
+    try {
+      existing = JSON.parse(io.readFile("gridbot.config.json")) as Record<string, unknown>;
+    } catch {
+      io.out("\nwarning: existing gridbot.config.json is not valid JSON — writing a fresh file");
+    }
+  }
+  const carried = Object.keys(existing).filter((k) => !(k in asked));
+  const rawConfig: Record<string, unknown> = { ...existing, ...asked };
   let fingerprint: string;
   try {
     fingerprint = configFingerprint(buildConfig(rawConfig));
@@ -176,6 +215,7 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
 
   const mode = shadowMode ? "SHADOW" : useTestnet ? "TESTNET" : "LIVE";
   io.out(`\nwritten: gridbot.config.json (fingerprint ${fingerprint})${env ? " and .env (0600, secrets hidden)" : ""}`);
+  if (carried.length > 0) io.out(`kept existing keys the wizard doesn't ask about: ${carried.join(", ")}`);
   io.out(`mode ${mode} · ${symbol} · range [${lowerBound}, ${upperBound}] · ${numGrids} grids x ${quotePerOrder} USDT · cap ${totalQuoteCapital}`);
   io.out("\nstart the bot with: npm start");
   return { status: "written", fingerprint, envWritten: env !== null };
@@ -185,10 +225,15 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
 // Real I/O wiring
 // ---------------------------------------------------------------------------
 
-function realAsk(rl: Interface, question: string, def?: string): Promise<string> {
+/** One readline interface PER QUESTION, closed before the next opens: a second
+ *  interface on the same stdin echoes every keystroke itself, which used to
+ *  print secrets in clear right next to the mask during askSecret. */
+function realAsk(question: string, def?: string): Promise<string> {
   const suffix = def !== undefined && def !== "" ? ` [${def}]` : "";
   return new Promise((resolve) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
     rl.question(`${question}${suffix}: `, (answer) => {
+      rl.close();
       const a = answer.trim();
       resolve(a === "" && def !== undefined ? def : a);
     });
@@ -222,9 +267,8 @@ async function main(): Promise<void> {
     console.error("setup needs an interactive terminal — run it directly, not piped.");
     process.exit(1);
   }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
   const io: SetupIO = {
-    ask: (q, def) => realAsk(rl, q, def),
+    ask: realAsk,
     askSecret: realAskSecret,
     out: (line) => console.log(line),
     fetchMid: async (symbol, useTestnet) => {
@@ -236,17 +280,14 @@ async function main(): Promise<void> {
       return (Number(book.bidPrice) + Number(book.askPrice)) / 2;
     },
     fileExists: existsSync,
+    readFile: (path) => readFileSync(path, "utf8"),
     writeFile: (path, content, mode) => {
       writeFileSync(path, content);
       if (mode !== undefined) chmodSync(path, mode);
     },
   };
-  try {
-    const result = await runSetup(io);
-    process.exit(result.status === "written" ? 0 : 1);
-  } finally {
-    rl.close();
-  }
+  const result = await runSetup(io);
+  process.exit(result.status === "written" ? 0 : 1);
 }
 
 const runDirectly =
