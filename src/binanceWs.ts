@@ -264,9 +264,15 @@ export class MarketStream extends ReconnectingStream {
     const silent = this.silentForMs;
     const haltMs = this.#opts.staleDataHaltSec * 1000;
     // Quiet for half the window: ask the socket directly instead of guessing.
-    if (silent > haltMs / 2 && !this.#probeSent) {
-      this.#probeSent = true;
-      this.pingFrame();
+    // The probe always gets at least one check interval to be answered — even
+    // when a delayed timer discovers the silence late, we never probe and
+    // declare death in the same breath.
+    if (!this.#probeSent) {
+      if (silent > haltMs / 2) {
+        this.#probeSent = true;
+        this.pingFrame();
+      }
+      return;
     }
     if (silent > haltMs && !this.#staleReported) {
       this.#staleReported = true;
@@ -428,9 +434,13 @@ export class UserDataStream extends ReconnectingStream {
   #checkStale(): void {
     const silent = this.#nowFn() - this.#lastLivenessAt;
     const staleMs = (this.#opts.staleReconnectSec ?? 60) * 1000;
-    if (silent > staleMs / 2 && !this.#probeSent) {
-      this.#probeSent = true;
-      this.pingFrame();
+    // Probe-first, reconnect on a LATER check: see MarketStream.#checkStale.
+    if (!this.#probeSent) {
+      if (silent > staleMs / 2) {
+        this.#probeSent = true;
+        this.pingFrame();
+      }
+      return;
     }
     if (silent > staleMs) {
       this.#liveness(); // fresh window for the rebuilt connection

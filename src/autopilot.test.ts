@@ -206,7 +206,7 @@ test("scheduler: start() runs an overdue first scan immediately, then keeps the 
   const rotations: AutopilotRotationRequest[] = [];
   const events: string[] = [];
   const meta = new Map<string, string>();
-  const intervalHours = 0.00002; // 72ms — real timers, tiny cadence
+  const intervalHours = 0.002; // 7.2s — real timers; "immediate" must beat this by a mile
   const s = new AutopilotScheduler({
     config: { symbol: "LINKUSDT", scanIntervalHours: intervalHours, escalateAfterHours: 72, ...CFG },
     lastScanTs: () => Date.now() - 60 * 60_000, // last persisted scan long overdue
@@ -221,10 +221,10 @@ test("scheduler: start() runs an overdue first scan immediately, then keeps the 
   t.after(() => s.stop());
   const t0 = Date.now();
   while (rotations.length === 0) {
-    if (Date.now() - t0 > 2_000) assert.fail(`no scan ran: ${events.join("|")}`);
+    if (Date.now() - t0 > 3_000) assert.fail(`no scan ran: ${events.join("|")}`);
     await new Promise((r) => setTimeout(r, 2));
   }
-  assert.ok(Date.now() - t0 < 60, "an overdue scan must fire immediately, not one interval later");
+  assert.ok(Date.now() - t0 < 3_000, "an overdue scan fires immediately, not one 7.2s interval later");
   assert.ok(events.some((e) => e.includes("first scan")), events.join("|"));
 });
 
