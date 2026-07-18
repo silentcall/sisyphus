@@ -76,8 +76,27 @@ npm run bot        # run the trading engine directly (dashboard in a TTY,
                    # headless logs otherwise — e.g. under nohup)
 npm run flatten    # standalone kill switch: cancel ALL open orders and exit.
                    # Works even if the main process is dead.
+npm run report     # performance report: cycles, PnL, banked profit
+npm run scan       # autopilot Stage A: score candidate pairs, health-check the
+                   # incumbent, print the R1-R6 rotation checklist
+npm run rotate     # switch pairs via the crash-safe rotation state machine
+                   # (-- --to SYMBOL to override the scan's pick,
+                   #  -- --dispose to authorize maker-only inventory disposal)
 npm test           # unit tests + chaos suite
 ```
+
+**Switching pairs**: never just edit `symbol` in the config — the exchange still
+holds the old pair's orders and inventory, and startup will refuse. `npm run
+rotate` does flatten → reconcile → reconfigure in the right order and survives
+crashes at any step (rerun it to resume). The setup wizard warns if you try the
+config-only route.
+
+**Autopilot (Stage B)**: with `"autopilotEnabled": true` (requires
+`"pauseBuysOnRangeExit": true`), the engine scans every `scanIntervalHours` and
+rotates automatically when ALL of R1-R6 pass; otherwise it stays and logs why.
+When the incumbent has been unhealthy ≥ 72 h but a rule blocks rotation, it
+sends one Telegram alert per 24 h naming the blocker. The dashboard and the
+30 s status line show the next scan time and the last decision.
 
 Dashboard keys: `k` twice within 3 s = kill switch (cancel all, halt). `q` = graceful shutdown (resting orders are left on the exchange — the screen says so).
 

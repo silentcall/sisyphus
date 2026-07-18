@@ -100,6 +100,17 @@ export class RestGateway implements OrderGateway {
       throw e;
     }
   }
+
+  async cancelOrder(symbol: string, clientOrderId: string): Promise<"canceled" | "gone"> {
+    try {
+      await this.#rest.signed("DELETE", "/api/v3/order", { symbol, origClientOrderId: clientOrderId });
+      return "canceled";
+    } catch (e) {
+      // -2011 = the order filled or was already canceled — not an error here.
+      if (e instanceof BinanceApiError && e.binanceCode === -2011) return "gone";
+      throw e;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -172,6 +183,15 @@ export class ShadowGateway implements OrderGateway {
     }
     this.#orders.clear();
     return n;
+  }
+
+  async cancelOrder(_symbol: string, clientOrderId: string): Promise<"canceled" | "gone"> {
+    const o = this.#orders.get(clientOrderId);
+    if (!o) return "gone";
+    this.#orders.delete(clientOrderId);
+    this.#onEvent(`SHADOW would cancel ${clientOrderId}`);
+    this.#onReport(this.#report(o, "CANCELED", 0));
+    return "canceled";
   }
 
   /** Feed live ticks; fills any shadow order the market crossed. */
@@ -460,6 +480,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       fills: fillRows(store.recentFills(8)),
       events: store.recentEvents(10),
       killArmed: armer.armed,
+      autopilot: autopilot?.statusLine() ?? null,
     };
   };
 
@@ -484,7 +505,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
     const line =
       `price ${mid} | gate ${m.halted ? "HALTED" : m.gate.green ? "green" : `red (${m.gate.reasons[0] ?? ""})`} | ` +
-      `today ${m.perf.cyclesToday} cycles ${m.perf.pnlToday.toFixed(4)} | unrealized ${m.perf.unrealized.toFixed(4)} | weight ${m.apiWeight}`;
+      `today ${m.perf.cyclesToday} cycles ${m.perf.pnlToday.toFixed(4)} | unrealized ${m.perf.unrealized.toFixed(4)} | weight ${m.apiWeight}` +
+      (m.autopilot !== null ? ` | autopilot ${m.autopilot}` : "");
     logger.line("status", line);
     if (!process.stdout.isTTY) console.log(`[gridbot] ${line}`);
   }, 30_000);
@@ -506,6 +528,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     }
     autopilot = new AutopilotScheduler({
       config,
+      lastScanTs: () => store.latestScanRows()[0]?.ts ?? null,
       // The scan report goes to the log, not the dashboard's stdout.
       scan: () => performScan(config, store, (s) => logger.line("scan", s)),
       requestRotation: (req) => {
@@ -577,6 +600,16 @@ async function main(): Promise<void> {
 
   for (;;) {
     const { plan, store } = await runSession();
+    // The session's shutdown handler is stale now (its store is mid-rotation).
+    // The 11.7 machine is crash-safe: on a signal, just exit and leave the
+    // persisted state for `npm run rotate` to resume.
+    currentShutdown = (reason) => {
+      console.log(`\n[gridbot] ${reason} during rotation — state is persisted; resume with npm run rotate`);
+      process.exit(0);
+    };
+    currentUnhandled = (e) => {
+      throw e instanceof Error ? e : new Error(String(e));
+    };
     await runStageBRotation(plan, store, new FileLogger());
   }
 }

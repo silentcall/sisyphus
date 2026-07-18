@@ -110,7 +110,8 @@ export function fillRows(orders: readonly OrderRow[]): FillRowView[] {
  * on every repaint (the "blinking" failure mode) instead of updating in place.
  */
 export function listBudget(terminalRows: number): { fills: number; events: number } {
-  const spare = Math.max(0, terminalRows - 26);
+  // 27 fixed lines: the 26 the dashboard always had plus the autopilot line.
+  const spare = Math.max(0, terminalRows - 27);
   return {
     fills: Math.min(8, 2 + Math.ceil(spare / 2)),
     events: Math.min(10, 3 + Math.floor(spare / 2)),
@@ -155,6 +156,8 @@ export interface DashboardModel {
   fills: FillRowView[];
   events: EventRow[];
   killArmed: boolean;
+  /** Stage B one-liner (next scan, last decision); null when autopilot is off. */
+  autopilot: string | null;
 }
 
 export interface DashboardProps {
@@ -229,6 +232,7 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
         {model.buysPaused !== null && !model.halted && (
           <Text color="yellow">buys paused: {model.buysPaused}</Text>
         )}
+        {model.autopilot !== null && <Text dimColor>autopilot: {model.autopilot}</Text>}
       </Box>
 
       <Box gap={1}>

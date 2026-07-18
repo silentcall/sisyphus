@@ -122,11 +122,33 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   }
   const shadowMode = await askBool(io, "Shadow mode (full engine on live data, but NO orders are placed)", false);
 
+  // Existing config: its unasked keys are preserved on rewrite, and its symbol
+  // guards against the config-only "pair switch" that startup would refuse.
+  let existing: Record<string, unknown> = {};
+  if (io.fileExists("gridbot.config.json")) {
+    try {
+      existing = JSON.parse(io.readFile("gridbot.config.json")) as Record<string, unknown>;
+    } catch {
+      io.out("\nwarning: existing gridbot.config.json is not valid JSON — writing a fresh file");
+    }
+  }
+
   // --- market ---
   const symbol = await askSymbol(io);
   if (symbol === null) {
     io.out("no valid symbol after 5 attempts — nothing was written.");
     return { status: "aborted", reason: "invalid symbol" };
+  }
+
+  const prevSymbol = typeof existing["symbol"] === "string" ? existing["symbol"] : null;
+  if (prevSymbol !== null && prevSymbol !== symbol && io.fileExists("gridbot.db")) {
+    io.out(`\nWARNING: the bot has state for ${prevSymbol} (gridbot.db). Changing the config`);
+    io.out("symbol does NOT move exchange orders or inventory — startup will refuse to trade");
+    io.out(`until the old pair is cleanly closed. The supported path is: npm run rotate -- --to ${symbol}`);
+    if (!(await askBool(io, `Write ${symbol} anyway`, false))) {
+      io.out("aborted — use npm run rotate to switch pairs.");
+      return { status: "aborted", reason: "symbol change declined" };
+    }
   }
 
   let suggested: { lower: number; upper: number } | null = null;
@@ -166,14 +188,6 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
     useTestnet, shadowMode, symbol, lowerBound, upperBound,
     numGrids, quotePerOrder, totalQuoteCapital, feePctPerSide, telegramEnabled,
   };
-  let existing: Record<string, unknown> = {};
-  if (io.fileExists("gridbot.config.json")) {
-    try {
-      existing = JSON.parse(io.readFile("gridbot.config.json")) as Record<string, unknown>;
-    } catch {
-      io.out("\nwarning: existing gridbot.config.json is not valid JSON — writing a fresh file");
-    }
-  }
   const carried = Object.keys(existing).filter((k) => !(k in asked));
   const rawConfig: Record<string, unknown> = { ...existing, ...asked };
   let fingerprint: string;

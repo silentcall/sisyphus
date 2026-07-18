@@ -216,6 +216,42 @@ test("rewrite preserves hand-added keys the wizard does not ask about", async ()
   assert.doesNotThrow(() => buildConfig(config), "merged config must start the bot");
 });
 
+test("changing the symbol with bot state present warns and aborts unless confirmed", async () => {
+  const files = { "gridbot.config.json": JSON.stringify({ symbol: "LINKUSDT" }) };
+  const declined = scriptedIO({
+    mid: 64265,
+    files,
+    existingFiles: ["gridbot.db"],
+  });
+  const r1 = await runSetup(declined);
+  assert.equal(r1.status, "aborted", "default answer must refuse the config-only pair switch");
+  assert.ok(declined.output.some((l) => l.includes("npm run rotate -- --to BTCUSDT")), declined.output.join("|"));
+  assert.equal(declined.written.size, 0);
+
+  const confirmed = scriptedIO({
+    answers: { "Write BTCUSDT anyway": "y" },
+    secrets: ["k", "s"],
+    mid: 64265,
+    files,
+    existingFiles: ["gridbot.db"],
+  });
+  const r2 = await runSetup(confirmed);
+  assert.equal(r2.status, "written");
+});
+
+test("same symbol with bot state present does not warn", async () => {
+  const io = scriptedIO({
+    answers: { "Symbol": "LINKUSDT", "Grid lower bound": "61000", "Grid upper bound": "67500" },
+    secrets: ["k", "s"],
+    mid: 64265,
+    files: { "gridbot.config.json": JSON.stringify({ symbol: "LINKUSDT" }) },
+    existingFiles: ["gridbot.db"],
+  });
+  const result = await runSetup(io);
+  assert.equal(result.status, "written");
+  assert.ok(!io.output.some((l) => l.includes("WARNING")), io.output.join("|"));
+});
+
 test("a corrupt existing config file is warned about, not fatal", async () => {
   const io = scriptedIO({
     secrets: ["k", "s"],

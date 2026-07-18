@@ -125,6 +125,8 @@ export interface AutopilotDeps {
     GridBotConfig,
     "symbol" | "scanIntervalHours" | "escalateAfterHours" | keyof RuleConfig
   >;
+  /** Newest persisted scan snapshot's ts, or null when none exists yet. */
+  lastScanTs: () => number | null;
   /** Runs a full Stage A scan (persists the snapshot) and returns the outcome. */
   scan: () => Promise<ScanOutcome>;
   /**
@@ -143,28 +145,60 @@ export interface AutopilotDeps {
 
 const META_ESCALATED_AT = "autopilotEscalatedAt";
 
+/**
+ * When the first scan is due: one interval after the LAST PERSISTED scan, not
+ * after process start — a bot restarted every few hours must not push its
+ * scans into the future forever. A fresh installation (no scans yet) waits a
+ * full interval; startup already validated the world.
+ */
+export function firstScanDelayMs(intervalMs: number, lastScanTs: number | null, nowMs: number): number {
+  if (lastScanTs === null) return intervalMs;
+  return Math.max(0, Math.min(intervalMs, lastScanTs + intervalMs - nowMs));
+}
+
 export class AutopilotScheduler {
   readonly #d: AutopilotDeps;
   readonly #now: () => number;
+  #firstTimer: NodeJS.Timeout | null = null;
   #timer: NodeJS.Timeout | null = null;
   #ticking = false;
+  #nextScanAt: number | null = null;
+  #lastDecision: string | null = null;
 
   constructor(deps: AutopilotDeps) {
     this.#d = deps;
     this.#now = deps.nowFn ?? Date.now;
   }
 
-  /** First scan one full interval from now: startup already validated the world. */
   start(): void {
     const intervalMs = this.#d.config.scanIntervalHours * HOUR;
-    this.#timer = setInterval(() => void this.tick(), intervalMs);
-    this.#timer.unref?.();
-    this.#d.onEvent("autopilot", `Stage B scheduler armed: scan every ${this.#d.config.scanIntervalHours}h`);
+    const first = firstScanDelayMs(intervalMs, this.#d.lastScanTs(), this.#now());
+    this.#nextScanAt = this.#now() + first;
+    this.#firstTimer = setTimeout(() => {
+      void this.tick();
+      this.#timer = setInterval(() => void this.tick(), intervalMs);
+      this.#timer.unref?.();
+    }, first);
+    this.#firstTimer.unref?.();
+    this.#d.onEvent(
+      "autopilot",
+      `Stage B scheduler armed: scan every ${this.#d.config.scanIntervalHours}h, ` +
+      `first scan ${new Date(this.#nextScanAt).toISOString()}`,
+    );
   }
 
   stop(): void {
+    if (this.#firstTimer) clearTimeout(this.#firstTimer);
+    this.#firstTimer = null;
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
+  }
+
+  /** One line for the dashboard/status heartbeat; null before start(). */
+  statusLine(): string | null {
+    if (this.#nextScanAt === null) return null;
+    const next = `next scan ${new Date(this.#nextScanAt).toISOString().slice(11, 16)}Z`;
+    return this.#lastDecision === null ? next : `${next} · last: ${this.#lastDecision}`;
   }
 
   /** One scan + decision. Every outcome — including every "stay" — is logged
@@ -172,12 +206,14 @@ export class AutopilotScheduler {
   async tick(): Promise<void> {
     if (this.#ticking) return; // a slow scan must never overlap the next one
     this.#ticking = true;
+    this.#nextScanAt = this.#now() + this.#d.config.scanIntervalHours * HOUR;
     try {
       const outcome = await this.#d.scan();
       this.#decide(outcome);
     } catch (e) {
       // A failed scan is a skipped opportunity, not an emergency: the engine
       // is still trading under its own gates. Log and let the next tick retry.
+      this.#lastDecision = "scan failed (retrying)";
       this.#d.onEvent("autopilot", `scan failed: ${(e as Error).message} — retrying next interval`);
     } finally {
       this.#ticking = false;
@@ -187,6 +223,11 @@ export class AutopilotScheduler {
   #decide(o: ScanOutcome): void {
     const failing = o.rules.filter((r) => !r.ok);
     const snapshot = `snapshot ${new Date(o.ts).toISOString()}`;
+
+    this.#lastDecision =
+      failing.length === 0 && o.best !== null
+        ? `ROTATE to ${o.best.symbol}`
+        : `stay (${failing.map((r) => r.name.split(" ")[0]).join(",") || "no candidate"})`;
 
     if (failing.length === 0 && o.best !== null) {
       this.#d.onEvent(

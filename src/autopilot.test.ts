@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   evaluateRotationRules,
+  firstScanDelayMs,
   AutopilotScheduler,
   type RuleInputs,
   type RuleConfig,
@@ -119,6 +120,7 @@ function scheduler(nextOutcome: () => ScanOutcome | Promise<ScanOutcome>, nowFn:
   const meta = new Map<string, string>();
   const s = new AutopilotScheduler({
     config: { symbol: "LINKUSDT", scanIntervalHours: 6, escalateAfterHours: 72, ...CFG },
+    lastScanTs: () => null,
     scan: async () => nextOutcome(),
     requestRotation: (req) => rotations.push(req),
     alert: (t) => alerts.push(t),
@@ -180,6 +182,50 @@ test("scheduler: no escalation before escalateAfterHours, even when blocked", as
   );
   await s.tick();
   assert.equal(alerts.length, 0);
+});
+
+test("firstScanDelayMs: honors persisted scans so restarts never push scans forever", () => {
+  const interval = 6 * HOUR;
+  const now = Date.parse("2026-07-18T12:00:00Z");
+  assert.equal(firstScanDelayMs(interval, null, now), interval, "fresh install waits a full interval");
+  assert.equal(firstScanDelayMs(interval, now - 2 * HOUR, now), 4 * HOUR, "recent scan: wait the remainder");
+  assert.equal(firstScanDelayMs(interval, now - 7 * HOUR, now), 0, "overdue scan runs immediately");
+  assert.equal(firstScanDelayMs(interval, now + HOUR, now), interval, "a future ts (clock skew) is clamped");
+});
+
+test("scheduler: statusLine shows the next scan and the last decision", async () => {
+  const { s } = scheduler(() => outcome({ inputs: { unhealthy: false, streakMs: 0 } }), () => PASSING.nowMs);
+  assert.equal(s.statusLine(), null, "no line before start()");
+  await s.tick();
+  const line = s.statusLine();
+  assert.ok(line !== null && line.includes("next scan"), String(line));
+  assert.ok(line.includes("stay (R1)"), line);
+});
+
+test("scheduler: start() runs an overdue first scan immediately, then keeps the cadence", async (t) => {
+  const rotations: AutopilotRotationRequest[] = [];
+  const events: string[] = [];
+  const meta = new Map<string, string>();
+  const intervalHours = 0.00002; // 72ms — real timers, tiny cadence
+  const s = new AutopilotScheduler({
+    config: { symbol: "LINKUSDT", scanIntervalHours: intervalHours, escalateAfterHours: 72, ...CFG },
+    lastScanTs: () => Date.now() - 60 * 60_000, // last persisted scan long overdue
+    scan: async () => outcome({}),
+    requestRotation: (req) => rotations.push(req),
+    alert: () => {},
+    onEvent: (k, m) => events.push(`${k}: ${m}`),
+    getMeta: (k) => meta.get(k),
+    setMeta: (k, v) => void meta.set(k, v),
+  });
+  s.start();
+  t.after(() => s.stop());
+  const t0 = Date.now();
+  while (rotations.length === 0) {
+    if (Date.now() - t0 > 2_000) assert.fail(`no scan ran: ${events.join("|")}`);
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  assert.ok(Date.now() - t0 < 60, "an overdue scan must fire immediately, not one interval later");
+  assert.ok(events.some((e) => e.includes("first scan")), events.join("|"));
 });
 
 test("scheduler: a failed scan is logged and the engine keeps running", async () => {
