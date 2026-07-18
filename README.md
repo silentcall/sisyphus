@@ -36,7 +36,16 @@ These steps are **non-negotiable**. A key created wrong is the single biggest ri
 
 ## Fees matter more than you think
 
-Every grid cycle pays two maker fees (buy + sell). At Binance's standard 0.10% per side that is 0.20% round trip — a meaningful bite out of a 1% grid step. **Enable the BNB fee discount** (hold a small BNB balance and turn on "Use BNB for fees"): 0.075% per side instead of 0.10%. The startup spacing check enforces that your grid step is at least `minSpacingFeeMultiple` × the round-trip fee, and will refuse to start otherwise.
+Every grid cycle pays two maker fees (buy + sell). At Binance's standard 0.10% per side that is 0.20% round trip — a meaningful bite out of a 1% grid step. **Enable the BNB fee discount** (hold a small BNB balance and turn on "Use BNB for fees"): 0.075% per side instead of 0.10%. The startup spacing check enforces that your grid step is at least `minSpacingFeeMultiple` × the round-trip fee, and will refuse to start otherwise. The bot nags at startup while `feePctPerSide` is above 0.00075, and the first real fill cross-checks the actual fee asset against the config — a mismatch in either direction is warned about loudly.
+
+**Zero-fee pairs (13.1)**: Binance periodically runs zero-maker-fee promos
+(historically FDUSD-quoted). Point the scanner at them with `"quoteAsset":
+"FDUSD"` and declare the promo fee per symbol: `"feeOverridesBySymbol":
+{ "BTCFDUSD": 0 }`. A zero fee collapses the fee-derived spacing rule, so an
+absolute floor takes over: steps can never go below `minStepAbsPct` (default
+0.15%) — below that, spread and tick noise eat the cycle no matter what fees
+are. The scanner scores each symbol at its own fee-adjusted `sMin`, so a 0-fee
+pair with modest oscillation can legitimately outrank a fee-paying mover.
 
 ## Setup
 

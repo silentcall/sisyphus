@@ -10,9 +10,22 @@ import type { GridBotConfig } from "./config.js";
 // 11.2 — metric definitions
 // ---------------------------------------------------------------------------
 
-/** Fee-viable minimum grid step as a fraction (e.g. 0.008 = 0.8%). */
-export function sMinFraction(cfg: Pick<GridBotConfig, "minSpacingFeeMultiple" | "feePctPerSide">): number {
-  return cfg.minSpacingFeeMultiple * 2 * cfg.feePctPerSide;
+/** Fee-viable minimum grid step as a fraction (e.g. 0.008 = 0.8%), floored by
+ *  minStepAbsPct (13.1) so zero-fee symbols still respect spread/tick noise. */
+export function sMinFraction(
+  cfg: Pick<GridBotConfig, "minSpacingFeeMultiple" | "feePctPerSide" | "minStepAbsPct">,
+): number {
+  return Math.max(cfg.minSpacingFeeMultiple * 2 * cfg.feePctPerSide, cfg.minStepAbsPct / 100);
+}
+
+/** Per-symbol sMin (13.1): a fee override changes the viable step, so a 0-fee
+ *  pair with modest oscillation can legitimately outrank a fee-paying one. */
+export function sMinForSymbol(
+  cfg: Pick<GridBotConfig, "minSpacingFeeMultiple" | "feePctPerSide" | "minStepAbsPct" | "feeOverridesBySymbol">,
+  symbol: string,
+): number {
+  const fee = cfg.feeOverridesBySymbol[symbol] ?? cfg.feePctPerSide;
+  return Math.max(cfg.minSpacingFeeMultiple * 2 * fee, cfg.minStepAbsPct / 100);
 }
 
 /**
@@ -150,11 +163,13 @@ function floorToTick(value: number, tickSize: string): number {
  */
 export function deriveRange(
   p: { mid: number; high24h: number; low24h: number },
-  cfg: Pick<GridBotConfig, "numGrids" | "minSpacingFeeMultiple" | "feePctPerSide">,
+  cfg: Pick<GridBotConfig, "numGrids" | "minSpacingFeeMultiple" | "feePctPerSide" | "minStepAbsPct">,
   filters: Pick<SymbolFilters, "tickSize">,
+  /** Per-symbol sMin override (13.1); default derives from cfg. */
+  sMinOverride?: number,
 ): DerivedRange | null {
   if (!(p.mid > 0) || !(p.high24h >= p.low24h)) return null;
-  const sMin = sMinFraction(cfg);
+  const sMin = sMinOverride ?? sMinFraction(cfg);
   const stepPct = Math.max(sMin * 1.05, (p.high24h - p.low24h) / p.mid / cfg.numGrids);
   const half = stepPct * (cfg.numGrids / 2);
 

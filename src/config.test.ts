@@ -115,6 +115,29 @@ test("non-object input is rejected", () => {
   assert.throws(() => buildConfig("useTestnet: true"), ConfigError);
 });
 
+test("fee lever (13.1): zero fees are legal but the absolute floor still binds spacing", () => {
+  // 0.15% floor: 60 grids over 50k-60k = 166 steps of ~0.17% at top — passes.
+  const zeroFee = buildConfig({ ...VALID, feePctPerSide: 0, numGrids: 55, totalQuoteCapital: 600 });
+  assert.equal(zeroFee.feePctPerSide, 0);
+  // 200 grids -> 0.083% at top: below minStepAbsPct even at zero fees.
+  const errs = errorsOf(() => buildConfig({ ...VALID, feePctPerSide: 0, numGrids: 200, totalQuoteCapital: 2100 }));
+  assert.ok(errs.some((e) => e.includes("minStepAbsPct")), errs.join("|"));
+});
+
+test("fee lever (13.1): feeOverridesBySymbol resolves the configured symbol's fee at load", () => {
+  const cfg = buildConfig({
+    ...VALID, symbol: "AAAFDUSD", quoteAsset: "FDUSD", numGrids: 55, totalQuoteCapital: 600,
+    feeOverridesBySymbol: { AAAFDUSD: 0 },
+  });
+  assert.equal(cfg.feePctPerSide, 0, "the traded symbol's override IS the effective fee");
+  assert.equal(cfg.quoteAsset, "FDUSD");
+  const other = buildConfig({ ...VALID, feeOverridesBySymbol: { AAAFDUSD: 0 } });
+  assert.equal(other.feePctPerSide, 0.001, "overrides for other symbols leave the base fee alone");
+
+  const errs = errorsOf(() => buildConfig({ ...VALID, feeOverridesBySymbol: { bad: -1 } }));
+  assert.ok(errs.some((e) => e.includes("feeOverridesBySymbol")), errs.join("|"));
+});
+
 test("fingerprint is stable across key order and changes with any value", () => {
   const a = configFingerprint(buildConfig({ lowerBound: 50000, upperBound: 60000 }));
   const b = configFingerprint(buildConfig({ upperBound: 60000, lowerBound: 50000 }));

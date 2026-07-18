@@ -2,15 +2,26 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  sMinFraction, zigzagReversals, liveness, opportunityScore, scoreImprovementRatio,
+  sMinFraction, sMinForSymbol, zigzagReversals, liveness, opportunityScore, scoreImprovementRatio,
   eligibilityReasons, deriveRange,
 } from "./scanner.js";
 import { CONFIG_DEFAULTS } from "./config.js";
 
-const feeCfg = { minSpacingFeeMultiple: 4, feePctPerSide: 0.001 }; // sMin = 0.8%
+const feeCfg = { minSpacingFeeMultiple: 4, feePctPerSide: 0.001, minStepAbsPct: 0.15 }; // sMin = 0.8%
 
 test("sMinFraction: 4 x round-trip 0.2% = 0.8%", () => {
   assert.equal(sMinFraction(feeCfg), 0.008);
+});
+
+test("sMin (13.1): zero fees collapse to the absolute floor, never to zero", () => {
+  assert.equal(sMinFraction({ minSpacingFeeMultiple: 4, feePctPerSide: 0, minStepAbsPct: 0.15 }), 0.0015);
+  assert.equal(sMinFraction({ minSpacingFeeMultiple: 4, feePctPerSide: 0.00075, minStepAbsPct: 0.15 }), 0.006);
+});
+
+test("sMinForSymbol (13.1): a fee override changes the viable step for THAT symbol only", () => {
+  const cfg = { minSpacingFeeMultiple: 4, feePctPerSide: 0.001, minStepAbsPct: 0.15, feeOverridesBySymbol: { AAAFDUSD: 0 } };
+  assert.equal(sMinForSymbol(cfg, "AAAFDUSD"), 0.0015, "0-fee promo pair: absolute floor");
+  assert.equal(sMinForSymbol(cfg, "LINKUSDT"), 0.008, "everyone else keeps the fee-derived sMin");
 });
 
 test("zigzag: monotone trend has zero reversals regardless of size", () => {

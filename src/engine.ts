@@ -267,6 +267,7 @@ export class Engine {
   onExecutionReport(r: ExecutionReport): Promise<void> {
     return this.#enqueue(async () => {
       if (r.symbol !== this.#d.config.symbol) return;
+      this.#checkFeeAsset(r);
       const { feeQuote, feeBase } = this.#feeSplit(r);
       const known = this.#d.store.applyExecution({
         clientOrderId: r.clientOrderId,
@@ -558,6 +559,28 @@ export class Engine {
   }
 
   /** Split a report's commission into quote/base parts; unknown assets are flagged once. */
+  #feeAssetChecked = false;
+
+  /** 13.1: the first real fill reveals the ACTUAL fee tier — warn loudly when
+   *  it contradicts what feePctPerSide assumes, in either direction. */
+  #checkFeeAsset(r: ExecutionReport): void {
+    if (this.#feeAssetChecked || r.commissionAsset === null || !(Number(r.executedQty) > 0)) return;
+    this.#feeAssetChecked = true;
+    const fee = this.#d.config.feePctPerSide;
+    if (r.commissionAsset === "BNB" && fee > 0.00075) {
+      this.#d.onEvent(
+        "warn",
+        `fees are paid in BNB (discount ACTIVE) but feePctPerSide is ${fee} — set 0.00075 so spacing and PnL match reality`,
+      );
+    } else if (r.commissionAsset !== "BNB" && fee > 0 && fee <= 0.00075) {
+      this.#d.onEvent(
+        "warn",
+        `feePctPerSide ${fee} assumes the BNB discount but fees are paid in ${r.commissionAsset} — ` +
+        `discount NOT active; enable it or set feePctPerSide 0.001`,
+      );
+    }
+  }
+
   #feeSplit(r: ExecutionReport): { feeQuote: number; feeBase: number } {
     if (!r.commission || !r.commissionAsset) return { feeQuote: 0, feeBase: 0 };
     if (r.commissionAsset === this.#d.filters.quoteAsset) return { feeQuote: r.commission, feeBase: 0 };

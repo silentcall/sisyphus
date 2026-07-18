@@ -20,10 +20,22 @@ export interface GridBotConfig {
   quotePerOrder: number;
   /** Hard cap: startup fails if numGrids x quotePerOrder exceeds it. */
   totalQuoteCapital: number;
-  /** Fee per side as a fraction (0.001 = 0.10%; 0.00075 with BNB discount). */
+  /** Fee per side as a fraction (0.001 = 0.10%; 0.00075 with BNB discount;
+   *  0 is legal for zero-maker-fee promos). Resolved through
+   *  feeOverridesBySymbol for the configured symbol at load time. */
   feePctPerSide: number;
   /** Grid step %% must be at least this multiple of the round-trip fee %%. */
   minSpacingFeeMultiple: number;
+  /** 13.1: absolute spacing floor in PERCENT — step must clear
+   *  max(fee floor, this). Below ~0.15%, spread + tick noise eats the cycle
+   *  even at zero fees. */
+  minStepAbsPct: number;
+  /** 13.1: per-symbol maker fee overrides (fraction/side, 0 allowed) for
+   *  fee promos; any symbol not listed uses feePctPerSide. */
+  feeOverridesBySymbol: Readonly<Record<string, number>>;
+  /** 13.1: quote asset for the scanner universe (0-fee promos are usually
+   *  FDUSD-quoted; default USDT). */
+  quoteAsset: string;
   volWindowMin: number;
   volBaselineMin: number;
   volRatioMax: number;
@@ -87,6 +99,9 @@ export const CONFIG_DEFAULTS: Readonly<ConfigDefaults> = Object.freeze({
   totalQuoteCapital: 120,
   feePctPerSide: 0.001,
   minSpacingFeeMultiple: 4,
+  minStepAbsPct: 0.15,
+  feeOverridesBySymbol: Object.freeze({}) as Readonly<Record<string, number>>,
+  quoteAsset: "USDT",
   volWindowMin: 30,
   volBaselineMin: 360,
   volRatioMax: 3.0,
@@ -211,8 +226,37 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const numGrids = num("numGrids", { integer: true, min: 2, max: 200 });
   const quotePerOrder = num("quotePerOrder", { min: Number.MIN_VALUE });
   const totalQuoteCapital = num("totalQuoteCapital", { min: Number.MIN_VALUE });
-  const feePctPerSide = num("feePctPerSide", { min: Number.MIN_VALUE, max: 0.05 });
+  const feePctPerSideRaw = num("feePctPerSide", { min: 0, max: 0.05 });
   const minSpacingFeeMultiple = num("minSpacingFeeMultiple", { min: 1 });
+  const minStepAbsPct = num("minStepAbsPct", { min: 0.01, max: 5 });
+
+  const quoteAssetRaw = merged["quoteAsset"];
+  let quoteAsset = "";
+  if (typeof quoteAssetRaw !== "string" || !/^[A-Z0-9]{2,8}$/.test(quoteAssetRaw)) {
+    errors.push(`quoteAsset must be an uppercase asset like "USDT", got ${JSON.stringify(quoteAssetRaw)}`);
+  } else {
+    quoteAsset = quoteAssetRaw;
+  }
+
+  const feeOverridesRaw = merged["feeOverridesBySymbol"];
+  let feeOverridesBySymbol: Readonly<Record<string, number>> = Object.freeze({});
+  if (typeof feeOverridesRaw !== "object" || feeOverridesRaw === null || Array.isArray(feeOverridesRaw)) {
+    errors.push(`feeOverridesBySymbol must be an object of { SYMBOL: feeFraction }, got ${JSON.stringify(feeOverridesRaw)}`);
+  } else {
+    const entries = Object.entries(feeOverridesRaw as Record<string, unknown>);
+    const bad = entries.find(
+      ([sym, fee]) => !/^[A-Z0-9]{5,20}$/.test(sym) || !isFiniteNumber(fee) || fee < 0 || fee > 0.05,
+    );
+    if (bad) {
+      errors.push(`feeOverridesBySymbol entry ${JSON.stringify(bad)} invalid: symbol must be uppercase, fee a fraction in [0, 0.05]`);
+    } else {
+      feeOverridesBySymbol = Object.freeze(Object.fromEntries(entries as [string, number][]));
+    }
+  }
+
+  // The configured symbol's fee is resolved HERE, once: everything downstream
+  // (engine sim, spacing check, sMin) sees the effective per-symbol fee.
+  const feePctPerSide = feeOverridesBySymbol[symbol] ?? feePctPerSideRaw;
   const volWindowMin = num("volWindowMin", { integer: true, min: 5 });
   const volBaselineMin = num("volBaselineMin", { integer: true, min: 10 });
   const volRatioMax = num("volRatioMax", { min: 1 });
@@ -267,12 +311,16 @@ export function buildConfig(raw: unknown): GridBotConfig {
     const stepQuote = (upperBound - lowerBound) / numGrids;
     const stepPctWorst = (stepQuote / upperBound) * 100;
     const roundTripFeePct = 2 * feePctPerSide * 100;
-    const requiredPct = minSpacingFeeMultiple * roundTripFeePct;
+    const feeFloorPct = minSpacingFeeMultiple * roundTripFeePct;
+    // 13.1: at zero fees the fee floor collapses — the absolute floor takes
+    // over so spread + tick noise can never eat the whole cycle.
+    const requiredPct = Math.max(feeFloorPct, isFiniteNumber(minStepAbsPct) ? minStepAbsPct : 0);
     if (stepPctWorst < requiredPct) {
       errors.push(
         `fee-aware spacing violated: grid step is ${stepPctWorst.toFixed(4)}% at the top of the range, ` +
         `but must be >= ${requiredPct.toFixed(4)}% ` +
-        `(minSpacingFeeMultiple ${minSpacingFeeMultiple} x round-trip fee ${roundTripFeePct.toFixed(4)}%). ` +
+        `(max of minSpacingFeeMultiple ${minSpacingFeeMultiple} x round-trip fee ${roundTripFeePct.toFixed(4)}% ` +
+        `and minStepAbsPct ${isFiniteNumber(minStepAbsPct) ? minStepAbsPct : "?"}%). ` +
         `Widen the range, reduce numGrids, or lower fees (BNB discount: feePctPerSide 0.00075).`,
       );
     }
@@ -293,6 +341,7 @@ export function buildConfig(raw: unknown): GridBotConfig {
   return Object.freeze({
     useTestnet, shadowMode, symbol, lowerBound, upperBound, numGrids,
     quotePerOrder, totalQuoteCapital, feePctPerSide, minSpacingFeeMultiple,
+    minStepAbsPct, feeOverridesBySymbol, quoteAsset,
     volWindowMin, volBaselineMin, volRatioMax, spikeCandlePct, spikeCooldownMin,
     spreadMaxRatio, emaPeriod, emaSlopeMaxPct, pauseBuysOnRangeExit, maxDailyLossQuote,
     maxUnrealizedLossQuote, staleDataHaltSec, telegramEnabled,

@@ -10,7 +10,7 @@ import { parseSymbolFilters } from "./exchangeFilters.js";
 import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import {
-  sMinFraction, opportunityScore, eligibilityReasons, deriveRange,
+  sMinFraction, sMinForSymbol, opportunityScore, eligibilityReasons, deriveRange,
   type DerivedRange, type OpportunityScore,
 } from "./scanner.js";
 import { evaluateHealth, gateRedPct, type GateTransition, type HealthVerdict } from "./health.js";
@@ -26,6 +26,8 @@ interface SymbolReport {
   range: DerivedRange | null;
   lastClose: number;
   quoteVolume24h: number;
+  /** The per-symbol viable step actually used for this row (13.1). */
+  sMin: number;
 }
 
 function baseUrl(cfg: GridBotConfig): string {
@@ -97,7 +99,9 @@ export async function performScan(
     const tickers = (await getJson(`${base}/api/v3/ticker/24hr`)) as { symbol: string; quoteVolume: string }[];
     const volume = new Map(tickers.map((t) => [t.symbol, Number(t.quoteVolume)]));
     const incumbentInfo = info.symbols.find((s) => s["symbol"] === cfg.symbol);
-    const quoteAsset = (incumbentInfo?.["quoteAsset"] as string) ?? "USDT";
+    // 13.1: the universe quote asset comes from config (fee promos are usually
+    // FDUSD-quoted); the incumbent stays scanned even if quoted differently.
+    const quoteAsset = cfg.quoteAsset;
 
     const universe = info.symbols
       .filter((s) => s["quoteAsset"] === quoteAsset && s["status"] === "TRADING")
@@ -116,7 +120,10 @@ export async function performScan(
           try {
             const filters = parseSymbolFilters(s);
             const { closes, high, low } = await fetchCloses(base, symbol);
-            const score = opportunityScore(closes, sMin);
+            // 13.1: per-symbol sMin — a fee override (e.g. a 0-fee promo pair)
+            // lowers the viable step and legitimately raises the score.
+            const sMinSym = sMinForSymbol(cfg, symbol);
+            const score = opportunityScore(closes, sMinSym);
             const reasons = eligibilityReasons(
               {
                 symbol, status: s["status"] as string, quoteAsset: s["quoteAsset"] as string,
@@ -126,13 +133,14 @@ export async function performScan(
               cfg, quoteAsset,
             );
             const lastClose = closes.at(-1) ?? 0;
-            const range = deriveRange({ mid: lastClose, high24h: high, low24h: low }, cfg, filters);
+            const range = deriveRange({ mid: lastClose, high24h: high, low24h: low }, cfg, filters, sMinSym);
             if (range === null) reasons.push("no valid range derivable");
-            reports.push({ symbol, eligible: reasons.length === 0, reasons, score, range, lastClose, quoteVolume24h: volume.get(symbol) ?? 0 });
+            reports.push({ symbol, eligible: reasons.length === 0, reasons, score, range, lastClose, quoteVolume24h: volume.get(symbol) ?? 0, sMin: sMinSym });
           } catch (e) {
             reports.push({
               symbol, eligible: false, reasons: [`scan failed: ${(e as Error).message}`],
               score: { revPerDay: 0, liveness: 0, score: 0 }, range: null, lastClose: 0, quoteVolume24h: 0,
+              sMin: sMinForSymbol(cfg, symbol),
             });
           }
         }
@@ -172,7 +180,7 @@ export async function performScan(
         eligible: r.eligible, unhealthy: isInc ? health.unhealthy : null, score: r.score.score,
         inputs: JSON.stringify({
           reasons: r.reasons, score: r.score, range: r.range, lastClose: r.lastClose,
-          quoteVolume24h: r.quoteVolume24h, sMin, ...(isInc ? { health } : {}),
+          quoteVolume24h: r.quoteVolume24h, sMin: r.sMin, ...(isInc ? { health } : {}),
         }),
       });
     }

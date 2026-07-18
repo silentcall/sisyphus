@@ -255,6 +255,13 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   const fingerprint = configFingerprint(config);
   const mode = config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE";
   log(`starting ${mode} ${config.symbol} — config fingerprint ${fingerprint}`);
+  // 13.1: fees are the biggest lever we control 100% — nag until it's pulled.
+  if (!config.shadowMode && config.feePctPerSide > 0.00075) {
+    log(
+      `FEE NOTE: feePctPerSide ${config.feePctPerSide} — the BNB discount (0.00075) is not configured. ` +
+      `At 4x spacing, fees are ~25% of gross per cycle (Section 13.1).`,
+    );
+  }
 
   const rest = new BinanceRest({
     apiKey: creds.apiKey,
