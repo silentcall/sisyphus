@@ -198,6 +198,115 @@ test("SELL fill -> cycle with PnL from actual quote amounts and fees, then re-ar
   store.close();
 });
 
+test("bug fix: a canceled PARTIALLY-filled SELL prorates the cycle and re-places the unsold remainder", async () => {
+  const { engine, store, gateway, events } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+
+  await engine.onExecutionReport(report({
+    clientOrderId: buy.clientOrderId, status: "FILLED",
+    executedQty: "0.00020", cummulativeQuoteQty: "11.00",
+    lastExecutedPrice: "55000.00", commission: 0, commissionAsset: null,
+  }));
+  const sell = gateway.placed[gateway.placed.length - 1]!;
+  assert.equal(sell.qty, "0.00020");
+  const placedBefore = gateway.placed.length;
+
+  // Exactly half (0.00010 of 0.00020) fills before the exchange cancels the rest.
+  await engine.onExecutionReport(report({
+    clientOrderId: sell.clientOrderId, side: "SELL", status: "CANCELED",
+    executedQty: "0.00010", cummulativeQuoteQty: "5.60",
+    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
+  }));
+
+  // Cycle recorded ONLY for the executed slice, cost prorated — NOT the full
+  // buy cost against a fraction of the proceeds (the bug: would show a
+  // fabricated large loss and silently drop the rest of the inventory).
+  const { pnlQuote, cycles } = store.realizedSince(0);
+  assert.equal(cycles, 1);
+  const expectedCost = 11.0 * (0.0001 / 0.0002); // proportional buy cost for the executed qty
+  assert.ok(Math.abs(pnlQuote - (5.6 - expectedCost)) < 1e-9, `pnl was ${pnlQuote}, expected ~${5.6 - expectedCost}`);
+
+  // The unsold 0.00010 remainder must be re-placed, not stranded.
+  assert.equal(gateway.placed.length, placedBefore + 1, "remainder re-placed as a new SELL");
+  const remainder = gateway.placed[gateway.placed.length - 1]!;
+  assert.equal(remainder.side, "SELL");
+  assert.equal(remainder.price, "56000.00");
+  assert.equal(remainder.qty, "0.00010");
+  assert.ok(events.some((e) => e.includes("re-placing remainder 0.00010")), events.join("|"));
+
+  // No premature re-arm: the lot isn't fully closed yet.
+  assert.ok(!gateway.placed.some((p) => p.side === "BUY" && p.price === "55000.00" && p !== buy));
+
+  // The remainder is tracked (open order now) so risk/capital see it correctly.
+  const openSell = store.openOrders().find((o) => o.side === "SELL");
+  assert.ok(openSell !== undefined);
+  assert.equal(openSell.origQty, "0.00010");
+  store.close();
+});
+
+test("bug fix: a partial-fill remainder that finally fully sells re-arms and banks like any completed cycle", async () => {
+  const { engine, store, gateway } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  await engine.onExecutionReport(report({
+    clientOrderId: buy.clientOrderId, status: "FILLED",
+    executedQty: "0.00020", cummulativeQuoteQty: "11.00",
+    lastExecutedPrice: "55000.00", commission: 0, commissionAsset: null,
+  }));
+  const sell = gateway.placed[gateway.placed.length - 1]!;
+  await engine.onExecutionReport(report({
+    clientOrderId: sell.clientOrderId, side: "SELL", status: "CANCELED",
+    executedQty: "0.00010", cummulativeQuoteQty: "5.60",
+    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
+  }));
+  const remainder = gateway.placed[gateway.placed.length - 1]!;
+  assert.equal(remainder.qty, "0.00010");
+  const placedBeforeSecondFill = gateway.placed.length;
+
+  await engine.onExecutionReport(report({
+    clientOrderId: remainder.clientOrderId, side: "SELL", status: "FILLED",
+    executedQty: "0.00010", cummulativeQuoteQty: "5.60",
+    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
+  }));
+
+  const { pnlQuote, cycles } = store.realizedSince(0);
+  assert.equal(cycles, 2, "two cycles: the partial slice and the final remainder slice");
+  const totalCost = 11.0; // the two slices' proportional costs sum back to the whole buy
+  assert.ok(Math.abs(pnlQuote - (5.6 + 5.6 - totalCost)) < 1e-9, `pnl was ${pnlQuote}`);
+
+  // NOW the lot is fully closed: re-arm fires.
+  assert.equal(gateway.placed.length, placedBeforeSecondFill + 1);
+  const rearm = gateway.placed[gateway.placed.length - 1]!;
+  assert.equal(rearm.side, "BUY");
+  assert.equal(rearm.price, "55000.00");
+  store.close();
+});
+
+test("bug fix: a dust remainder after partial fill is warned about, never placed, never lost silently", async () => {
+  const { engine, store, gateway, events } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  await engine.onExecutionReport(report({
+    clientOrderId: buy.clientOrderId, status: "FILLED",
+    executedQty: "0.00018", cummulativeQuoteQty: "9.90",
+    lastExecutedPrice: "55000.00", commission: 0, commissionAsset: null,
+  }));
+  const sell = gateway.placed[gateway.placed.length - 1]!;
+  const placedBefore = gateway.placed.length;
+
+  // Only a dust remainder (0.00001, below the 5 USDT minNotional at 56000) is left.
+  await engine.onExecutionReport(report({
+    clientOrderId: sell.clientOrderId, side: "SELL", status: "CANCELED",
+    executedQty: "0.00017", cummulativeQuoteQty: "9.52",
+    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
+  }));
+
+  assert.equal(gateway.placed.length, placedBefore, "no order placed for dust");
+  assert.ok(events.some((e) => e.includes("dust") && e.includes("stranded")), events.join("|"));
+  store.close();
+});
+
 test("gate red: paired SELL still placed, replacement BUY deferred until green", async () => {
   const { engine, store, gateway, gate } = build();
   await engine.start(55499, 55501);
@@ -300,6 +409,19 @@ test("capital cap: engine refuses to commit beyond totalQuoteCapital", async () 
   await engine.start(55499, 55501);
   assert.equal(gateway.placed.length, 3, "35 cap fits only 3 x ~10 quote orders");
   assert.ok(events.some((e) => e.startsWith("capital: ")));
+  store.close();
+});
+
+test("bug fix: a PENDING_PAIR's cost counts against the capital cap, same as an open order's", async () => {
+  const { engine, gateway, store } = build({ totalQuoteCapital: 35 });
+  // Inventory bought (10 quote) but its paired SELL never got placed yet —
+  // previously invisible to #committedQuote, so it never constrained new buys.
+  store.addPendingPair({
+    originClientOrderId: "ghost_buy", side: "SELL", level: 3, generation: 1,
+    qty: "0.0002", costBasisQuote: 10, createdAt: Date.now(),
+  });
+  await engine.start(55499, 55501);
+  assert.equal(gateway.placed.length, 2, "10 already committed by the pending pair leaves room for only 2 more x 10");
   store.close();
 });
 
@@ -423,5 +545,40 @@ test("halt cleanup exhausting all retries alerts loudly with the flatten instruc
   await engine.haltNow("test halt");
   assert.ok(events.some((e) => e.includes("attempt 3/3 FAILED") && e.includes("flatten manually")));
   assert.ok(alerts.some((a) => a.includes("FAILED after halt (3 attempts)")));
+  store.close();
+});
+
+test("bug fix: an engine error awaits halt cleanup — the call does not resolve while cancel-all is still pending", async () => {
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
+  store.openOrders = () => {
+    throw new Error("boom");
+  };
+  const gateway = new TestGateway();
+  let cancelStarted = false;
+  let cancelResolve: (() => void) | null = null;
+  gateway.cancelAllOpen = () =>
+    new Promise((resolve) => {
+      cancelStarted = true;
+      cancelResolve = () => resolve(0);
+    });
+  const events: string[] = [];
+  const engine = new Engine({
+    config: CONFIG, filters: FILTERS, store, gate: stubGate(), risk: new RiskMonitor(CONFIG, store), gateway,
+    alert: () => {},
+    onEvent: (k, m) => events.push(`${k}: ${m}`),
+  });
+
+  let resolved = false;
+  const p = engine.onCandleClose(CANDLE_IN_RANGE).then(() => {
+    resolved = true;
+  });
+  await new Promise((r) => setTimeout(r, 5)); // let the queue reach the throw and start cancel-all
+  assert.ok(cancelStarted, "halt cleanup must have started");
+  assert.equal(resolved, false, "must NOT resolve while cancel-all is still in flight (previously fire-and-forget)");
+  cancelResolve!();
+  await p;
+  assert.equal(resolved, true);
+  assert.equal(engine.halted, true);
+  assert.ok(events.some((e) => e.includes("halt") && e.includes("boom")));
   store.close();
 });

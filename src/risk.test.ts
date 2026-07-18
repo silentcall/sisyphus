@@ -79,6 +79,29 @@ test("unrealized loss on held inventory uses the paired buy's actual cost", () =
   store.close();
 });
 
+test("bug fix: a PENDING_PAIR (bought, unsold, no SELL order placed yet) counts as unrealized inventory", () => {
+  const store = freshStore();
+  const risk = new RiskMonitor(CFG, store);
+  // Bought 0.002 for 110 quote total cost; the paired SELL couldn't place
+  // (e.g. would-match repriced out) and is held only as a pending pair —
+  // no open order represents this inventory at all.
+  store.addPendingPair({
+    originClientOrderId: "g1_B_L2_x", side: "SELL", level: 3, generation: 1,
+    qty: "0.002", costBasisQuote: 110, createdAt: NOW,
+  });
+  const snap = risk.unrealized(51000);
+  assert.equal(snap.inventoryBase, 0.002, "previously 0 — this inventory was invisible");
+  assert.equal(snap.costQuote, 110);
+  assert.ok(Math.abs(snap.pnlQuote - (0.002 * 51000 - 110)) < 1e-9);
+
+  // At a low enough mark this pending-pair loss alone must be able to halt —
+  // previously it could never contribute to the Layer-2 unrealized check.
+  const verdict = risk.evaluate({ nowMs: NOW, currentPrice: 39000, lastClosedCandle: null });
+  assert.equal(verdict.halts.length, 1);
+  assert.ok(verdict.halts[0]!.includes("unrealized loss"));
+  store.close();
+});
+
 test("adopted sell without a known buy falls back to its own price as basis", () => {
   const store = freshStore();
   const risk = new RiskMonitor(CFG, store);

@@ -133,10 +133,13 @@ export class Engine {
     return this.#lastBid > 0 && this.#lastAsk > 0 ? (this.#lastBid + this.#lastAsk) / 2 : 0;
   }
 
-  /** Serialize all mutating entry points: WS callbacks are sync, engine work is async. */
+  /** Serialize all mutating entry points: WS callbacks are sync, engine work is async.
+   *  The catch handler AWAITS halt cleanup (cancel-all + retries) before the
+   *  queue resolves — a fire-and-forget halt let callers (shutdown, the next
+   *  enqueued tick) proceed while exchange orders were still unmanaged. */
   #enqueue(work: () => Promise<void>): Promise<void> {
-    this.#queue = this.#queue.then(work).catch((e: unknown) => {
-      void this.haltNow(`engine error: ${(e as Error).message}`);
+    this.#queue = this.#queue.then(work).catch(async (e: unknown) => {
+      await this.haltNow(`engine error: ${(e as Error).message}`);
     });
     return this.#queue;
   }
@@ -325,11 +328,20 @@ export class Engine {
       return;
     }
 
-    // SELL side: cycle complete.
+    // SELL side: full or partial cycle completion.
     if (this.#d.store.cycleExistsForSell(row.clientOrderId)) return; // duplicate report
     const buy = row.pairClientOrderId ? this.#d.store.getOrder(row.pairClientOrderId) : undefined;
-    const buyQuote = buy ? Number(buy.cummulativeQuoteQty) : Number(row.price) * Number(row.executedQty);
-    const fees = (buy?.feeQuote ?? 0) + row.feeQuote;
+    // Per-unit cost from the IMMUTABLE original buy (terminal before any SELL
+    // is ever paired): safe to reuse across any number of replacement sells
+    // for the same lot's remainder, never re-inflated to the buy's full size.
+    const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
+    const unitNotional = hasBuy ? Number(buy!.cummulativeQuoteQty) / Number(buy!.executedQty) : Number(row.price);
+    const unitFee = hasBuy ? buy!.feeQuote / Number(buy!.executedQty) : 0;
+
+    const executedQty = Number(row.executedQty);
+    const origQty = Number(row.origQty);
+    const buyQuote = unitNotional * executedQty;
+    const fees = unitFee * executedQty + row.feeQuote;
     const sellQuote = Number(row.cummulativeQuoteQty);
     const pnl = sellQuote - buyQuote - fees;
     this.#d.store.recordCycle({
@@ -344,7 +356,39 @@ export class Engine {
       pnlQuote: pnl,
       closedAt: this.#d.nowFn(),
     });
-    this.#d.onEvent("cycle", `cycle closed at L${row.level}: PnL ${pnl.toFixed(4)} (fees ${fees.toFixed(4)})`);
+    const partial = executedQty < origQty;
+    this.#d.onEvent(
+      "cycle",
+      `cycle ${partial ? "partially " : ""}closed at L${row.level}: PnL ${pnl.toFixed(4)} (fees ${fees.toFixed(4)})` +
+      (partial ? ` — sold ${row.executedQty} of ${row.origQty}` : ""),
+    );
+
+    // A canceled/expired SELL that only partially filled leaves the REMAINDER
+    // as real, unsold inventory — re-place (or pend) it for the same lot
+    // rather than silently dropping it from every risk/capital calculation
+    // (correctness review, 2026-07-18: this was previously stranded).
+    if (partial) {
+      const remainderQty = floorToStep(origQty - executedQty, this.#d.filters.stepSize);
+      if (Number(remainderQty) > 0) {
+        const violations = validateOrder(this.#d.filters, row.price, remainderQty);
+        if (violations.length > 0) {
+          this.#d.onEvent(
+            "warn",
+            `${row.clientOrderId}: unsold remainder ${remainderQty} after partial fill is dust ` +
+            `(${violations.join("; ")}) — stranded, resolve manually`,
+          );
+        } else {
+          const remainderCostBasis = (unitNotional + unitFee) * Number(remainderQty);
+          this.#d.onEvent(
+            "fill",
+            `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
+            `re-placing remainder ${remainderQty} at L${row.level}`,
+          );
+          await this.#placePaired(row.side, row.level, remainderQty, row.pairClientOrderId ?? row.clientOrderId, remainderCostBasis);
+        }
+      }
+      return; // do not re-arm a new BUY while this lot's remainder is unresolved
+    }
 
     // Profit banking (Section 11.8): ledger entry + nudge at the threshold.
     const lifetimeNet = this.#d.store.realizedSince(0).pnlQuote;
@@ -544,16 +588,27 @@ export class Engine {
     return side === "SELL" ? price > this.#lastAsk : price < this.#lastBid;
   }
 
-  /** Quote committed to open buys + held inventory (for the capital cap). */
+  /** Quote committed to open buys + held inventory (for the capital cap).
+   *  PENDING_PAIR rows are real held inventory too — a BUY that filled but
+   *  couldn't place its paired SELL yet — and must count or the capital cap
+   *  can be silently exceeded (correctness review, 2026-07-18). */
   #committedQuote(): number {
     let committed = 0;
     for (const o of this.#d.store.openOrders()) {
       if (o.side === "BUY") {
         committed += Number(o.price) * (Number(o.origQty) - Number(o.executedQty));
       } else {
+        const remaining = Number(o.origQty) - Number(o.executedQty);
         const buy = o.pairClientOrderId ? this.#d.store.getOrder(o.pairClientOrderId) : undefined;
-        committed += buy ? Number(buy.cummulativeQuoteQty) : Number(o.price) * Number(o.origQty);
+        committed +=
+          buy && Number(buy.executedQty) > 0
+            ? ((Number(buy.cummulativeQuoteQty) + buy.feeQuote) / Number(buy.executedQty)) * remaining
+            : Number(o.price) * remaining;
       }
+    }
+    for (const p of this.#d.store.pendingPairs()) {
+      if (p.side !== "SELL") continue;
+      committed += p.costBasisQuote;
     }
     return committed;
   }

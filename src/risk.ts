@@ -77,6 +77,15 @@ export class RiskMonitor {
         approximated++;
       }
     }
+    // A BUY that filled but couldn't place its paired SELL yet is held as a
+    // PENDING_PAIR row, not an open order — it is real inventory (bought,
+    // unsold) and must count here or the unrealized-loss halt can never fire
+    // on it (correctness review, 2026-07-18).
+    for (const p of this.#store.pendingPairs()) {
+      if (p.side !== "SELL") continue;
+      inventoryBase += Number(p.qty);
+      costQuote += p.costBasisQuote;
+    }
     return {
       pnlQuote: inventoryBase * currentPrice - costQuote,
       inventoryBase,
