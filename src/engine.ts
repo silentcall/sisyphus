@@ -44,6 +44,8 @@ export interface OrderGateway {
     clientOrderId: string;
   }): Promise<{ orderId: number }>;
   cancelAllOpen(symbol: string): Promise<number>;
+  /** Cancel one order; "gone" = the exchange no longer knows it (filled/canceled). */
+  cancelOrder(symbol: string, clientOrderId: string): Promise<"canceled" | "gone">;
 }
 
 /** What the engine needs from the regime gate (RegimeGate satisfies this). */
@@ -146,8 +148,42 @@ export class Engine {
     return this.#enqueue(async () => {
       this.#lastBid = currentBid;
       this.#lastAsk = currentAsk;
+      await this.#retireStaleGenerationBuys();
       await this.#armGrid();
     });
+  }
+
+  /**
+   * A config change bumps the generation, but resting orders from the old
+   * generation used the OLD sizing — without this, they occupy their levels
+   * and the new config never takes effect there (armGrid skips occupied
+   * levels). BUYs are just committed capital: cancel them so armGrid re-places
+   * the level under the current config. SELLs keep resting whatever their
+   * generation — they close cycles for inventory already bought, and canceling
+   * them would strand that inventory (Section 2: never market-sell).
+   */
+  async #retireStaleGenerationBuys(): Promise<void> {
+    for (const o of this.#d.store.openOrders()) {
+      if (o.generation === this.#d.generation) continue;
+      if (o.side === "SELL") {
+        this.#d.onEvent("order", `keeping g${o.generation} SELL at L${o.level} (${o.clientOrderId}) — it guards inventory and closes at its original price`);
+        continue;
+      }
+      try {
+        const res = await this.#d.gateway.cancelOrder(this.#d.config.symbol, o.clientOrderId);
+        if (res === "canceled") {
+          this.#d.store.closeOrder(o.clientOrderId, "CANCELED");
+          this.#d.onEvent("order", `canceled stale g${o.generation} BUY at L${o.level} (${o.clientOrderId}) — re-placing at current sizing`);
+        } else {
+          // Filled or already canceled: the execution report (or the next
+          // startup's reconcile) settles the row — never guess here.
+          this.#d.onEvent("order", `stale g${o.generation} BUY ${o.clientOrderId} already gone on the exchange — leaving the row to reconcile`);
+        }
+      } catch (e) {
+        await this.haltNow(`cancel outcome unknown for stale ${o.clientOrderId}: ${(e as Error).message}`);
+        return;
+      }
+    }
   }
 
   /** Hard halt: latch, cancel ALL open orders, alert. Manual restart required. */

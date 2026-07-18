@@ -44,6 +44,13 @@ class TestGateway implements OrderGateway {
     this.cancelAllCalls++;
     return 0;
   }
+
+  canceled: string[] = [];
+  cancelResult: "canceled" | "gone" = "canceled";
+  async cancelOrder(_symbol: string, clientOrderId: string): Promise<"canceled" | "gone"> {
+    this.canceled.push(clientOrderId);
+    return this.cancelResult;
+  }
 }
 
 function stubGate(): GateLike & { green: boolean } {
@@ -57,7 +64,7 @@ function stubGate(): GateLike & { green: boolean } {
   };
 }
 
-function build(configOver: Partial<typeof CONFIG> = {}) {
+function build(configOver: Partial<typeof CONFIG> = {}, generation?: number) {
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
   const gateway = new TestGateway();
   const gate = stubGate();
@@ -69,6 +76,7 @@ function build(configOver: Partial<typeof CONFIG> = {}) {
     config, filters: FILTERS, store, gate, risk, gateway,
     alert: (t) => alerts.push(t),
     onEvent: (k, m) => events.push(`${k}: ${m}`),
+    ...(generation !== undefined ? { generation } : {}),
   });
   return { engine, store, gateway, gate, events, alerts };
 }
@@ -96,6 +104,42 @@ test("cold start: buys at every level strictly below bid, no sells, all acked", 
   const open = store.openOrders();
   assert.equal(open.length, 6);
   assert.ok(open.every((o) => o.status === "NEW" && o.exchangeOrderId !== null));
+  store.close();
+});
+
+test("generation bump: stale BUYs canceled and re-placed at current sizing, stale SELLs kept", async () => {
+  const { engine, store, gateway, events } = build({}, 2);
+  // Generation-1 leftovers resting from before the config change.
+  store.recordPendingNew({ clientOrderId: "g1_B_L2_old1", symbol: "BTCUSDT", side: "BUY", generation: 1, level: 2, price: "52000.00", origQty: "0.00019" });
+  store.ackOrder("g1_B_L2_old1", 11);
+  store.recordPendingNew({ clientOrderId: "g1_S_L6_old2", symbol: "BTCUSDT", side: "SELL", generation: 1, level: 6, price: "56000.00", origQty: "0.00019" });
+  store.ackOrder("g1_S_L6_old2", 12);
+
+  await engine.start(55499, 55501);
+
+  assert.deepEqual(gateway.canceled, ["g1_B_L2_old1"], "exactly the stale BUY is canceled, never the SELL");
+  const open = store.openOrders();
+  assert.ok(open.some((o) => o.clientOrderId === "g1_S_L6_old2"), "the stale SELL keeps guarding its inventory");
+  assert.ok(!open.some((o) => o.clientOrderId === "g1_B_L2_old1"), "the stale BUY row is closed");
+  const l2 = gateway.placed.find((p) => parseClientOrderId(p.clientOrderId)!.level === 2);
+  assert.ok(l2 !== undefined && l2.clientOrderId.startsWith("g2_"), "L2 is re-placed under the current generation");
+  assert.ok(events.some((e) => e.includes("re-placing at current sizing")), events.join("|"));
+  store.close();
+});
+
+test("generation bump: a stale BUY already gone on the exchange is left for reconcile", async () => {
+  const { engine, store, gateway, events } = build({}, 2);
+  gateway.cancelResult = "gone"; // filled or canceled out from under us
+  store.recordPendingNew({ clientOrderId: "g1_B_L2_old1", symbol: "BTCUSDT", side: "BUY", generation: 1, level: 2, price: "52000.00", origQty: "0.00019" });
+  store.ackOrder("g1_B_L2_old1", 11);
+
+  await engine.start(55499, 55501);
+
+  const row = store.openOrders().find((o) => o.clientOrderId === "g1_B_L2_old1");
+  assert.ok(row !== undefined, "the row must NOT be closed on a guess — reconcile settles it");
+  assert.ok(events.some((e) => e.includes("leaving the row to reconcile")), events.join("|"));
+  // The level stays occupied by the unsettled row, so no double placement.
+  assert.ok(!gateway.placed.some((p) => parseClientOrderId(p.clientOrderId)!.level === 2 && p.side === "BUY"));
   store.close();
 });
 
