@@ -652,3 +652,87 @@ drift from DB state); no cross-instance capital rebalancing; no "recovery mode" 
 losses of any kind; no fee-promo chasing that violates the liquidity floors (a 0-fee
 pair still needs real volume); no reduction of any existing gate, halt, or budget to
 make any v2 feature fire more often.
+
+---
+
+# v2.1 — Hardening and go-live (Section 17, added 2026-07-19)
+
+## 17.0 Where we actually are
+
+Everything buildable is built: base engine (steps 1–10), autopilot Stages A+B
+(11–16), and the entire v2 measurement/parameter layer (17–22: daily ledger,
+shadow lab, backtester, fee lever, optimal step s*, RERANGE). Step 23
+(multi-pair) stays gated on G3 and is NOT part of this section. A 6-finding
+critical/high correctness review is fixed and verified; four medium findings
+remain open as GitHub issues #1, #2, #3, #5.
+
+**The honest read**: there are no more strategy features worth building before
+real-money validation. Every remaining item below exists to make going live
+*safe and measurable*, not to add capability. The temptation to keep adding
+features instead of finishing validation is itself a risk — this section is
+deliberately short and closable.
+
+## 17.1 Go-live blockers (must land before Phase 3 live micro)
+
+24. **Chaos-test harness** (`npm run chaos-drill`): scripted deliberate
+    kill/restart drills against the running testnet bot — SIGKILL mid-order,
+    mid-reconcile, mid-rotation, mid-rerange — each followed by an automatic
+    restart + reconcile assertion, results appended to the events table as
+    auditable evidence. Exists to satisfy Phase 1's "≥10 deliberate
+    kill/restart cycles reconcile cleanly" with a repeatable procedure instead
+    of ad-hoc terminal kills. Acceptance: 10 green drills across all four kill
+    windows on testnet.
+25. **Fee idempotency + BNB commission conversion** (issue #1 + the README
+    known-limitation, merged into one step because both touch the same fee
+    path): persist Binance trade IDs, key processed fills by
+    (symbol, orderId, tradeId), apply quantity/fee deltas only for unseen
+    fills; convert BNB-denominated commissions to quote using the
+    executionReport's own price context so PnL stops being overstated the
+    moment the BNB discount goes live. Acceptance: duplicate-fill tests
+    asserting fee totals; a BNB-commission fill test showing correct net PnL.
+    This step is a hard blocker: Phase 3's pass criterion is *honest
+    accounting*, and both defects corrupt exactly that.
+26. **Reconcile strictness for unknown statuses** (issue #2): an unrecognized
+    exchange order status goes to `report.unresolved` and refuses startup —
+    never silently mapped to EXPIRED. Small, cheap, closes a
+    guess-under-uncertainty hole in the one place the spec forbids guessing.
+
+## 17.2 Should land before Stage B runs unattended for weeks (not Phase-3 blockers)
+
+27. **Sparse-scan gap tolerance for R1** (issue #3): break the
+    continuous-unhealthy streak when consecutive incumbent scans are more than
+    `1.5 × scanIntervalHours` apart — downtime must never masquerade as
+    persistence evidence.
+28. **Scanner networking hardening** (issue #5): timeouts, bounded retries
+    with jitter, 429 handling, reuse of the shared REST client's weight
+    tracking, cache the incumbent kline fetch. Matters more on LIVE endpoints
+    (real rate-limit consequences) than it ever did on testnet.
+
+## 17.3 Design notes recorded for later (no build now)
+
+- **13.4 multi-pair, when G3 unlocks it**: use ONE multiplexed market
+  WebSocket carrying all symbols' streams with live pair add/remove, not N
+  connections (finding from the 2026-07-19 OctoBot architecture study;
+  connection count and API weight both argue for it).
+- **Martingale/DCA, permanently**: re-proposed and re-refused 2026-07-19 with
+  the full risk-of-ruin argument on record. RERANGE (13.3) is this project's
+  answer to "idle capital in a drawdown". Any future "DCA mode" proposal is
+  Section-2-locked regardless of framing.
+
+## 17.4 The go-live sequence itself (operations, not code)
+
+In order, no skipping, per Section 9: (a) restart the bot onto the recentered
+range; (b) run step 24's drills to close Phase 1; (c) one full week of shadow
+mode on LIVE data (Phase 2) with the gate observed going red at least once for
+sensible reasons; (d) enable the BNB fee discount ON THE ACCOUNT and verify
+`feePctPerSide: 0.00075` against the first live fill's commission asset;
+(e) create the live API key exactly per README (spot-only, withdrawals
+disabled, IP-whitelisted); (f) Phase 3 live micro at $10 orders / ≤$120 total
+for 4+ weeks — the money is buying data and proof, not income. Scaling past
+that is Section 14's G3 discussion and nothing in this section prejudges it.
+
+## 17.5 Non-goals (v2.1)
+
+Everything in 11.16 and 16. Plus: no new strategy parameters, no new
+indicators, no UI expansion, no dependency additions. This section closes; it
+does not sprawl.
