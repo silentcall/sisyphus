@@ -736,3 +736,100 @@ that is Section 14's G3 discussion and nothing in this section prejudges it.
 Everything in 11.16 and 16. Plus: no new strategy parameters, no new
 indicators, no UI expansion, no dependency additions. This section closes; it
 does not sprawl.
+
+---
+
+# Maturity model and long-horizon roadmap (Section 18, added 2026-07-19)
+
+## 18.0 What maturity means here
+
+A mature Sisyphus is **boring**: measured, verified, survivable, and sized
+correctly. Maturity is not more features or a cleverer strategy — Section 2
+stays locked forever. It is the progressive replacement of *assumptions* with
+*evidence*, and of *attention* with *procedure*. The end state is a small,
+diversified, fully-instrumented volatility harvester whose operator checks a
+report, not a screen.
+
+**The trader's honest ceiling, stated up front so no phase pretends
+otherwise**: this design harvests oscillation with capped downside. Its
+realistic mature yield is single-digit percent per month on deployed capital
+in favorable regimes, with drawdowns of comparable size in hostile ones.
+Anyone needing more than that needs a different instrument, not a hotter
+Sisyphus. "High risk, high return" is available here through exactly two
+levers — more capital and more concurrent pairs on a PROVEN process — and
+never through weaker brakes, tighter-than-fee-viable steps, or added leverage.
+
+## 18.1 The maturity ladder
+
+Each level has entry criteria that are MEASURABLE from the bot's own tables.
+Moving up is a deliberate decision reviewed against them; moving down
+(de-risking) is always allowed without ceremony.
+
+| Level | Name | Entry criteria (all required) | Capital envelope |
+|---|---|---|---|
+| M0 | Code-complete | Where we are: steps 1–22 built, 270 tests, testnet | testnet only |
+| M1 | Validated | Section 9 Phases 1–3 passed: 10 green chaos drills; shadow week with ≥1 sensible gate-red; 4+ weeks live micro, ZERO reconcile faults, honest net-of-fee accounting through ≥1 volatile event | $120 |
+| M2 | Operational | 8+ weeks live total; capture ratio ≥ 0.5 sustained over 4 weeks; max drawdown stayed within the Layer-2 budget; banking ritual exercised ≥ 3×; ≥ 1 trend survived (halted or paused correctly, resumed profitably) | $500, one pair |
+| M3 | Portfolio | Step 23 built AND M2 held for 8 more weeks; 2–3 pairs with correlation ≤ 0.7, partitioned capital, global kill tested; per-pair capture ≥ 0.4 | $1,000–2,000 total |
+| M4 | Steady state | M3 held two full quarters incl. ≥ 1 broad-market drawdown; quarterly review cadence in place; all parameter changes evidence-gated for 6+ months | Reviewed quarterly; growth only from banked profits ("the house's money" rule below) |
+
+**The house's-money rule (M4)**: past M3, capital additions come only from the
+banked-profit ledger, never fresh deposits. The system earns its own growth or
+it doesn't grow. This is the balance point between "high return" ambition and
+survivability: exposure compounds only on proof.
+
+## 18.2 The risk dial — what may vary, what never does
+
+Risk posture is a legitimate choice. It is expressed ONLY through these
+levers, in descending order of effect:
+
+1. **Capital deployed** (`totalQuoteCapital`) — the primary dial. Hard rule:
+   never more than the operator can lose entirely; suggested ceiling 5% of
+   liquid net worth even at M4.
+2. **Pair count and volatility tolerance** — more pairs (M3+) and admitting
+   higher-oscillation candidates (scanner score floors) raise both cycle
+   income and inventory drawdown proportionally.
+3. **Step tightness** — bounded below by the fee floor and `minStepAbsPct`,
+   chosen by measured s*, never by appetite.
+4. **Re-range/rotation aggressiveness** — dwell times and budgets may be tuned
+   ±50% from defaults WITH lab evidence (12.2 decision rule), no further.
+
+**Invariant, at every level**: per-dollar protections scale WITH capital, never
+against it. `maxDailyLossQuote` and `maxUnrealizedLossQuote` stay a constant
+fraction of deployed capital (defaults: ~20% and ~25% of `totalQuoteCapital`)
+as capital grows. Raising capital 4× raises the halt thresholds 4× — and
+nothing else. A "bold" posture with weakened brakes is not bold; it is
+mislabeled martingale-adjacent thinking and is Section-2-locked out.
+
+## 18.3 KPIs that gate maturity decisions (all already measured)
+
+- **Capture ratio** (daily ledger): cycles ÷ reversals offered. The skill KPI.
+- **Net yield on deployed capital**, net of real fees, per 30 days. The money KPI.
+- **Drawdown budget utilization**: worst inventory mark-to-market ÷ Layer-2
+  limit. The survival KPI — sustained readings > 60% argue for de-risking one
+  level regardless of yield.
+- **Reconcile faults**: always zero. Any nonzero reading freezes maturity
+  progression until root-caused (Section 14's "resets that gate's clock").
+- **Halt count by cause** per 30 days: infra halts argue for ops work; risk
+  halts argue the regime filter is earning its keep; zero halts across a
+  volatile month argues the thresholds are too loose to be tested.
+
+## 18.4 Cadence and change control at maturity
+
+- **Weekly** (M1–M2): read the daily ledger; act only via existing procedures.
+- **Monthly**: compare lab variants; adopt parameter changes only through the
+  12.2 decision rule (≥14 days AND ≥30 cycles of superiority).
+- **Quarterly** (M3+): full review — KPIs vs this section's criteria,
+  dependency/security audit, one deliberate chaos drill to keep the recovery
+  path honest, banking sweep.
+- **Spec changes**: same workflow that built this document — draft, argue,
+  merge. Locked sections (2, 3) require the standing refusal reasoning in
+  17.3 to be re-read and rebutted in writing first. It has not been rebutted.
+
+## 18.5 Non-goals, permanently
+
+Everything in 11.16, 16, and 17.5, plus: no leverage, margin, futures, or
+options — ever, at any maturity level; no yield targets or income promises in
+any document or UI (measured results only); no capital additions to chase a
+drawdown back to breakeven (that is martingale at the portfolio level); no
+"mature enough to skip the review" — the cadence IS the maturity.
