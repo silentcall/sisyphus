@@ -1,12 +1,12 @@
-# GridBot — Build Specification
+# Sisyphus — Build Specification
 
-**Purpose of this document**: This is the single source of truth for building GridBot. It is written to be executed by Claude Code phase by phase. Do not skip phases. Each phase has acceptance criteria that must pass before the next phase begins.
+**Purpose of this document**: This is the single source of truth for building Sisyphus. It is written to be executed by Claude Code phase by phase. Do not skip phases. Each phase has acceptance criteria that must pass before the next phase begins.
 
 ---
 
 ## 1. Project intent and honest framing
 
-GridBot is a self-hosted automated grid trading bot for **Binance Spot**, running on the owner's PC.
+Sisyphus is a self-hosted automated grid trading bot for **Binance Spot**, running on the owner's PC.
 
 - **Primary goal**: validation and learning — prove the engine is correct, safe, and survivable unattended.
 - **Secondary goal**: capture small net-of-fee profits from price oscillation, at small configurable order sizes (~10 USDT per order).

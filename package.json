@@ -4,6 +4,14 @@
   "private": true,
   "description": "Sisyphus — a self-hosted, fee-aware grid trading bot for Binance Spot with a deterministic regime gate. The boulder always rolls back down; we profit on the way. Validation and learning project — not an income system.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silentcall/sisyphus.git"
+  },
+  "homepage": "https://github.com/silentcall/sisyphus#readme",
+  "bugs": {
+    "url": "https://github.com/silentcall/sisyphus/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=22"

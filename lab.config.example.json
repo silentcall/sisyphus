@@ -1,5 +1,5 @@
 [
   { "label": "base", "overrides": {} },
-  { "label": "centered", "overrides": { "lowerBound": 8.2, "upperBound": 8.62, "numGrids": 5 } },
-  { "label": "tight-bnb", "overrides": { "lowerBound": 8.18, "upperBound": 8.48, "numGrids": 5, "feePctPerSide": 0.00075 } }
+  { "label": "tighter", "overrides": { "numGrids": 15 } },
+  { "label": "bnb-fee", "overrides": { "feePctPerSide": 0.00075 } }
 ]
