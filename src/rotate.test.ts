@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import {
   executeRotation, readRotation, RotationStop, recordMissedSellCycles,
-  inventoryQtyFromOpenSells, planFromScan, disposeInventoryCore, DisposalPartial, WouldMatchDisposal,
+  inventoryQtyFromOpenSells, planFromScan, rerangeFromScan, disposeInventoryCore, DisposalPartial, WouldMatchDisposal,
   type RotateDeps, type RotationPlan, type DisposalOps,
 } from "./rotate.js";
 import { GridStore, type OrderRow } from "./state.js";
@@ -25,6 +25,7 @@ function cleanReport(over: Partial<ReconcileReport> = {}): ReconcileReport {
 
 function plan(over: Partial<RotationPlan> = {}): RotationPlan {
   return {
+    kind: "rotate", origin: "manual",
     fromSymbol: "AVAXUSDT", toSymbol: "SOLUSDT", lowerBound: 72.6, upperBound: 78.98,
     disposeQty: "0", disposeAuthorized: false, scanTs: 1000, createdAt: 2000, ...over,
   };
@@ -110,6 +111,49 @@ test("reconcile mismatch is a hard stop at FLATTENED — never proceeds to confi
   await assert.rejects(executeRotation(d, plan()), /unrepairable/);
   assert.equal(readRotation(store)?.state, "FLATTENED");
   assert.deepEqual(d.calls.filter((c) => c.startsWith("config")), []);
+  store.close();
+});
+
+test("RERANGE (13.3): same machine, same symbol, new bounds; its own dwell clock and event kind", async () => {
+  const store = freshStore();
+  const d = fakeDeps(store);
+  await executeRotation(d, plan({ kind: "rerange", toSymbol: "AVAXUSDT", lowerBound: 6.1, upperBound: 6.9 }));
+  assert.deepEqual(d.calls, ["cancel:AVAXUSDT", "reconcile:AVAXUSDT", "config:AVAXUSDT:6.1:6.9"]);
+  assert.equal(readRotation(store), null, "state cleared");
+  assert.equal(store.getMeta("lastRerangeAt"), "5000", "re-range stamps ITS OWN dwell clock");
+  assert.equal(store.getMeta("lastRotationAt"), undefined, "the rotation dwell clock is untouched");
+  const ev = store.recentEvents(1)[0]!;
+  assert.equal(ev.kind, "rerange", "its own event kind — never consumes the R4 rotation budget");
+  assert.ok(ev.message.startsWith("[manual]"), ev.message);
+  store.close();
+});
+
+test("rotation events are origin-tagged (issue #4): stage_b consumes budget, manual does not", async () => {
+  const store = freshStore();
+  await executeRotation(fakeDeps(store), plan({ origin: "stage_b" }));
+  const ev = store.recentEvents(1)[0]!;
+  assert.equal(ev.kind, "rotation");
+  assert.ok(ev.message.startsWith("[stage_b]"), ev.message);
+  store.close();
+});
+
+test("a plan persisted before kind/origin existed resumes as a manual full rotation", async () => {
+  const store = freshStore();
+  // Simulate a mid-flight plan written by the previous version (no kind/origin).
+  const legacy = { ...plan() } as Record<string, unknown>;
+  delete legacy["kind"];
+  delete legacy["origin"];
+  store.setMeta("rotationState", "FLATTENED");
+  store.setMeta("rotationPlan", JSON.stringify(legacy));
+
+  const resumed = readRotation(store);
+  assert.equal(resumed?.plan.kind, "rotate");
+  assert.equal(resumed?.plan.origin, "manual");
+
+  const d = fakeDeps(store);
+  await executeRotation(d);
+  assert.equal(store.getMeta("lastRotationAt"), "5000");
+  assert.ok(store.recentEvents(1)[0]!.message.startsWith("[manual]"));
   store.close();
 });
 
@@ -367,6 +411,24 @@ test("disposal: a dust remainder stops cleanly instead of retrying forever", asy
   const out: string[] = [];
   await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l));
   assert.ok(out.some((l) => l.includes("dust")), out.join("|"));
+});
+
+test("rerangeFromScan (13.3): incumbent's fresh range, rejects stale/missing/underivable", () => {
+  const now = 100 * HOUR;
+  const range = { lowerBound: 8.05, upperBound: 8.67, stepPctAtTop: 0.72 };
+  const rows = [
+    { ts: now - HOUR, symbol: "LINKUSDT", role: "incumbent", inputs: JSON.stringify({ range }) },
+    { ts: now - HOUR, symbol: "SOLUSDT", role: "candidate", inputs: JSON.stringify({ range: { lowerBound: 1, upperBound: 2, stepPctAtTop: 1 } }) },
+  ];
+  const cfg = { symbol: "LINKUSDT", scanIntervalHours: 6 };
+  assert.deepEqual(rerangeFromScan(rows, cfg, now), range);
+  assert.throws(() => rerangeFromScan(rows, cfg, now + 7 * HOUR), /run npm run scan/);
+  assert.throws(() => rerangeFromScan(rows, { ...cfg, symbol: "ETHUSDT" }, now), /no incumbent row/);
+  assert.throws(
+    () => rerangeFromScan([{ ts: now, symbol: "LINKUSDT", role: "incumbent", inputs: JSON.stringify({ range: null }) }], cfg, now),
+    /no target/,
+  );
+  assert.throws(() => rerangeFromScan([], cfg, now), /no scan snapshot/);
 });
 
 test("planFromScan: picks best eligible, honors --to, rejects stale scans", () => {

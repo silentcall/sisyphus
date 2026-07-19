@@ -594,19 +594,22 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       scan: () => performScan(config, store, (s) => logger.line("scan", s)),
       requestRotation: (req) => {
         const plan: RotationPlan = {
+          kind: req.kind,
+          origin: "stage_b",
           fromSymbol: config.symbol,
           toSymbol: req.toSymbol,
           lowerBound: req.lowerBound,
           upperBound: req.upperBound,
-          // Stage B never sells inventory to free itself (R5 capped what we
-          // can strand); buy fills discovered mid-rotation stop the machine.
+          // Stage B never sells inventory to free itself (R5/RR5 capped what
+          // we can strand); buy fills discovered mid-rotation stop the machine.
           disposeQty: "0",
           disposeAuthorized: false,
           scanTs: req.scanTs,
           createdAt: Date.now(),
         };
-        void alerts.send(`[${mode} ${config.symbol}] AUTOPILOT: rotating to ${req.toSymbol} [${req.lowerBound}, ${req.upperBound}]`);
-        onEvent("autopilot", `stopping engine for rotation ${config.symbol} -> ${req.toSymbol}`);
+        const verb = req.kind === "rerange" ? "re-ranging" : `rotating to ${req.toSymbol}`;
+        void alerts.send(`[${mode} ${config.symbol}] AUTOPILOT: ${verb} [${req.lowerBound}, ${req.upperBound}]`);
+        onEvent("autopilot", `stopping engine for ${req.kind} ${config.symbol} -> ${req.toSymbol}`);
         stopAll();
         resolve({ plan, store });
       },

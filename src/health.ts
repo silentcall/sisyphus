@@ -5,6 +5,29 @@
 
 import type { GridBotConfig } from "./config.js";
 
+/**
+ * 13.3 trend filter: EMA slope in %/hour over the last hour of 1m closes —
+ * the same statistic RegimeGate uses live, recomputed purely from klines so
+ * the advisor and Stage B can evaluate it from a scan snapshot. A re-range
+ * must aim INTO oscillation, never chase a trend.
+ */
+export function emaSlopePctPerHour(closes: readonly number[], emaPeriod: number): number {
+  const SLOPE_WINDOW_MIN = 60;
+  if (closes.length < emaPeriod + SLOPE_WINDOW_MIN) return 0;
+  const alpha = 2 / (emaPeriod + 1);
+  let ema = closes.slice(0, emaPeriod).reduce((s, c) => s + c, 0) / emaPeriod;
+  const history: number[] = [];
+  for (let i = emaPeriod; i < closes.length; i++) {
+    ema = alpha * closes[i]! + (1 - alpha) * ema;
+    history.push(ema);
+  }
+  const last = history[history.length - 1]!;
+  const first = history[Math.max(0, history.length - 1 - SLOPE_WINDOW_MIN)]!;
+  const minutes = Math.min(SLOPE_WINDOW_MIN, history.length - 1);
+  if (minutes <= 0 || !(first > 0)) return 0;
+  return ((last - first) / first) * 100 * (SLOPE_WINDOW_MIN / minutes);
+}
+
 /** H1 input: fraction (%) of closes outside [lower, upper]. */
 export function outOfRangePct(closes: readonly number[], lower: number, upper: number): number {
   if (closes.length === 0) return 0;

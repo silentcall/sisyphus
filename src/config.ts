@@ -83,6 +83,14 @@ export interface GridBotConfig {
   maxRotateInventoryQuote: number;
   /** Alert cadence gate once rotation has been blocked this long. */
   escalateAfterHours: number;
+  /** 13.3: minimum hours between re-ranges (cheaper than rotation dwell). */
+  rerangeDwellHours: number;
+  /** 13.3: Stage B re-range budget per trailing 30 days (manual exempt). */
+  maxRerangesPer30d: number;
+  /** 13.3: never re-range while unrealized loss ≥ this % of the Layer-2 max —
+   *  a drifted range with heavy inventory is a TREND symptom; re-ranging would
+   *  crystallize the loss pattern martingale-style thinking pretends to fix. */
+  rerangeMaxUnrealizedPct: number;
   /** Profit banking ledger threshold (11.8). */
   bankThresholdQuote: number;
 }
@@ -130,6 +138,9 @@ export const CONFIG_DEFAULTS: Readonly<ConfigDefaults> = Object.freeze({
   maxRotationsPer30d: 2,
   maxRotateInventoryQuote: 5,
   escalateAfterHours: 72,
+  rerangeDwellHours: 48,
+  maxRerangesPer30d: 4,
+  rerangeMaxUnrealizedPct: 40,
   bankThresholdQuote: 10,
 });
 
@@ -281,6 +292,9 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const maxRotationsPer30d = num("maxRotationsPer30d", { integer: true, min: 0 });
   const maxRotateInventoryQuote = num("maxRotateInventoryQuote", { min: 0 });
   const escalateAfterHours = num("escalateAfterHours", { min: 1 });
+  const rerangeDwellHours = num("rerangeDwellHours", { min: 1 });
+  const maxRerangesPer30d = num("maxRerangesPer30d", { integer: true, min: 0 });
+  const rerangeMaxUnrealizedPct = num("rerangeMaxUnrealizedPct", { min: 1, max: 100 });
   const bankThresholdQuote = num("bankThresholdQuote", { min: Number.MIN_VALUE });
 
   // Cross-field checks (only when the fields themselves parsed).
@@ -349,6 +363,7 @@ export function buildConfig(raw: unknown): GridBotConfig {
     unhealthyOutOfRangePct, starvationCyclesPerDay, unhealthyGateRedPct, nearHaltUnrealizedPct,
     unhealthyPersistHours, minScoreImprovement, dwellDays, maxRotationsPer30d,
     maxRotateInventoryQuote, escalateAfterHours, bankThresholdQuote,
+    rerangeDwellHours, maxRerangesPer30d, rerangeMaxUnrealizedPct,
   });
 }
 

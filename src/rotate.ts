@@ -44,6 +44,12 @@ const ORDER: readonly RotationState[] = [
 ];
 
 export interface RotationPlan {
+  /** "rerange" (13.3) keeps the symbol and only moves the bounds; identical
+   *  state machine otherwise. */
+  kind: "rotate" | "rerange";
+  /** Who initiated it — only [stage_b] events consume Stage B budgets
+   *  (issue #4: manual actions are logged, never budget-counted). */
+  origin: "manual" | "stage_b";
   fromSymbol: string;
   toSymbol: string;
   lowerBound: number;
@@ -60,7 +66,12 @@ export function readRotation(store: GridStore): { state: RotationState; plan: Ro
   const state = store.getMeta(META_STATE);
   const plan = store.getMeta(META_PLAN);
   if (!state || !plan) return null;
-  return { state: state as RotationState, plan: JSON.parse(plan) as RotationPlan };
+  const parsed = JSON.parse(plan) as Partial<RotationPlan> & Omit<RotationPlan, "kind" | "origin">;
+  // Plans persisted before kind/origin existed were always manual full rotations.
+  return {
+    state: state as RotationState,
+    plan: { kind: "rotate", origin: "manual", ...parsed },
+  };
 }
 
 function persist(store: GridStore, state: RotationState, plan: RotationPlan): void {
@@ -356,11 +367,26 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
   }
 
   store.transaction(() => {
-    store.setMeta("lastRotationAt", String(now()));
-    store.addEvent("rotation", `rotated ${plan.fromSymbol} -> ${plan.toSymbol} [${plan.lowerBound}, ${plan.upperBound}] (scan ${new Date(plan.scanTs).toISOString()})`, now());
+    if (plan.kind === "rerange") {
+      // 13.3: a re-range has its own dwell clock and budget — it must never
+      // consume the (more expensive) rotation dwell or R4 budget.
+      store.setMeta("lastRerangeAt", String(now()));
+      store.addEvent(
+        "rerange",
+        `[${plan.origin}] re-ranged ${plan.fromSymbol} -> [${plan.lowerBound}, ${plan.upperBound}] (scan ${new Date(plan.scanTs).toISOString()})`,
+        now(),
+      );
+    } else {
+      store.setMeta("lastRotationAt", String(now()));
+      store.addEvent(
+        "rotation",
+        `[${plan.origin}] rotated ${plan.fromSymbol} -> ${plan.toSymbol} [${plan.lowerBound}, ${plan.upperBound}] (scan ${new Date(plan.scanTs).toISOString()})`,
+        now(),
+      );
+    }
   });
   clearRotation(store);
-  out(`rotation complete — start the bot with npm start`);
+  out(`${plan.kind === "rerange" ? "re-range" : "rotation"} complete — start the bot with npm start`);
 }
 
 // ---------------------------------------------------------------------------
@@ -397,6 +423,27 @@ export function planFromScan(
   }
   if (eligible.length === 0) throw new Error("no eligible candidates in the latest scan");
   return eligible[0]!;
+}
+
+/** 13.3: the incumbent's freshly derived range from the latest persisted scan
+ *  — the RERANGE target. Same freshness rule as planFromScan. */
+export function rerangeFromScan(
+  rows: readonly { ts: number; symbol: string; role: string; inputs: string }[],
+  cfg: Pick<GridBotConfig, "symbol" | "scanIntervalHours">,
+  nowMs: number,
+): DerivedRange {
+  if (rows.length === 0) throw new Error("no scan snapshot found — run npm run scan first");
+  const ts = rows[0]!.ts;
+  if (nowMs - ts > cfg.scanIntervalHours * 3_600_000) {
+    throw new Error(`latest scan is ${((nowMs - ts) / 3_600_000).toFixed(1)}h old — run npm run scan again`);
+  }
+  const inc = rows.find((r) => r.role === "incumbent" && r.symbol === cfg.symbol);
+  if (!inc) throw new Error(`latest scan has no incumbent row for ${cfg.symbol} — run npm run scan again`);
+  const range = (JSON.parse(inc.inputs) as { range: DerivedRange | null }).range;
+  if (range === null) {
+    throw new Error(`the scan could not derive a valid range for ${cfg.symbol} — re-ranging has no target`);
+  }
+  return range;
 }
 
 /** Real-exchange RotateDeps, shared by the CLI and the Stage B scheduler.
@@ -476,8 +523,10 @@ export function makeRotateDeps(opts: {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const dispose = args.includes("--dispose");
+  const rerange = args.includes("--rerange");
   const toIdx = args.indexOf("--to");
   const toOverride = toIdx >= 0 ? (args[toIdx + 1] ?? null) : null;
+  if (rerange && toOverride) throw new Error("--rerange keeps the current symbol; it cannot be combined with --to");
 
   const config = loadConfigFile();
   const creds = loadCredentials({ telegramEnabled: false });
@@ -506,7 +555,6 @@ async function main(): Promise<void> {
       return;
     }
 
-    const target = planFromScan(store.latestScanRows(), config, Date.now(), toOverride);
     const inventoryQty = inventoryQtyFromOpenSells(store.openOrders());
     const unrealized = new RiskMonitor(config, store).unrealized(0); // cost basis only; mark needs no price here
     if (unrealized.costQuote > config.maxRotateInventoryQuote && !dispose) {
@@ -518,22 +566,37 @@ async function main(): Promise<void> {
       return;
     }
 
-    out(`rotation plan: ${config.symbol} -> ${target.symbol}`);
-    out(`  new range ${target.range.lowerBound} - ${target.range.upperBound} (step ${target.range.stepPctAtTop.toFixed(2)}% at top)`);
-    out(`  candidate score ${target.score.toFixed(1)}; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`);
+    // 13.3 manual re-range vs 11.7 full rotation: same machine, different target.
+    let toSymbol: string;
+    let range: DerivedRange;
+    if (rerange) {
+      range = rerangeFromScan(store.latestScanRows(), config, Date.now());
+      toSymbol = config.symbol;
+      out(`re-range plan: ${config.symbol} stays; range ${config.lowerBound}-${config.upperBound} -> ${range.lowerBound}-${range.upperBound}`);
+      out(`  step ${range.stepPctAtTop.toFixed(2)}% at top; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`);
+    } else {
+      const target = planFromScan(store.latestScanRows(), config, Date.now(), toOverride);
+      toSymbol = target.symbol;
+      range = target.range;
+      out(`rotation plan: ${config.symbol} -> ${target.symbol}`);
+      out(`  new range ${range.lowerBound} - ${range.upperBound} (step ${range.stepPctAtTop.toFixed(2)}% at top)`);
+      out(`  candidate score ${target.score.toFixed(1)}; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`);
+    }
     const rl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = (await rl.question(`type the target symbol (${target.symbol}) to confirm, anything else aborts: `)).trim();
+    const answer = (await rl.question(`type the target symbol (${toSymbol}) to confirm, anything else aborts: `)).trim();
     rl.close();
-    if (answer !== target.symbol) {
+    if (answer !== toSymbol) {
       out("aborted — nothing was changed");
       return;
     }
 
     await executeRotation(deps, {
+      kind: rerange ? "rerange" : "rotate",
+      origin: "manual",
       fromSymbol: config.symbol,
-      toSymbol: target.symbol,
-      lowerBound: target.range.lowerBound,
-      upperBound: target.range.upperBound,
+      toSymbol,
+      lowerBound: range.lowerBound,
+      upperBound: range.upperBound,
       disposeQty: String(inventoryQty),
       disposeAuthorized: dispose,
       scanTs: store.latestScanRows()[0]?.ts ?? Date.now(),

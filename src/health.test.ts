@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { outOfRangePct, gateRedPct, evaluateHealth, type HealthInputs } from "./health.js";
+import { outOfRangePct, gateRedPct, evaluateHealth, emaSlopePctPerHour, type HealthInputs } from "./health.js";
 
 const HOUR = 3_600_000;
 
@@ -26,6 +26,22 @@ function healthy(now: number): HealthInputs {
     nowMs: now,
   };
 }
+
+test("emaSlopePctPerHour (13.3): flat market ~0, steady trend exceeds the gate threshold, short series is 0", () => {
+  const flat = Array<number>(300).fill(100);
+  assert.equal(emaSlopePctPerHour(flat, 200), 0);
+
+  // Steady +2%/h drift over 5 hours of 1m closes: EMA lags but the slope over
+  // the last hour must land well above a 0.8%/h gate.
+  const trend = Array.from({ length: 300 }, (_, i) => 100 * (1 + (i * 0.02) / 60));
+  const slope = emaSlopePctPerHour(trend, 200);
+  assert.ok(slope > 0.8, `slope ${slope} must exceed the 0.8%/h gate`);
+
+  const down = emaSlopePctPerHour(trend.slice().reverse(), 200);
+  assert.ok(down < -0.8, `downtrend slope ${down} must be symmetric`);
+
+  assert.equal(emaSlopePctPerHour(trend.slice(0, 100), 200), 0, "shorter than emaPeriod+60: no verdict, returns 0");
+});
 
 test("outOfRangePct counts closes strictly outside the bounds", () => {
   assert.equal(outOfRangePct([1, 2, 3, 4], 2, 3), 50);

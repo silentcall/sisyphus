@@ -14,8 +14,8 @@ Authoritative design document: [BUILD_SPEC.md](BUILD_SPEC.md) (includes the v2 m
 ## Status
 
 All ten base build steps (BUILD_SPEC.md Section 10) plus the full autopilot and
-v2 measurement layer (Sections 11–16, steps 11–21) are implemented and tested —
-258 passing tests including the kill/restart chaos suite, the rotation state
+v2 measurement layer (Sections 11–16, steps 11–22) are implemented and tested —
+270 passing tests including the kill/restart chaos suite, the rotation state
 machine, and a 6-agent correctness review with every critical/high finding
 fixed (see [CODEBASE_REVIEW.md](CODEBASE_REVIEW.md)). Stage B autopilot
 (automatic rotation) is active on testnet. **Live trading remains locked
@@ -102,6 +102,7 @@ npm run scan       # autopilot Stage A: score candidate pairs, health-check the
                    # incumbent, print the R1-R6 rotation checklist
 npm run rotate     # switch pairs via the crash-safe rotation state machine
                    # (-- --to SYMBOL to override the scan's pick,
+                   #  -- --rerange to keep the symbol and re-center the range,
                    #  -- --dispose to authorize maker-only inventory disposal)
 npm run lab        # shadow lab: N parameter variants trading the same live
                    # stream in parallel, one DB per variant (see below)
@@ -119,6 +120,12 @@ config-only route.
 **Autopilot (Stage B)**: with `"autopilotEnabled": true` (requires
 `"pauseBuysOnRangeExit": true`), the engine scans every `scanIntervalHours` and
 rotates automatically when ALL of R1-R6 pass; otherwise it stays and logs why.
+When rotation says stay but the range has merely gone stale (price out of range
+≥33% of the day, trend filter green, inventory small), it re-ranges in place
+instead (13.3) — same crash-safe machine, same symbol, new bounds. Re-ranges
+have their own dwell (48h) and budget (4/30d); a near-halt unrealized loss
+always blocks re-ranging, because a drifted range with heavy inventory is a
+trend symptom, not a stale range.
 When the incumbent has been unhealthy ≥ 72 h but a rule blocks rotation, it
 sends one Telegram alert per 24 h naming the blocker. The dashboard and the
 30 s status line show the next scan time and the last decision.

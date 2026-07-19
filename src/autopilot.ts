@@ -101,6 +101,94 @@ export function evaluateRotationRules(i: RuleInputs, cfg: RuleConfig): RuleCheck
 }
 
 // ---------------------------------------------------------------------------
+// 13.3 RERANGE checklist — "rotation to yourself", cheaper thresholds
+// ---------------------------------------------------------------------------
+
+export interface RerangeInputs {
+  /** H1 signal: % of the last 24h of closes outside the configured range. */
+  outOfRangePct24h: number;
+  /** EMA slope %/h from the scan window (health.emaSlopePctPerHour). */
+  trendSlopePctPerHour: number;
+  /** meta.lastRerangeAt, or null when never re-ranged. */
+  lastRerangeAtMs: number | null;
+  /** Stage B 'rerange' events in the trailing 30 days (manual exempt). */
+  reranges30d: number;
+  inventoryCostQuote: number;
+  /** Mark-to-market PnL on held inventory (negative = losing). */
+  unrealizedPnlQuote: number;
+  haltedNow: boolean;
+  pendingPairCount: number;
+  nowMs: number;
+}
+
+export type RerangeConfig = Pick<
+  GridBotConfig,
+  | "unhealthyOutOfRangePct"
+  | "emaSlopeMaxPct"
+  | "rerangeDwellHours"
+  | "maxRerangesPer30d"
+  | "maxRotateInventoryQuote"
+  | "rerangeMaxUnrealizedPct"
+  | "maxUnrealizedLossQuote"
+>;
+
+/** The 13.3 trigger, exactly — every rule reported even when one already
+ *  fails, same discipline as R1-R6. */
+export function evaluateRerangeRules(i: RerangeInputs, cfg: RerangeConfig): RuleCheck[] {
+  const nearHaltFloor = -(cfg.rerangeMaxUnrealizedPct / 100) * cfg.maxUnrealizedLossQuote;
+  return [
+    {
+      name: "RR1 out-of-range",
+      ok: i.outOfRangePct24h >= cfg.unhealthyOutOfRangePct,
+      detail: `price outside range ${i.outOfRangePct24h.toFixed(0)}% of last 24h (need >= ${cfg.unhealthyOutOfRangePct}%)`,
+    },
+    {
+      name: "RR2 trend green",
+      ok: Math.abs(i.trendSlopePctPerHour) <= cfg.emaSlopeMaxPct,
+      detail: `EMA slope ${i.trendSlopePctPerHour.toFixed(2)}%/h (max ±${cfg.emaSlopeMaxPct}) — re-range into oscillation, never into a trend`,
+    },
+    {
+      name: "RR3 dwell",
+      ok: i.lastRerangeAtMs === null || i.nowMs - i.lastRerangeAtMs >= cfg.rerangeDwellHours * HOUR,
+      detail: i.lastRerangeAtMs !== null
+        ? `last re-range ${((i.nowMs - i.lastRerangeAtMs) / HOUR).toFixed(1)}h ago (need ${cfg.rerangeDwellHours}h)`
+        : "never re-ranged",
+    },
+    {
+      name: "RR4 budget",
+      ok: i.reranges30d < cfg.maxRerangesPer30d,
+      detail: `${i.reranges30d}/${cfg.maxRerangesPer30d} re-ranges in 30d (Stage B only — manual is never blocked)`,
+    },
+    {
+      name: "RR5 inventory",
+      ok: i.inventoryCostQuote <= cfg.maxRotateInventoryQuote,
+      detail: `held inventory ${i.inventoryCostQuote.toFixed(2)} quote at cost (max ${cfg.maxRotateInventoryQuote})`,
+    },
+    {
+      name: "RR6 not near halt",
+      ok: !i.haltedNow && i.pendingPairCount === 0 && i.unrealizedPnlQuote > nearHaltFloor,
+      detail: i.haltedNow
+        ? "bot is HALTED — halts dominate re-ranging"
+        : i.pendingPairCount > 0
+          ? "PENDING_PAIR outstanding"
+          : i.unrealizedPnlQuote <= nearHaltFloor
+            ? `unrealized ${i.unrealizedPnlQuote.toFixed(2)} is within ${cfg.rerangeMaxUnrealizedPct}% of the halt — ` +
+              "a drifted range with heavy inventory is a TREND symptom; wait or halt, never re-range into it"
+            : "no halt, no pending pairs, unrealized well clear of the halt",
+    },
+  ];
+}
+
+/** Stage B budget counting (issue #4): only [stage_b]-tagged events consume a
+ *  budget — the machine gets a leash, the human keeps judgment. */
+export function stageBEventCount(
+  events: readonly { ts: number; message: string }[],
+  sinceMs: number,
+): number {
+  return events.filter((e) => e.ts >= sinceMs && e.message.startsWith("[stage_b]")).length;
+}
+
+// ---------------------------------------------------------------------------
 // Stage B scheduler
 // ---------------------------------------------------------------------------
 
@@ -111,9 +199,14 @@ export interface ScanOutcome {
   best: { symbol: string; score: number; range: DerivedRange } | null;
   unhealthy: boolean;
   streakMs: number;
+  /** 13.3: the RERANGE checklist plus the incumbent's freshly derived range
+   *  (null when no range could be derived for the incumbent). */
+  rerange: { rules: RuleCheck[]; range: DerivedRange } | null;
 }
 
 export interface AutopilotRotationRequest {
+  /** "rerange" keeps the symbol and only moves the bounds (13.3). */
+  kind: "rotate" | "rerange";
   toSymbol: string;
   lowerBound: number;
   upperBound: number;
@@ -224,17 +317,14 @@ export class AutopilotScheduler {
     const failing = o.rules.filter((r) => !r.ok);
     const snapshot = `snapshot ${new Date(o.ts).toISOString()}`;
 
-    this.#lastDecision =
-      failing.length === 0 && o.best !== null
-        ? `ROTATE to ${o.best.symbol}`
-        : `stay (${failing.map((r) => r.name.split(" ")[0]).join(",") || "no candidate"})`;
-
     if (failing.length === 0 && o.best !== null) {
+      this.#lastDecision = `ROTATE to ${o.best.symbol}`;
       this.#d.onEvent(
         "autopilot",
         `ROTATE to ${o.best.symbol} [${o.best.range.lowerBound}, ${o.best.range.upperBound}] — all rules pass (${snapshot})`,
       );
       this.#d.requestRotation({
+        kind: "rotate",
         toSymbol: o.best.symbol,
         lowerBound: o.best.range.lowerBound,
         upperBound: o.best.range.upperBound,
@@ -243,6 +333,28 @@ export class AutopilotScheduler {
       return;
     }
 
+    // 13.3: rotation says stay, but the symbol may just have a STALE RANGE —
+    // re-range in place when the cheaper checklist fully passes. Rotation is
+    // evaluated first on purpose: a better pair beats a better range.
+    const rerangeFailing = o.rerange === null ? null : o.rerange.rules.filter((r) => !r.ok);
+    if (o.rerange !== null && rerangeFailing !== null && rerangeFailing.length === 0) {
+      const { range } = o.rerange;
+      this.#lastDecision = "RERANGE";
+      this.#d.onEvent(
+        "autopilot",
+        `RERANGE ${this.#d.config.symbol} -> [${range.lowerBound}, ${range.upperBound}] — 13.3 checklist passes (${snapshot})`,
+      );
+      this.#d.requestRotation({
+        kind: "rerange",
+        toSymbol: this.#d.config.symbol,
+        lowerBound: range.lowerBound,
+        upperBound: range.upperBound,
+        scanTs: o.ts,
+      });
+      return;
+    }
+
+    this.#lastDecision = `stay (${failing.map((r) => r.name.split(" ")[0]).join(",") || "no candidate"})`;
     const blockers = failing.map((r) => `${r.name}: ${r.detail}`).join("; ");
     this.#d.onEvent("autopilot", `stay on ${this.#d.config.symbol} — ${blockers || "no candidate"} (${snapshot})`);
 

@@ -3,9 +3,13 @@ import assert from "node:assert/strict";
 
 import {
   evaluateRotationRules,
+  evaluateRerangeRules,
+  stageBEventCount,
   firstScanDelayMs,
   AutopilotScheduler,
   type RuleInputs,
+  type RerangeInputs,
+  type RerangeConfig,
   type RuleConfig,
   type ScanOutcome,
   type AutopilotRotationRequest,
@@ -95,6 +99,74 @@ test("R5 inventory and R6 halt/pending block", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 13.3 RERANGE checklist
+// ---------------------------------------------------------------------------
+
+const RR_CFG: RerangeConfig = {
+  unhealthyOutOfRangePct: 33,
+  emaSlopeMaxPct: 0.8,
+  rerangeDwellHours: 48,
+  maxRerangesPer30d: 4,
+  maxRotateInventoryQuote: 5,
+  rerangeMaxUnrealizedPct: 40,
+  maxUnrealizedLossQuote: 30,
+};
+
+const RR_PASSING: RerangeInputs = {
+  outOfRangePct24h: 60,
+  trendSlopePctPerHour: 0.2,
+  lastRerangeAtMs: null,
+  reranges30d: 0,
+  inventoryCostQuote: 0,
+  unrealizedPnlQuote: 0,
+  haltedNow: false,
+  pendingPairCount: 0,
+  nowMs: Date.parse("2026-07-19T00:00:00Z"),
+};
+
+function rrFailing(rules: ReturnType<typeof evaluateRerangeRules>): string[] {
+  return rules.filter((r) => !r.ok).map((r) => r.name);
+}
+
+test("RERANGE: all rules pass on a drifted range in a calm market", () => {
+  assert.deepEqual(rrFailing(evaluateRerangeRules(RR_PASSING, RR_CFG)), []);
+});
+
+test("RERANGE: each rule blocks independently", () => {
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, outOfRangePct24h: 20 }, RR_CFG)), ["RR1 out-of-range"]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, trendSlopePctPerHour: 1.5 }, RR_CFG)), ["RR2 trend green"]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, trendSlopePctPerHour: -1.5 }, RR_CFG)), ["RR2 trend green"], "downtrends block too");
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, lastRerangeAtMs: RR_PASSING.nowMs - 47 * HOUR }, RR_CFG)),
+    ["RR3 dwell"],
+  );
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, lastRerangeAtMs: RR_PASSING.nowMs - 48 * HOUR }, RR_CFG)), []);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, reranges30d: 4 }, RR_CFG)), ["RR4 budget"]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, inventoryCostQuote: 5.01 }, RR_CFG)), ["RR5 inventory"]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, haltedNow: true }, RR_CFG)), ["RR6 not near halt"]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, pendingPairCount: 1 }, RR_CFG)), ["RR6 not near halt"]);
+});
+
+test("RERANGE: near-halt unrealized loss blocks — a drifted range with heavy inventory is a trend symptom", () => {
+  // 40% of maxUnrealizedLossQuote 30 = -12. At or beyond blocks; above passes.
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -12 }, RR_CFG)), ["RR6 not near halt"]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -11.99 }, RR_CFG)), []);
+  const blocked = evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -20 }, RR_CFG);
+  assert.ok(blocked.find((r) => r.name === "RR6 not near halt")!.detail.includes("TREND symptom"));
+});
+
+test("stageBEventCount (issue #4): manual events never consume a Stage B budget", () => {
+  const now = Date.parse("2026-07-19T00:00:00Z");
+  const events = [
+    { ts: now - 1000, message: "[stage_b] rotated AVAXUSDT -> SOLUSDT [72, 79] (scan ...)" },
+    { ts: now - 2000, message: "[manual] rotated SOLUSDT -> LINKUSDT [8, 9] (scan ...)" },
+    { ts: now - 3000, message: "rotated ETHUSDT -> AVAXUSDT [6, 7] (scan ...)" }, // legacy untagged = manual
+    { ts: now - 40 * DAY, message: "[stage_b] rotated X -> Y [1, 2] (scan ...)" }, // outside window
+  ];
+  assert.equal(stageBEventCount(events, now - 30 * DAY), 1);
+});
+
+// ---------------------------------------------------------------------------
 // Scheduler
 // ---------------------------------------------------------------------------
 
@@ -109,6 +181,7 @@ function outcome(over: Partial<ScanOutcome> & { inputs?: Partial<RuleInputs> }):
     best: { symbol: "SOLUSDT", score: 40, range: RANGE },
     unhealthy: inputs.unhealthy,
     streakMs: inputs.streakMs,
+    rerange: null,
     ...rest,
   };
 }
@@ -136,7 +209,7 @@ test("scheduler: all rules pass -> one rotation request with the scan's range an
   const { s, rotations, events } = scheduler(() => outcome({}), () => PASSING.nowMs);
   await s.tick();
   assert.deepEqual(rotations, [
-    { toSymbol: "SOLUSDT", lowerBound: 100, upperBound: 140, scanTs: PASSING.nowMs },
+    { kind: "rotate", toSymbol: "SOLUSDT", lowerBound: 100, upperBound: 140, scanTs: PASSING.nowMs },
   ]);
   assert.ok(events.some((e) => e.includes("ROTATE to SOLUSDT")), events.join("|"));
 });
@@ -152,6 +225,53 @@ test("scheduler: every stay is logged with its snapshot id and blockers", async 
   assert.ok(stay !== undefined, events.join("|"));
   assert.ok(stay.includes("R1 persistence"), stay);
   assert.ok(stay.includes(new Date(PASSING.nowMs).toISOString()), "snapshot id must be in the decision log");
+});
+
+test("scheduler (13.3): rotation says stay but the rerange checklist passes -> RERANGE request, same symbol", async () => {
+  const rerangeRange: DerivedRange = { lowerBound: 90, upperBound: 120, stepPctAtTop: 1.1 } as DerivedRange;
+  const { s, rotations, events } = scheduler(
+    () =>
+      outcome({
+        inputs: { unhealthy: false, streakMs: 0 }, // R1 fails -> no rotation
+        rerange: { rules: evaluateRerangeRules(RR_PASSING, RR_CFG), range: rerangeRange },
+      }),
+    () => PASSING.nowMs,
+  );
+  await s.tick();
+  assert.deepEqual(rotations, [
+    { kind: "rerange", toSymbol: "LINKUSDT", lowerBound: 90, upperBound: 120, scanTs: PASSING.nowMs },
+  ]);
+  assert.ok(events.some((e) => e.includes("RERANGE LINKUSDT")), events.join("|"));
+});
+
+test("scheduler (13.3): rotation beats rerange when BOTH pass — a better pair beats a better range", async () => {
+  const rerangeRange: DerivedRange = { lowerBound: 90, upperBound: 120, stepPctAtTop: 1.1 } as DerivedRange;
+  const { s, rotations } = scheduler(
+    () => outcome({ rerange: { rules: evaluateRerangeRules(RR_PASSING, RR_CFG), range: rerangeRange } }),
+    () => PASSING.nowMs,
+  );
+  await s.tick();
+  assert.equal(rotations.length, 1);
+  assert.equal(rotations[0]!.kind, "rotate");
+  assert.equal(rotations[0]!.toSymbol, "SOLUSDT");
+});
+
+test("scheduler (13.3): a blocked rerange stays put and logs the blockers", async () => {
+  const rerangeRange: DerivedRange = { lowerBound: 90, upperBound: 120, stepPctAtTop: 1.1 } as DerivedRange;
+  const { s, rotations, events } = scheduler(
+    () =>
+      outcome({
+        inputs: { unhealthy: false, streakMs: 0 },
+        rerange: {
+          rules: evaluateRerangeRules({ ...RR_PASSING, trendSlopePctPerHour: 2.0 }, RR_CFG), // trending: RR2 blocks
+          range: rerangeRange,
+        },
+      }),
+    () => PASSING.nowMs,
+  );
+  await s.tick();
+  assert.equal(rotations.length, 0, "never re-range into a trend");
+  assert.ok(events.some((e) => e.includes("stay on LINKUSDT")), events.join("|"));
 });
 
 test("scheduler: escalation alerts once per 24h while R1 held >= 72h but blocked", async () => {

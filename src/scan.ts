@@ -13,8 +13,8 @@ import {
   sMinFraction, sMinForSymbol, opportunityScore, eligibilityReasons, deriveRange, optimalStep,
   type DerivedRange, type OpportunityScore, type OptimalStep,
 } from "./scanner.js";
-import { evaluateHealth, gateRedPct, type GateTransition, type HealthVerdict } from "./health.js";
-import { evaluateRotationRules, type ScanOutcome } from "./autopilot.js";
+import { evaluateHealth, gateRedPct, outOfRangePct, emaSlopePctPerHour, type GateTransition, type HealthVerdict } from "./health.js";
+import { evaluateRotationRules, evaluateRerangeRules, stageBEventCount, type ScanOutcome } from "./autopilot.js";
 
 const HOUR = 3_600_000;
 
@@ -196,7 +196,8 @@ export async function performScan(
     const incScore = inc?.score.score ?? 0;
     const streakMs = unhealthyStreakMs(store.incumbentScans(now - 14 * 24 * HOUR), cfg.symbol, now);
     const lastRotationAt = store.getMeta("lastRotationAt");
-    const rotations30d = store.eventsByKind("rotation", 100).filter((e) => e.ts >= now - 30 * 24 * HOUR).length;
+    // Issue #4 fix: only [stage_b]-tagged rotations consume the R4 budget.
+    const rotations30d = stageBEventCount(store.eventsByKind("rotation", 100), now - 30 * 24 * HOUR);
     const lastHalt = store.getMeta("lastHalt");
     const lastStartAt = Number(store.getMeta("lastStartAt") ?? "0");
     const haltedNow = lastHalt !== undefined && Date.parse(lastHalt.split(" ")[0] ?? "") > lastStartAt;
@@ -218,6 +219,24 @@ export async function performScan(
       },
       cfg,
     );
+
+    // ---- 13.3 RERANGE checklist --------------------------------------------
+    const lastRerangeAt = store.getMeta("lastRerangeAt");
+    const rerangeRules = evaluateRerangeRules(
+      {
+        outOfRangePct24h: outOfRangePct(incCloses24h, cfg.lowerBound, cfg.upperBound),
+        trendSlopePctPerHour: emaSlopePctPerHour(incCloses24h, cfg.emaPeriod),
+        lastRerangeAtMs: lastRerangeAt ? Number(lastRerangeAt) : null,
+        reranges30d: stageBEventCount(store.eventsByKind("rerange", 100), now - 30 * 24 * HOUR),
+        inventoryCostQuote: unrealized.costQuote,
+        unrealizedPnlQuote: unrealized.pnlQuote,
+        haltedNow,
+        pendingPairCount: store.pendingPairs().length,
+        nowMs: now,
+      },
+      cfg,
+    );
+    const rerange = inc?.range ? { rules: rerangeRules, range: inc.range } : null;
 
     // ---- output -------------------------------------------------------------
     out(`\n=== candidates (eligible ${candidates.length}, sMin ${(sMin * 100).toFixed(2)}%) ===`);
@@ -241,11 +260,16 @@ export async function performScan(
     out(`\n=== rotation checklist ===`);
     for (const r of rules) out(`  ${r.ok ? "PASS" : "no  "} ${r.name}: ${r.detail}`);
     const allPass = rules.every((r) => r.ok);
+    const rerangeAllPass = rerange !== null && rerangeRules.every((r) => r.ok);
+    out(`\n=== re-range checklist (13.3) ===`);
+    for (const r of rerangeRules) out(`  ${r.ok ? "PASS" : "no  "} ${r.name}: ${r.detail}`);
     out("");
     if (heartbeat > now - 90_000) out("note: the bot is RUNNING (fresh heartbeat) — rotate requires stopping it first.");
     out(allPass && best
       ? `RECOMMENDATION: rotate to ${best.symbol} (range ${best.range?.lowerBound}-${best.range?.upperBound}) — npm run rotate`
-      : `RECOMMENDATION: stay on ${cfg.symbol} — ${rules.filter((r) => !r.ok).map((r) => r.name).join(", ")} not met`);
+      : rerangeAllPass
+        ? `RECOMMENDATION: re-range ${cfg.symbol} to ${rerange.range.lowerBound}-${rerange.range.upperBound} — npm run rotate -- --rerange`
+        : `RECOMMENDATION: stay on ${cfg.symbol} — ${rules.filter((r) => !r.ok).map((r) => r.name).join(", ")} not met`);
 
     return {
       ts: now,
@@ -253,6 +277,7 @@ export async function performScan(
       best: best && best.range ? { symbol: best.symbol, score: best.score.score, range: best.range } : null,
       unhealthy: health.unhealthy,
       streakMs,
+      rerange,
     };
   }
 }
