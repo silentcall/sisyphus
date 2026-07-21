@@ -581,6 +581,27 @@ test("halt cleanup retries cancel-all through a network outage (the halt's own c
   store.close();
 });
 
+test("a repeated halt awaits the in-flight cancel-all cleanup", async () => {
+  const { engine, gateway, store } = build();
+  let releaseCancel!: () => void;
+  gateway.cancelAllOpen = () =>
+    new Promise<number>((resolve) => {
+      releaseCancel = () => resolve(0);
+    });
+
+  const first = engine.haltNow("first reason");
+  const repeated = engine.haltNow("stale data");
+  assert.equal(repeated, first, "all halt callers share the actual cleanup promise");
+
+  let settled = false;
+  void repeated.then(() => { settled = true; });
+  await Promise.resolve();
+  assert.equal(settled, false, "repeated halt must not resolve before cancel-all");
+  releaseCancel();
+  await repeated;
+  store.close();
+});
+
 test("halt cleanup exhausting all retries alerts loudly with the flatten instruction", async () => {
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
   const gateway = new TestGateway();

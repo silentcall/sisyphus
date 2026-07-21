@@ -22,6 +22,7 @@
     "setup": "npm run build && node dist/setup.js",
     "start": "npm run build && node dist/app.js",
     "bot": "npm run build && node --env-file-if-exists=.env dist/index.js",
+    "bot:supervised": "bash scripts/run-forever.sh",
     "flatten": "node --env-file-if-exists=.env dist/flatten.js",
     "report": "npm run build && node dist/report.js",
     "scan": "npm run build && node dist/scan.js",
@@ -29,7 +30,8 @@
     "lab": "npm run build && node dist/lab.js",
     "backtest": "npm run build && node dist/backtest.js",
     "audit": "npm audit",
-    "rotate": "npm run build && node --env-file-if-exists=.env dist/rotate.js"
+    "rotate": "npm run build && node --env-file-if-exists=.env dist/rotate.js",
+    "chaos-drill": "npm run build && node --env-file-if-exists=.env dist/chaosDrill.js"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",

@@ -6,6 +6,10 @@
 // 429 -> exponential backoff honoring Retry-After, max 5 attempts;
 // 418 -> hard halt, never retry (retrying extends the ban) and the client
 // refuses all further requests until the process is manually restarted.
+// Transient network failures (DNS, connection reset, request timeout) and
+// Binance -1021 (clock skew beyond recvWindow) also get the same bounded
+// exponential backoff — both are routinely self-correcting within seconds,
+// and -1021 retries for free since #nowFn() is re-read on every attempt.
 
 import { createHmac } from "node:crypto";
 
@@ -133,11 +137,25 @@ export class BinanceRest {
       const headers: Record<string, string> = {};
       if (auth !== "none") headers["X-MBX-APIKEY"] = this.#apiKey;
 
-      const res = await this.#fetchFn(url, {
-        method,
-        headers,
-        signal: AbortSignal.timeout(this.#requestTimeoutMs),
-      });
+      const retryTransient = async (detail: string): Promise<"retry"> => {
+        if (attempt === this.#maxAttempts) throw new BinanceApiError(0, null, `${detail}; gave up after ${attempt} attempts`, path);
+        await this.#sleepFn(this.#backoffBaseMs * 2 ** (attempt - 1));
+        return "retry";
+      };
+
+      let res: Response;
+      try {
+        res = await this.#fetchFn(url, {
+          method,
+          headers,
+          signal: AbortSignal.timeout(this.#requestTimeoutMs),
+        });
+      } catch (e) {
+        // DNS failure, connection reset, request timeout: no HTTP response at
+        // all. Same bounded backoff as 429 — these are routinely transient.
+        await retryTransient(`network error: ${(e as Error).message}`);
+        continue;
+      }
 
       const weight = res.headers.get("x-mbx-used-weight-1m");
       if (weight !== null) {
@@ -179,6 +197,12 @@ export class BinanceRest {
         const rec = (typeof body === "object" && body !== null ? body : {}) as { code?: unknown; msg?: unknown };
         const code = typeof rec.code === "number" ? rec.code : null;
         const detail = typeof rec.msg === "string" ? rec.msg : text.slice(0, 200);
+        // -1021: local clock outside recvWindow of server time. #nowFn() is
+        // re-read next attempt, so a retry alone is often the whole fix.
+        if (code === -1021) {
+          await retryTransient(`Binance HTTP ${res.status} (code ${code}) on ${path}: ${detail}`);
+          continue;
+        }
         throw new BinanceApiError(res.status, code, detail, path);
       }
       return body;

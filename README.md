@@ -95,6 +95,10 @@ npm start          # the Sisyphus app: a menu for Setup / Start / Flatten / Even
                    # nothing to remember, arrow keys + Enter
 npm run bot        # run the trading engine directly (dashboard in a TTY,
                    # headless logs otherwise — e.g. under nohup)
+npm run bot:supervised  # same, but auto-restarts through a fresh full startup
+                   # sequence after a stale-data halt or a transient startup
+                   # failure — see scripts/run-forever.sh. A clean quit (q /
+                   # Ctrl+C) stops it instead of respawning.
 npm run flatten    # standalone kill switch: cancel ALL open orders and exit.
                    # Works even if the main process is dead.
 npm run report     # performance report: cycles, PnL, banked profit

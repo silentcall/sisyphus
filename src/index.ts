@@ -428,7 +428,19 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       shadowGateway?.onBookTicker(bid, ask);
       void engine.onBookTicker(bid, ask);
     },
-    onStale: (ms) => void engine.haltNow(`market data stale for ${(ms / 1000).toFixed(1)}s (> ${config.staleDataHaltSec}s) — never trade blind`),
+    // Staleness is a network condition, not a decision that needs a human's
+    // eyes — unlike other halt causes (reconcile mismatch, risk limit, unknown
+    // order status), there is nothing here to review. Exit once the halt's own
+    // cancel-all finishes so an external supervisor (npm run bot:supervised)
+    // restarts the process; the full startup sequence re-validates everything
+    // from scratch and refuses again if the underlying problem hasn't cleared.
+    onStale: (ms) => {
+      const reason = `market data stale for ${(ms / 1000).toFixed(1)}s (> ${config.staleDataHaltSec}s) — never trade blind`;
+      void engine.haltNow(reason).then(() => {
+        log("exiting after stale-data halt cleanup for a supervised restart");
+        process.exit(1);
+      });
+    },
     onFatal: (reason) => void engine.haltNow(reason),
     onEvent: (m) => onEvent("ws", m),
   });

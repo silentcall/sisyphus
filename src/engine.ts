@@ -87,6 +87,7 @@ export class Engine {
   readonly #sleep: (ms: number) => Promise<void>;
   #halted = false;
   #haltReason: string | null = null;
+  #haltCleanup: Promise<void> | null = null;
   #buysPaused: string | null = null;
   /** True while the user-data stream is disconnected: a fill during this gap
    *  would be invisible, so no NEW risk-adding order may be placed until a
@@ -201,13 +202,13 @@ export class Engine {
 
   /** Hard halt: latch, cancel ALL open orders, alert. Manual restart required. */
   haltNow(reason: string): Promise<void> {
-    if (this.#halted) return Promise.resolve();
+    if (this.#haltCleanup) return this.#haltCleanup;
     this.#halted = true;
     this.#haltReason = reason;
     this.#d.store.setMeta("lastHalt", `${new Date(this.#d.nowFn()).toISOString()} ${reason}`);
     this.#d.onEvent("halt", reason);
     this.#d.alert(`HARD HALT: ${reason}`);
-    return (async () => {
+    this.#haltCleanup = (async () => {
       // The halt's own cause (usually a network outage) also breaks the first
       // cancel-all — keep retrying so orders don't rest unmanaged for hours.
       const delays = [0, ...this.#haltCancelRetryDelaysMs];
@@ -229,6 +230,7 @@ export class Engine {
         }
       }
     })();
+    return this.#haltCleanup;
   }
 
   // ---- user-data stream health (finding #3) --------------------------------
