@@ -70,7 +70,7 @@ test("anti-churn: 18h-unhealthy / 6h-healthy flapping NEVER satisfies R1, over 3
   }
   for (let i = 4; i < scans.length; i++) {
     const now = scans[i]!.ts;
-    const streakMs = unhealthyStreakMs(scans.slice(0, i + 1), "LINKUSDT", now);
+    const streakMs = unhealthyStreakMs(scans.slice(0, i + 1), "LINKUSDT", now, 9 * HOUR);
     const rules = evaluateRotationRules(
       { ...PASSING, unhealthy: scans[i]!.unhealthy, streakMs, nowMs: now },
       CFG,

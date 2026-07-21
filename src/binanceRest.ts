@@ -3,7 +3,7 @@
 // third-party Binance wrapper (supply-chain risk reduction).
 //
 // Rate-limit compliance: X-MBX-USED-WEIGHT-1M tracked on every response;
-// 429 -> exponential backoff honoring Retry-After, max 5 attempts;
+// 429 -> jittered exponential backoff honoring Retry-After, max 5 attempts;
 // 418 -> hard halt, never retry (retrying extends the ban) and the client
 // refuses all further requests until the process is manually restarted.
 // Transient network failures (DNS, connection reset, request timeout) and
@@ -57,6 +57,8 @@ export interface BinanceRestOptions {
   fetchFn?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
   nowFn?: () => number;
+  /** Injectable jitter source for deterministic backoff tests. */
+  randomFn?: () => number;
 }
 
 type AuthLevel = "none" | "key" | "signed";
@@ -77,6 +79,7 @@ export class BinanceRest {
   readonly #fetchFn: typeof fetch;
   readonly #sleepFn: (ms: number) => Promise<void>;
   readonly #nowFn: () => number;
+  readonly #randomFn: () => number;
   #banned = false;
 
   constructor(opts: BinanceRestOptions) {
@@ -90,6 +93,7 @@ export class BinanceRest {
     this.#fetchFn = opts.fetchFn ?? fetch;
     this.#sleepFn = opts.sleepFn ?? defaultSleep;
     this.#nowFn = opts.nowFn ?? Date.now;
+    this.#randomFn = opts.randomFn ?? Math.random;
   }
 
   /** Unauthenticated market/data endpoint. */
@@ -111,8 +115,8 @@ export class BinanceRest {
     return this.publicGet("/api/v3/exchangeInfo", { symbol });
   }
 
-  klines(symbol: string, interval: string, limit: number): Promise<unknown> {
-    return this.publicGet("/api/v3/klines", { symbol, interval, limit });
+  klines(symbol: string, interval: string, limit: number, endTime?: number): Promise<unknown> {
+    return this.publicGet("/api/v3/klines", { symbol, interval, limit, endTime });
   }
 
   async #request(method: string, path: string, params: RequestParams | undefined, auth: AuthLevel): Promise<unknown> {
@@ -139,7 +143,7 @@ export class BinanceRest {
 
       const retryTransient = async (detail: string): Promise<"retry"> => {
         if (attempt === this.#maxAttempts) throw new BinanceApiError(0, null, `${detail}; gave up after ${attempt} attempts`, path);
-        await this.#sleepFn(this.#backoffBaseMs * 2 ** (attempt - 1));
+        await this.#sleepFn(this.#backoffBaseMs * 2 ** (attempt - 1) * (0.5 + this.#randomFn() * 0.5));
         return "retry";
       };
 
@@ -178,7 +182,7 @@ export class BinanceRest {
         const retryAfterSec = retryAfter !== null ? Number(retryAfter) : NaN;
         const delayMs = Number.isFinite(retryAfterSec)
           ? retryAfterSec * 1000
-          : this.#backoffBaseMs * 2 ** (attempt - 1);
+          : this.#backoffBaseMs * 2 ** (attempt - 1) * (0.5 + this.#randomFn() * 0.5);
         await this.#sleepFn(delayMs);
         continue;
       }

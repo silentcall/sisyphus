@@ -173,3 +173,42 @@ test("open-order drift (status/qty) is synced from the exchange", async () => {
   assert.equal(row.executedQty, "0.00008");
   store.close();
 });
+
+test("unknown status in openOrders is unresolved and never adopted", async () => {
+  const store = freshStore();
+  const order = exchangeOrder({ clientOrderId: "g1_B_L3_unknown1", status: "PENDING_CANCEL" });
+  const exchange: ExchangeView = {
+    openOrders: async () => [order],
+    queryOrder: async () => null,
+  };
+
+  const report = await reconcile(store, exchange);
+
+  assert.equal(report.ok, false);
+  assert.equal(report.unresolved.length, 1);
+  assert.ok(report.unresolved[0]!.includes("PENDING_CANCEL"));
+  assert.deepEqual(report.adopted, []);
+  assert.equal(store.getOrder(order.clientOrderId), undefined);
+  store.close();
+});
+
+test("unknown queryOrder status is unresolved and never written as EXPIRED", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L3_unknown2";
+  store.recordPendingNew({ ...BASE, clientOrderId });
+  store.ackOrder(clientOrderId, 93);
+  const order = exchangeOrder({ clientOrderId, orderId: 93, status: "PENDING_CANCEL" });
+  const exchange: ExchangeView = {
+    openOrders: async () => [],
+    queryOrder: async () => order,
+  };
+
+  const report = await reconcile(store, exchange);
+
+  assert.equal(report.ok, false);
+  assert.equal(report.unresolved.length, 1);
+  assert.ok(report.unresolved[0]!.includes("PENDING_CANCEL"));
+  assert.deepEqual(report.synced, []);
+  assert.equal(store.getOrder(clientOrderId)!.status, "NEW");
+  store.close();
+});

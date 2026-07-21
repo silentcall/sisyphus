@@ -73,6 +73,7 @@ function makeMixedClient(entries: (Response | Error)[], overrides: Partial<Const
       sleeps.push(ms);
     },
     nowFn: () => 1499827319559,
+    randomFn: () => 1,
     ...overrides,
   });
   return { client, calls, sleeps };
@@ -90,6 +91,7 @@ function makeClient(responses: Response[], overrides: Partial<ConstructorParamet
       sleeps.push(ms);
     },
     nowFn: () => 1499827319559,
+    randomFn: () => 1,
     ...overrides,
   });
   return { client, calls, sleeps };
@@ -126,6 +128,14 @@ test("public request carries no API key header", async () => {
   assert.ok(!calls[0]!.url.includes("signature="));
 });
 
+test("klines passes optional endTime and omits it when undefined", async () => {
+  const { client, calls } = makeClient([res(200, []), res(200, [])]);
+  await client.klines("BTCUSDT", "1m", 720);
+  await client.klines("BTCUSDT", "1m", 720, 123456);
+  assert.ok(!calls[0]!.url.includes("endTime="));
+  assert.ok(calls[1]!.url.includes("endTime=123456"));
+});
+
 test("weight header is tracked on every response", async () => {
   const { client } = makeClient([
     res(200, {}, { "x-mbx-used-weight-1m": "123" }),
@@ -157,6 +167,16 @@ test("429 without Retry-After: exponential backoff, gives up after 5 attempts", 
   );
   assert.equal(calls.length, 5);
   assert.deepEqual(sleeps, [1000, 2000, 4000, 8000]);
+});
+
+test("computed exponential backoff applies deterministic injectable jitter", async () => {
+  const { client, sleeps } = makeClient(
+    [res(429), res(429), res(429), res(200, { ok: true })],
+    { randomFn: () => 0.25 },
+  );
+  await client.publicGet("/api/v3/time");
+  assert.deepEqual(sleeps, [625, 1250, 2500]);
+  assert.ok(sleeps.every((delay, i) => delay >= 500 * 2 ** i && delay <= 1000 * 2 ** i));
 });
 
 test("418 halts immediately, never retries, and poisons the client", async () => {

@@ -603,7 +603,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       config,
       lastScanTs: () => store.latestScanRows()[0]?.ts ?? null,
       // The scan report goes to the log, not the dashboard's stdout.
-      scan: () => performScan(config, store, (s) => logger.line("scan", s)),
+      scan: () => performScan(config, store, (s) => logger.line("scan", s), rest),
       requestRotation: (req) => {
         const plan: RotationPlan = {
           kind: req.kind,

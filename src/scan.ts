@@ -1,11 +1,12 @@
 // npm run scan — Stage A advisor (BUILD_SPEC.md Section 11.9). Read-only
-// against the exchange (public endpoints only, no credentials needed) and
+// against the exchange (public endpoints only) and
 // safe to run while the bot trades: it reads the DB, writes only scan
 // snapshots and the H4 first-seen marker. Places no orders, edits no config.
 
 import { pathToFileURL } from "node:url";
 
-import { loadConfigFile, type GridBotConfig } from "./config.js";
+import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
+import { BinanceRest, type RequestParams } from "./binanceRest.js";
 import { parseSymbolFilters } from "./exchangeFilters.js";
 import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
@@ -32,33 +33,54 @@ interface SymbolReport {
   optimal: OptimalStep | null;
 }
 
-function baseUrl(cfg: GridBotConfig): string {
-  return cfg.useTestnet ? "https://testnet.binance.vision" : "https://api.binance.com";
+export interface MarketDataClient {
+  publicGet(path: string, params?: RequestParams): Promise<unknown>;
 }
 
-async function getJson(url: string): Promise<unknown> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  return res.json();
+interface KlineValues {
+  openTime: number;
+  high: number;
+  low: number;
+  close: number;
 }
 
 /** Most recent `count` 1m closes+extremes, oldest first (two paged calls per 11.2). */
-async function fetchCloses(base: string, symbol: string, count = 1440): Promise<{ closes: number[]; high: number; low: number }> {
-  const rows: unknown[][] = [];
-  let endTime: number | null = null;
+async function fetchCloses(rest: MarketDataClient, symbol: string, count = 1440): Promise<{ closes: number[]; high: number; low: number }> {
+  const rows: KlineValues[] = [];
+  let endTime: number | undefined;
   while (rows.length < count) {
     const limit = Math.min(720, count - rows.length);
-    const url = `${base}/api/v3/klines?symbol=${symbol}&interval=1m&limit=${limit}` + (endTime ? `&endTime=${endTime}` : "");
-    const page = (await getJson(url)) as unknown[][];
-    if (!Array.isArray(page) || page.length === 0) break;
+    const raw = await rest.publicGet("/api/v3/klines", { symbol, interval: "1m", limit, endTime });
+    if (!Array.isArray(raw)) throw new Error(`${symbol}: malformed klines response (expected an array)`);
+    if (raw.length === 0) break;
+    const page = raw.map((value, i): KlineValues => {
+      if (!Array.isArray(value)) throw new Error(`${symbol}: malformed klines row ${i} (expected an array)`);
+      const numericValues = [value[0], value[2], value[3], value[4]];
+      if (numericValues.some((n) =>
+        (typeof n !== "string" && typeof n !== "number") || (typeof n === "string" && n.trim() === "")
+      )) {
+        throw new Error(`${symbol}: malformed klines row ${i} (missing timestamp/high/low/close)`);
+      }
+      const parsed = {
+        openTime: Number(value[0]),
+        high: Number(value[2]),
+        low: Number(value[3]),
+        close: Number(value[4]),
+      };
+      if (Object.values(parsed).some((n) => !Number.isFinite(n))) {
+        throw new Error(`${symbol}: malformed klines row ${i} (non-finite timestamp/high/low/close)`);
+      }
+      return parsed;
+    });
     rows.unshift(...page);
-    endTime = Number(page[0]![0]) - 1;
+    endTime = page[0]!.openTime - 1;
     if (page.length < limit) break;
   }
+  if (rows.length === 0) throw new Error(`${symbol}: empty klines response`);
   return {
-    closes: rows.map((r) => Number(r[4])),
-    high: Math.max(...rows.map((r) => Number(r[2]))),
-    low: Math.min(...rows.map((r) => Number(r[3]))),
+    closes: rows.map((r) => r.close),
+    high: Math.max(...rows.map((r) => r.high)),
+    low: Math.min(...rows.map((r) => r.low)),
   };
 }
 
@@ -74,12 +96,17 @@ export function unhealthyStreakMs(
   scans: readonly { ts: number; symbol: string; unhealthy: boolean }[],
   symbol: string,
   nowMs: number,
+  maxGapMs: number,
 ): number {
   let streakStart: number | null = null;
-  for (const s of scans) {
-    if (s.symbol !== symbol) continue;
+  let previousTs: number | null = null;
+  const relevant = scans.filter((s) => s.symbol === symbol).sort((a, b) => a.ts - b.ts);
+  for (const s of relevant) {
+    // Exactly maxGapMs remains continuous; only a strictly larger gap breaks R1 evidence.
+    if (previousTs !== null && s.ts - previousTs > maxGapMs) streakStart = null;
     if (s.unhealthy) streakStart ??= s.ts;
     else streakStart = null;
+    previousTs = s.ts;
   }
   return streakStart === null ? 0 : nowMs - streakStart;
 }
@@ -90,15 +117,21 @@ export async function performScan(
   cfg: GridBotConfig,
   store: GridStore,
   out: (s: string) => void,
+  rest: MarketDataClient,
 ): Promise<ScanOutcome> {
-  const base = baseUrl(cfg);
   const now = Date.now();
   const sMin = sMinFraction(cfg);
 
   {
     // ---- universe ----------------------------------------------------------
-    const info = (await getJson(`${base}/api/v3/exchangeInfo`)) as { symbols: Record<string, unknown>[] };
-    const tickers = (await getJson(`${base}/api/v3/ticker/24hr`)) as { symbol: string; quoteVolume: string }[];
+    const infoRaw = await rest.publicGet("/api/v3/exchangeInfo");
+    if (typeof infoRaw !== "object" || infoRaw === null || !Array.isArray((infoRaw as { symbols?: unknown }).symbols)) {
+      throw new Error("malformed exchangeInfo response");
+    }
+    const info = infoRaw as { symbols: Record<string, unknown>[] };
+    const tickersRaw = await rest.publicGet("/api/v3/ticker/24hr");
+    if (!Array.isArray(tickersRaw)) throw new Error("malformed ticker/24hr response");
+    const tickers = tickersRaw as { symbol: string; quoteVolume: string }[];
     const volume = new Map(tickers.map((t) => [t.symbol, Number(t.quoteVolume)]));
     const incumbentInfo = info.symbols.find((s) => s["symbol"] === cfg.symbol);
     // 13.1: the universe quote asset comes from config (fee promos are usually
@@ -114,6 +147,7 @@ export async function performScan(
 
     // ---- per-symbol metrics (bounded concurrency, ~4 weight/symbol) --------
     const reports: SymbolReport[] = [];
+    const marketData = new Map<string, { closes: number[]; high: number; low: number }>();
     const queue = [...universe];
     await Promise.all(
       Array.from({ length: 4 }, async () => {
@@ -121,7 +155,9 @@ export async function performScan(
           const symbol = s["symbol"] as string;
           try {
             const filters = parseSymbolFilters(s);
-            const { closes, high, low } = await fetchCloses(base, symbol);
+            const data = await fetchCloses(rest, symbol);
+            marketData.set(symbol, data);
+            const { closes, high, low } = data;
             // 13.1: per-symbol sMin — a fee override (e.g. a 0-fee promo pair)
             // lowers the viable step and legitimately raises the score.
             const sMinSym = sMinForSymbol(cfg, symbol);
@@ -154,7 +190,9 @@ export async function performScan(
 
     // ---- incumbent health ---------------------------------------------------
     const inc = reports.find((r) => r.symbol === cfg.symbol);
-    const incCloses24h = inc ? (await fetchCloses(base, cfg.symbol, 1440)).closes : [];
+    const incCloses24h = inc
+      ? (marketData.get(cfg.symbol) ?? await fetchCloses(rest, cfg.symbol, 1440)).closes
+      : [];
     const generation = Number(store.getMeta("generation") ?? "1");
     const firstOrderTs = store.firstOrderTsForGeneration(generation);
     const gateEvents = parseGateTransitions(store.eventsByKind("gate", 500));
@@ -194,7 +232,12 @@ export async function performScan(
     const candidates = reports.filter((r) => r.eligible && r.symbol !== cfg.symbol).sort((a, b) => b.score.score - a.score.score);
     const best = candidates[0];
     const incScore = inc?.score.score ?? 0;
-    const streakMs = unhealthyStreakMs(store.incumbentScans(now - 14 * 24 * HOUR), cfg.symbol, now);
+    const streakMs = unhealthyStreakMs(
+      store.incumbentScans(now - 14 * 24 * HOUR),
+      cfg.symbol,
+      now,
+      1.5 * cfg.scanIntervalHours * HOUR,
+    );
     const lastRotationAt = store.getMeta("lastRotationAt");
     // Issue #4 fix: only [stage_b]-tagged rotations consume the R4 budget.
     const rotations30d = stageBEventCount(store.eventsByKind("rotation", 100), now - 30 * 24 * HOUR);
@@ -284,9 +327,15 @@ export async function performScan(
 
 async function main(): Promise<void> {
   const cfg = loadConfigFile();
+  const creds = loadCredentials(cfg);
+  const rest = new BinanceRest({
+    apiKey: creds.apiKey,
+    apiSecret: creds.apiSecret,
+    useTestnet: cfg.useTestnet,
+  });
   const store = new GridStore(cfg.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
   try {
-    await performScan(cfg, store, (s) => console.log(s));
+    await performScan(cfg, store, (s) => console.log(s), rest);
   } finally {
     store.close();
   }

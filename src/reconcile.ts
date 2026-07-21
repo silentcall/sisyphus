@@ -55,14 +55,13 @@ export interface ReconcileReport {
   unresolved: string[];
 }
 
-function toRowStatus(s: string): OrderStatus {
-  switch (s) {
-    case "NEW": case "PARTIALLY_FILLED": case "FILLED":
-    case "CANCELED": case "REJECTED": case "EXPIRED":
-      return s;
-    default:
-      return "EXPIRED"; // unknown exchange status is treated as terminal; caller sees it in the report
-  }
+function isKnownStatus(s: string): s is OrderStatus {
+  return s === "NEW" || s === "PARTIALLY_FILLED" || s === "FILLED" ||
+    s === "CANCELED" || s === "REJECTED" || s === "EXPIRED";
+}
+
+function toRowStatus(s: OrderStatus): OrderStatus {
+  return s;
 }
 
 export async function reconcile(store: GridStore, exchange: ExchangeView): Promise<ReconcileReport> {
@@ -84,6 +83,12 @@ export async function reconcile(store: GridStore, exchange: ExchangeView): Promi
     const parsed = parseClientOrderId(eo.clientOrderId);
     if (!parsed) {
       report.ignoredForeign.push(eo.clientOrderId);
+      continue;
+    }
+    if (!isKnownStatus(eo.status)) {
+      report.unresolved.push(
+        `${eo.clientOrderId}: exchange returned unknown status ${JSON.stringify(eo.status)}`,
+      );
       continue;
     }
     const local = store.getOrder(eo.clientOrderId);
@@ -141,6 +146,13 @@ export async function reconcile(store: GridStore, exchange: ExchangeView): Promi
           `${row.clientOrderId}: local ${row.status} but the exchange has no record of it`,
         );
       }
+      continue;
+    }
+
+    if (!isKnownStatus(eo.status)) {
+      report.unresolved.push(
+        `${row.clientOrderId}: exchange returned unknown status ${JSON.stringify(eo.status)}`,
+      );
       continue;
     }
 
