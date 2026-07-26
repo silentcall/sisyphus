@@ -4,6 +4,17 @@
 // internally — no extra connections, no API weight, read-only wrt exchange.
 //
 //   npm run lab -- --matrix lab.config.json     run the variants
+//   npm run lab -- --matrix lab.config.json --live-data
+//                                                 same, but market data (klines,
+//                                                 bookTicker, websocket) is pulled
+//                                                 from mainnet instead of testnet.
+//                                                 Fills stay 100% simulated via
+//                                                 ShadowGateway — no real orders,
+//                                                 ever. gridbot.config.json and the
+//                                                 real bot are untouched. Live-data
+//                                                 runs write to a separate
+//                                                 gridbot.shadow.<label>.live.db so
+//                                                 histories can never mix.
 //   npm run lab -- --report                     compare variants (daily ledger)
 //
 // Decision rule (12.2, stated in advance — no p-hacking): a variant must beat
@@ -15,6 +26,7 @@
 // Valid for COMPARING variants, weak for absolute projection.
 
 import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { buildConfig, configFingerprint, type GridBotConfig } from "./config.js";
@@ -73,8 +85,10 @@ export function variantConfig(baseRaw: Record<string, unknown>, v: LabVariant): 
   return buildConfig({ ...baseRaw, ...v.overrides, shadowMode: true, autopilotEnabled: false });
 }
 
-export function shadowDbPath(label: string): string {
-  return `gridbot.shadow.${label}.db`;
+export function shadowDbPath(label: string, useTestnet: boolean): string {
+  return useTestnet
+    ? `gridbot.shadow.${label}.db`
+    : `gridbot.shadow.${label}.live.db`;
 }
 
 // ---------------------------------------------------------------------------
@@ -96,14 +110,31 @@ export function createInstances(opts: {
   seedCandles: readonly Candle[];
   onEvent: (label: string, kind: string, message: string) => void;
   gateFactory?: (config: GridBotConfig) => GateLike;
-  dbPathFor?: (label: string) => string;
+  dbPathFor?: (label: string, useTestnet: boolean) => string;
   /** Virtual clock for the backtester; every DB timestamp goes through it. */
   nowFn?: () => number;
 }): LabInstance[] {
   const nowFn = opts.nowFn ?? Date.now;
   return opts.variants.map((v) => {
     const config = variantConfig(opts.baseRaw, v);
-    const store = new GridStore((opts.dbPathFor ?? shadowDbPath)(v.label));
+    const store = new GridStore((opts.dbPathFor ?? shadowDbPath)(v.label, config.useTestnet));
+    const previousLabConfig = store.getMeta("labConfig");
+    if (previousLabConfig !== undefined) {
+      let previousUseTestnet: unknown;
+      try {
+        previousUseTestnet = (JSON.parse(previousLabConfig) as { useTestnet?: unknown }).useTestnet;
+      } catch (e) {
+        store.close();
+        throw e;
+      }
+      if (previousUseTestnet !== config.useTestnet) {
+        store.close();
+        throw new Error(
+          `variant "${v.label}": existing DB was recorded under useTestnet=${String(previousUseTestnet)}, ` +
+          `this run resolves to useTestnet=${config.useTestnet} — pick a different label or remove the DB file`,
+        );
+      }
+    }
 
     // Shadow orders never survive a restart (same rule as index.ts).
     const leftovers = store.openOrders();
@@ -193,10 +224,19 @@ export function fanOut(instances: readonly LabInstance[]): {
 // CLI
 // ---------------------------------------------------------------------------
 
-async function runLab(matrixPath: string): Promise<void> {
+export interface RunLabOptions {
+  liveData?: boolean;
+}
+
+export async function runLab(matrixPath: string, opts: RunLabOptions = {}): Promise<void> {
   const variants = parseMatrix(readFileSync(matrixPath, "utf8"));
   const baseRaw = JSON.parse(readFileSync("gridbot.config.json", "utf8")) as Record<string, unknown>;
-  const baseCfg = buildConfig({ ...baseRaw, shadowMode: true, autopilotEnabled: false });
+  const effectiveRaw = opts.liveData ? { ...baseRaw, useTestnet: false } : baseRaw;
+  const baseCfg = buildConfig({ ...effectiveRaw, shadowMode: true, autopilotEnabled: false });
+
+  if (opts.liveData) {
+    console.log("[lab] LIVE MARKET DATA (mainnet prices) — fills are still 100% simulated, no real orders will ever be placed");
+  }
 
   const rest = new BinanceRest({ apiKey: "", apiSecret: "", useTestnet: baseCfg.useTestnet });
   const info = (await rest.exchangeInfo(baseCfg.symbol)) as { symbols?: unknown[] };
@@ -214,7 +254,7 @@ async function runLab(matrixPath: string): Promise<void> {
   };
 
   const instances = createInstances({
-    variants, baseRaw, filters, seedCandles,
+    variants, baseRaw: effectiveRaw, filters, seedCandles,
     onEvent: (label, kind, message) => logger.line(`lab:${label}`, `${kind}: ${message}`),
   });
   for (const i of instances) await i.engine.start(Number(book.bidPrice), Number(book.askPrice));
@@ -259,47 +299,68 @@ async function runLab(matrixPath: string): Promise<void> {
   });
 }
 
-async function labReport(): Promise<void> {
-  const files = readdirSync(".").filter((f) => /^gridbot\.shadow\.[a-z0-9-]+\.db$/.test(f));
+export interface LabReportOptions {
+  directory?: string;
+  nowMs?: number;
+  restFactory?: (useTestnet: boolean) => BinanceRest;
+  fetchKlines?: (rest: BinanceRest, symbol: string, dayStartMs: number, dayEndMs: number) => Promise<DayKline[]>;
+  log?: (message: string) => void;
+}
+
+export async function labReport(opts: LabReportOptions = {}): Promise<void> {
+  const directory = opts.directory ?? ".";
+  const log = opts.log ?? console.log;
+  const files = readdirSync(directory).filter((f) => /^gridbot\.shadow\.[a-z0-9-]+(\.live)?\.db$/.test(f));
   if (files.length === 0) {
-    console.log("no gridbot.shadow.<label>.db files found — run the lab first");
+    log("no gridbot.shadow.<label>.db files found — run the lab first");
     return;
   }
-  // One kline cache shared across variants (same symbol, same days).
+  const clients = new Map<boolean, BinanceRest>();
+  const restFor = (useTestnet: boolean): BinanceRest => {
+    let c = clients.get(useTestnet);
+    if (!c) {
+      c = opts.restFactory?.(useTestnet) ?? new BinanceRest({ apiKey: "", apiSecret: "", useTestnet });
+      clients.set(useTestnet, c);
+    }
+    return c;
+  };
   const cache = new Map<string, Promise<DayKline[]>>();
-  let restRef: BinanceRest | null = null;
   const cachedKlines = (useTestnet: boolean) => (symbol: string, s: number, e: number): Promise<DayKline[]> => {
-    const key = `${symbol}:${s}:${e}`;
+    const key = `${useTestnet}:${symbol}:${s}:${e}`;
     let hit = cache.get(key);
     if (!hit) {
-      restRef ??= new BinanceRest({ apiKey: "", apiSecret: "", useTestnet });
-      hit = fetchDayKlines(restRef, symbol, s, e);
+      hit = (opts.fetchKlines ?? fetchDayKlines)(restFor(useTestnet), symbol, s, e);
       cache.set(key, hit);
     }
     return hit;
   };
 
-  console.log("=== lab comparison (shadow fills are optimistic — compare variants, never project income) ===");
+  log("=== lab comparison (shadow fills are optimistic — compare variants, never project income) ===");
   for (const f of files) {
-    const store = new GridStore(f);
+    const store = new GridStore(join(directory, f));
     try {
       const metaRaw = store.getMeta("labConfig");
       if (metaRaw === undefined) {
-        console.log(`${f}: no labConfig meta — skipped`);
+        log(`${f}: no labConfig meta — skipped`);
         continue;
       }
       const lc = JSON.parse(metaRaw) as LedgerConfig & { label: string };
+      if (typeof lc.useTestnet !== "boolean") {
+        log(`${f}: labConfig.useTestnet is missing or non-boolean — skipped`);
+        continue;
+      }
       const rows = await buildDailyStats(store, lc, {
         maxDays: 14,
+        nowMs: opts.nowMs,
         source: "shadow",
         klinesFor: cachedKlines(lc.useTestnet),
       });
       const all = store.realizedSince(0);
-      console.log(`\n${lc.label}  (${JSON.stringify((JSON.parse(metaRaw) as { overrides: unknown }).overrides)})`);
-      console.log(`  total: ${all.cycles} cycle(s), net ${all.pnlQuote >= 0 ? "+" : ""}${all.pnlQuote.toFixed(4)}`);
+      log(`\n${lc.label}  (${JSON.stringify((JSON.parse(metaRaw) as { overrides: unknown }).overrides)})`);
+      log(`  total: ${all.cycles} cycle(s), net ${all.pnlQuote >= 0 ? "+" : ""}${all.pnlQuote.toFixed(4)}`);
       for (const r of rows) {
         const cap = r.stats.captureRatio === null ? "-" : r.stats.captureRatio.toFixed(2);
-        console.log(
+        log(
           `  ${r.day}: cycles ${r.stats.cycles}, net ${r.stats.netQuote >= 0 ? "+" : ""}${r.stats.netQuote.toFixed(4)}, ` +
           `capture ${cap} (${r.stats.zigzagReversals} offered)`,
         );
@@ -308,7 +369,7 @@ async function labReport(): Promise<void> {
       store.close();
     }
   }
-  console.log(
+  log(
     "\nDecision rule (12.2): adopt a variant only after it beats the incumbent's net PnL over >= 14 days" +
     " AND >= 30 completed cycles; adoption is a manual config change.",
   );
@@ -329,14 +390,28 @@ async function fetchDayKlines(rest: BinanceRest, symbol: string, dayStartMs: num
   return out;
 }
 
+export interface LabCliArgs {
+  report: boolean;
+  matrixPath: string;
+  liveData: boolean;
+}
+
+export function parseLabArgs(args: readonly string[]): LabCliArgs {
+  const mIdx = args.indexOf("--matrix");
+  return {
+    report: args.includes("--report"),
+    matrixPath: mIdx >= 0 ? (args[mIdx + 1] ?? "lab.config.json") : "lab.config.json",
+    liveData: args.includes("--live-data"),
+  };
+}
+
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  if (args.includes("--report")) {
+  const args = parseLabArgs(process.argv.slice(2));
+  if (args.report) {
     await labReport();
     return;
   }
-  const mIdx = args.indexOf("--matrix");
-  await runLab(mIdx >= 0 ? (args[mIdx + 1] ?? "lab.config.json") : "lab.config.json");
+  await runLab(args.matrixPath, { liveData: args.liveData });
 }
 
 const runDirectly =

@@ -8,8 +8,15 @@
 FIXED, with failing-test-first verification (each new test confirmed to fail against
 the pre-fix code, then pass) and, for #1–#5, confirmed to fail the TypeScript build
 entirely if reverted. See the commits: `eefa11d` (#6, #2, #1), `07c961c` (#5),
-`d669938` (#4), `7b29b01` (#3). The 5 medium findings (#7–#11) remain open — see each
-item below; none of them is a fund-safety issue and all are reasonable follow-up work,
+`d669938` (#4), `7b29b01` (#3).
+
+**Status update (2026-07-25):** all 5 medium findings (#7–#11) are also FIXED — #7
+(fee idempotency) and #8 (unknown-status reconcile strictness) landed together, #9
+(sparse-scan R1 gap tolerance) and #11 (scanner networking hardening) landed together
+(BUILD_SPEC.md 17.1–17.2, steps 25–28); #10 (manual rotations consuming the Stage B
+budget) was fixed via a persisted rotation `origin` (`manual` | `stage_b`) tagging
+every rotation event, with `scan.ts`'s R4 budget count filtered to `stage_b`-only.
+None of the 5 was ever a fund-safety issue and all were reasonable follow-up work,
 not blockers.
 
 ## Executive summary

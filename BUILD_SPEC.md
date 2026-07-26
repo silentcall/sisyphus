@@ -833,3 +833,203 @@ options — ever, at any maturity level; no yield targets or income promises in
 any document or UI (measured results only); no capital additions to chase a
 drawdown back to breakeven (that is martingale at the portfolio level); no
 "mature enough to skip the review" — the cadence IS the maturity.
+
+---
+
+# Operational hardening and go-live execution (Section 19, added 2026-07-26)
+
+## 19.0 Where we actually are
+
+Steps 1–28 are built and committed (base engine, autopilot Stages A+B, the v2
+measurement layer, fee/step upgrades, RERANGE, and the go-live blockers from
+17.1–17.2). Per Section 18.1 this is **M0 code-complete**. None of Section 9's
+three promotion phases (chaos drills, shadow-on-live week, live micro) has
+actually run — the code exists, the evidence doesn't. `CODEBASE_REVIEW.md`'s
+"optional improvements" (no SQLite `busy_timeout`, non-atomic config writes,
+float monetary math, no CI lint/audit) are promoted to real build steps below.
+Two gaps not previously flagged anywhere are added: DB backup/restore, and
+process-level reboot recovery.
+
+## 19.1 Land the shadow-live-on-mainnet-data work
+
+Finish and commit the in-progress `--live-data` shadow-lab flag (`lab.ts`):
+real mainnet market data feeding shadow simulations, fills still 100%
+simulated, separate `.live.db` files, a guard against mixing testnet/live
+history in one DB. Hard prerequisite for 17.4(c) — Phase 2 *is* this feature
+running for a week. Ordinary review, no dependency, touches no locked section.
+
+## 19.2 Infra hardening (CODEBASE_REVIEW.md's deferred items, promoted)
+
+- **SQLite `busy_timeout`**: add the pragma alongside the existing
+  WAL/`synchronous=FULL` pragmas in `state.ts` so concurrent
+  `report`/`scan`/`lab --report` processes back off instead of failing
+  immediately on lock contention.
+- **Atomic config writes**: `setup.ts` and `rotate.ts` write config files
+  directly in place; replace both with a shared write-temp-then-rename
+  helper (Node stdlib only) so a crash mid-write never leaves a corrupt config.
+- **CI lint/format/audit**: add ESLint + Prettier as **devDependencies
+  only** — this does not touch the four-runtime-dependency allowlist (Section
+  7), which governs what ships and runs in the trading process, not what
+  lints it. Wire `npm run lint`/`format:check` into CI, and CI-wire the
+  existing (currently unused-in-CI) `npm run audit` script.
+- **Fixed-point monetary math — deferred, not a go-live blocker.**
+  `exchangeFilters.ts` already does correct BigInt fixed-point rounding for
+  price/qty; `engine.ts`/`risk.ts`/`report.ts`/`dailyStats.ts` still
+  accumulate PnL/fees as plain floats. At $10 orders / $120 total cap,
+  IEEE-754 rounding error is orders of magnitude below a cent — this is a
+  representational-purity fix, not a correctness fix, at this capital scale.
+  It also edits `engine.ts`'s fill-processing path, the site of every
+  previously-critical fund-safety finding in `CODEBASE_REVIEW.md`. Doing
+  that for cosmetic accuracy immediately before real capital is the wrong
+  risk trade. **Do not schedule before or during Phase 3.** Revisit post-M1,
+  with its own dedicated review pass and tests-first discipline, once capital
+  scale actually makes float error material.
+
+## 19.3 Backup/DR for the state database
+
+`gridbot.db` has no backup story. Add a scheduled snapshot using
+`better-sqlite3`'s native online `.backup()` API (no new dependency) to
+timestamped files, a retention policy (e.g. 14 daily + 4 weekly, plain `fs`
+cleanup), and a documented restore runbook in README (stop bot → copy backup
+over `gridbot.db` → verify via `npm run report` → restart). Schedule via OS
+cron calling `npm run backup`, not an in-process timer — keep the trading
+process's failure domain separate from backup failures. Must land before
+live-key creation (17.4e).
+
+## 19.4 Weekly KPI digest
+
+`report.ts`/`dailyStats.ts` already compute every metric Section 18.3's KPI
+list needs. Add a `buildWeeklyDigest()` aggregator mapped 1:1 to those five
+KPIs (capture ratio, net yield, drawdown-budget utilization, reconcile
+faults, halt count by cause), sent via the existing outbound-only
+`alerts.ts` Telegram channel on a weekly cadence. No dashboard, no new UI, no
+inbound surface. This is what makes Section 18.4's "weekly: read the daily
+ledger" cadence actually happen without manually running `npm run report`.
+Should be in place by Phase 3 start.
+
+## 19.5 Process-level reboot recovery
+
+`scripts/run-forever.sh` only restarts the bot while its own shell stays
+alive — nothing brings the process back after a host power-loss or reboot. A
+dead process after a power cut means no reconciliation, no alerts, and open
+exchange orders unmonitored indefinitely. Add a documented systemd unit
+(preferred where available) or a cron `@reboot` line invoking
+`npm run bot:supervised`, written up in README next to the backup-cron note.
+Docs and a unit-file template only — no change to the bot's own code. Must
+land before live-key creation (17.4e), same as 19.3.
+
+## 19.6 Build order (extends Section 10/11.15/15)
+
+29. Land the `--live-data` shadow-lab work (19.1).
+30. SQLite `busy_timeout` pragma + concurrent-handle contention test (19.2).
+31. Atomic config-write helper + crash-recovery test (19.2).
+32. Fixed-point monetary math — **deferred past Phase 3**; do not build until
+    post-M1 (19.2).
+33. ESLint/Prettier devDependencies + CI lint/format/audit wiring (19.2).
+34. `backup.ts` + retention + restore runbook + test (19.3).
+35. Weekly KPI digest + Telegram call site + tests (19.4).
+36. Documented systemd unit / cron `@reboot` template (19.5).
+
+Sequencing: 29 before Phase 2. 30/31/33/36 mutually independent, land any
+time. 34 and 36 before live-key creation (17.4e). 35 before Phase 3 start.
+32 is explicitly out of this sequence — do not pull it forward.
+
+## 19.7 Explicitly accepted gaps (not fixed, documented on purpose)
+
+- **`gridbot.db` unbounded long-term growth**: 19.3 backs up the DB but does
+  not prune or `VACUUM` it; `events`/`scans`/`orders`/`cycles` accumulate
+  indefinitely. Not material at M1's 4-week horizon; revisit at M2+.
+- **Telegram is a single point of failure for alerting**, including the
+  19.4 digest. No fix proposed: a second channel needs either a new
+  dependency or an inbound surface, both ruled out by Section 7/17.5.
+  Mitigation is procedural: `gridbot.log` never depends on Telegram — check
+  it directly if the bot has gone quiet.
+
+## 19.8 Non-goals
+
+Everything in 11.16, 16, 17.5, and 18.5. This section adds no new strategy
+parameter, indicator, runtime dependency, or inbound surface. It does not
+reopen Section 2 or 3.
+
+---
+
+# Capital-sizing and pair advisor (Section 20, added 2026-07-26)
+
+## 20.0 Intent
+
+A recommendation tool: given the scanner's existing pair-eligibility data, an
+account balance, and a risk percentage, suggest a trading pair and a
+position size, and show what that configuration would have earned
+historically — clearly labeled as history, never as a forecast. Independent
+of Section 19; advisory tooling, not on the go-live critical path.
+
+## 20.1 Pair recommendation (output polish only)
+
+No new scoring logic. `scanner.ts` already exports `opportunityScore`,
+`eligibilityReasons`, `optimalStep`, and `deriveRange`; `npm run scan`
+already calls them. This step only improves the CLI output: a clearer table
+(score, capture, eligibility reasons for rejected symbols, derived range).
+Zero change to any scoring value.
+
+## 20.2 Position-size advisor
+
+Given `--balance <quote-amount>` and `--riskPct <n>`, compute
+`totalQuoteCapital = balance × riskPct/100` and
+`quotePerOrder = totalQuoteCapital / numGrids`. Validate against the
+existing `1.5× minNotional` floor (`exchangeFilters.ts`/`config.ts` — reuse,
+do not reimplement); warn if the suggestion is too small for the requested
+`numGrids`. Cross-check against Section 14's G1–G5 capital schedule for the
+operator's stated current gate; warn (never block) if the suggestion exceeds
+that gate's ceiling.
+
+`--balance` is manual input by default — zero new API surface. Auto-fetching
+live balance via a new signed call to Binance's `/api/v3/account` endpoint
+is a documented later option (small, precedented addition to
+`binanceRest.ts`'s existing signed-request pattern; new authenticated
+surface that doesn't exist today), not part of this build.
+
+## 20.3 Historical evidence and disclaimed extrapolation
+
+Reuse `backtest.ts`'s existing replay/`buildDailyStats` machinery unchanged:
+run the top-ranked candidate(s) at the suggested sizing over a lookback
+window (default 30 days) and print the same cycles/net-PnL/capture-ratio/
+drawdown comparison it already produces. Add exactly one new derived line
+per candidate — *"if the last N days' rate continued, this would net
+approximately $X over 30 days"* (`(net PnL / days observed) × 30`) — always
+printed together with a fixed disclaimer: *"historical performance only —
+not a forecast; ignores regime changes and trending markets; grid bots lose
+money in strong trends (Section 1)."*
+
+**This is the one place in Sections 19–20 that sits directly against a
+locked non-goal** (18.5: "no yield targets or income promises... measured
+results only"). The extrapolated figure and its disclaimer are not
+separable. Any future change that prints the number without the disclaimer
+in the same output has silently crossed back into forbidden territory and
+must be reverted, not iterated on.
+
+## 20.4 Consolidated command
+
+`npm run advise -- --balance <n> --riskPct <n> [--days 30]` wires 20.1–20.3
+into one report: ranked eligible pairs, suggested sizing, and historical
+evidence with disclaimed extrapolation for the top candidate(s).
+
+## 20.5 Build order (extends Section 10/11.15/15/19)
+
+37. Scanner output polish (20.1).
+38. Position-size advisor + minNotional/G-gate validation tests (20.2).
+39. Historical-evidence + disclaimed-extrapolation report, with a test
+    asserting the figure and disclaimer are never emitted independently
+    (20.3).
+40. Consolidated `npm run advise` command (20.4).
+
+Sequencing: 37 has no dependency. 38 has no dependency on 37 or Section 19.
+39 depends on 38's sizing output. 40 composes 37–39. Independent of Section
+19 throughout — build in either order or interleaved.
+
+## 20.6 Non-goals
+
+Everything in 11.16, 16, 17.5, 18.5, and 19.8. Additionally: no forward
+profit projection without its disclaimer attached in the same output; no
+auto-fetched account balance in this build (20.2's manual-input default
+stands until separately approved); no change to scanner scoring, eligibility
+floors, or range-derivation math — 20.1 is presentation only.
