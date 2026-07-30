@@ -128,14 +128,19 @@ export function formatReport(input: {
   const lines: string[] = [];
   const all = cycleTotals(input.cycles);
   const days =
-    input.firstActivityMs !== null ? Math.max((input.nowMs - input.firstActivityMs) / 86_400_000, 1 / 24) : null;
+    input.firstActivityMs !== null
+      ? Math.max((input.nowMs - input.firstActivityMs) / 86_400_000, 1 / 24)
+      : null;
 
   lines.push(`GridBot report — ${input.mode} ${input.symbol} (${input.dbPath})`);
-  if (days !== null) lines.push(`period: ${new Date(input.firstActivityMs!).toISOString()} -> now (${days.toFixed(1)} days)`);
+  if (days !== null)
+    lines.push(`period: ${new Date(input.firstActivityMs!).toISOString()} -> now (${days.toFixed(1)} days)`);
   lines.push("");
 
   lines.push(`Realized cycles (net of recorded fees)`);
-  lines.push(`  all-time: ${all.cycles} cycle(s), net ${q(all.netQuote)} (gross ${q(all.grossQuote)}, fees ${all.feeQuote.toFixed(4)})`);
+  lines.push(
+    `  all-time: ${all.cycles} cycle(s), net ${q(all.netQuote)} (gross ${q(all.grossQuote)}, fees ${all.feeQuote.toFixed(4)})`,
+  );
   if ((input.bankedQuote ?? 0) > 0) {
     lines.push(`  banked: ${q(input.bankedQuote!)} (Section 11.8 ledger — move it off the exchange)`);
   }
@@ -146,7 +151,9 @@ export function formatReport(input: {
   if (input.holds.length > 0) {
     const sorted = [...input.holds].sort((a, b) => a - b);
     const median = sorted[Math.floor(sorted.length / 2)]!;
-    lines.push(`  hold time (buy fill -> cycle close): median ${median.toFixed(0)} min over ${sorted.length} cycle(s)`);
+    lines.push(
+      `  hold time (buy fill -> cycle close): median ${median.toFixed(0)} min over ${sorted.length} cycle(s)`,
+    );
   }
   lines.push("");
 
@@ -191,23 +198,20 @@ const DAY_MS = 24 * 3_600_000;
 
 /** One line per (day, generation): the metrics that tell us WHY a day was
  *  slow — capture ratio above all. */
-export function formatDailyStats(
-  rows: { day: string; generation: number; stats: DailyStats }[],
-): string {
+export function formatDailyStats(rows: { day: string; generation: number; stats: DailyStats }[]): string {
   const lines = ["", "Daily ledger (12.1) — capture = cycles / reversals the market offered at our step"];
   if (rows.length === 0) {
     lines.push("  (no complete data yet)");
     return lines.join("\n");
   }
   for (const { day, generation, stats: s } of rows) {
-    const capture = s.captureRatio === null
-      ? `-/-${""}`
-      : `${s.cycles}/${s.zigzagReversals}=${s.captureRatio.toFixed(2)}`;
+    const capture =
+      s.captureRatio === null ? `-/-${""}` : `${s.cycles}/${s.zigzagReversals}=${s.captureRatio.toFixed(2)}`;
     lines.push(
       `  ${day}  g${generation}  cycles ${s.cycles}  net ${q(s.netQuote)}  capture ${capture}  ` +
-      `gate-red ${s.gateRedPct.toFixed(0)}%  out-of-range ${s.outOfRangePct.toFixed(0)}%  ` +
-      `inventory ${s.inventoryPctTW.toFixed(0)}%tw  worst-dd ${s.inventoryDrawdownQuote.toFixed(2)}` +
-      (s.medianFillLatencyMin !== null ? `  fill-lat ${s.medianFillLatencyMin.toFixed(0)}m` : ""),
+        `gate-red ${s.gateRedPct.toFixed(0)}%  out-of-range ${s.outOfRangePct.toFixed(0)}%  ` +
+        `inventory ${s.inventoryPctTW.toFixed(0)}%tw  worst-dd ${s.inventoryDrawdownQuote.toFixed(2)}` +
+        (s.medianFillLatencyMin !== null ? `  fill-lat ${s.medianFillLatencyMin.toFixed(0)}m` : ""),
     );
   }
   lines.push("  capture near 0 with reversals > 0 = OUR step/range missed a market that was cycling.");
@@ -215,14 +219,24 @@ export function formatDailyStats(
 }
 
 /** Fetch one UTC day of 1m klines (two chunks — the API caps at 1000). */
-async function dayKlines(rest: BinanceRest, symbol: string, dayStartMs: number, dayEndMs: number): Promise<DayKline[]> {
+async function dayKlines(
+  rest: BinanceRest,
+  symbol: string,
+  dayStartMs: number,
+  dayEndMs: number,
+): Promise<DayKline[]> {
   const out: DayKline[] = [];
-  for (let cursor = dayStartMs; cursor < dayEndMs; ) {
+  for (let cursor = dayStartMs; cursor < dayEndMs;) {
     const raw = (await rest.publicGet("/api/v3/klines", {
-      symbol, interval: "1m", startTime: cursor, endTime: dayEndMs - 1, limit: 1000,
+      symbol,
+      interval: "1m",
+      startTime: cursor,
+      endTime: dayEndMs - 1,
+      limit: 1000,
     })) as [number, string, string, string, string][];
     if (!Array.isArray(raw) || raw.length === 0) break;
-    for (const k of raw) out.push({ openTime: k[0], high: Number(k[2]), low: Number(k[3]), close: Number(k[4]) });
+    for (const k of raw)
+      out.push({ openTime: k[0], high: Number(k[2]), low: Number(k[3]), close: Number(k[4]) });
     cursor = raw[raw.length - 1]![0] + 60_000;
     if (raw.length < 1000) break;
   }
@@ -259,8 +273,11 @@ export async function buildDailyStats(
   const klinesFor = opts.klinesFor ?? ((symbol, s, e) => dayKlines(rest, symbol, s, e));
   const gates = parseGateTransitions(store.eventsByKind("gate", 1_000_000));
   const fills = store.filledOrders().map((o) => ({
-    ts: o.updatedAt, side: o.side, qtyBase: Number(o.executedQty),
-    quote: Number(o.cummulativeQuoteQty), createdAt: o.createdAt,
+    ts: o.updatedAt,
+    side: o.side,
+    qtyBase: Number(o.executedQty),
+    quote: Number(o.cummulativeQuoteQty),
+    createdAt: o.createdAt,
   }));
   const cycles = store.allCycles();
   const mid = (config.lowerBound + config.upperBound) / 2;
@@ -281,7 +298,9 @@ export async function buildDailyStats(
       dayStartMs: dayStart,
       dayEndMs: dayEnd,
       cycles: cycles.map((c) => ({
-        closedAt: c.closedAt, pnlQuote: c.pnlQuote, feeQuote: c.feeQuote,
+        closedAt: c.closedAt,
+        pnlQuote: c.pnlQuote,
+        feeQuote: c.feeQuote,
         buyCreatedAt: store.getOrder(c.buyClientOrderId)?.createdAt ?? null,
       })),
       fills,
@@ -341,6 +360,5 @@ async function main(): Promise<void> {
   }
 }
 
-const runDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (runDirectly) void main();

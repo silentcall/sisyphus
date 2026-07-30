@@ -13,20 +13,38 @@ const MIN = 60_000;
 const T0 = Date.UTC(2026, 5, 1);
 
 test("candleTicks: open first, close last, nearer extreme first, all four prices", () => {
-  assert.deepEqual(candleTicks({ openTime: 0, open: 100, high: 110, low: 95, close: 105 }), [100, 95, 110, 105]);
-  assert.deepEqual(candleTicks({ openTime: 0, open: 105, high: 110, low: 95, close: 100 }), [105, 110, 95, 100]);
+  assert.deepEqual(
+    candleTicks({ openTime: 0, open: 100, high: 110, low: 95, close: 105 }),
+    [100, 95, 110, 105],
+  );
+  assert.deepEqual(
+    candleTicks({ openTime: 0, open: 105, high: 110, low: 95, close: 100 }),
+    [105, 110, 95, 100],
+  );
 });
 
 const BASE_RAW = {
-  useTestnet: true, shadowMode: false, symbol: "BTCUSDT",
-  lowerBound: 50_000, upperBound: 60_000, numGrids: 10,
-  quotePerOrder: 10, totalQuoteCapital: 120, feePctPerSide: 0.001, telegramEnabled: false,
+  useTestnet: true,
+  shadowMode: false,
+  symbol: "BTCUSDT",
+  lowerBound: 50_000,
+  upperBound: 60_000,
+  numGrids: 10,
+  quotePerOrder: 10,
+  totalQuoteCapital: 120,
+  feePctPerSide: 0.001,
+  telegramEnabled: false,
 };
 
 const FILTERS = parseSymbolFilters({
   symbol: "BTCUSDT",
   filters: [
-    { filterType: "PRICE_FILTER", minPrice: "0.01000000", maxPrice: "1000000.00000000", tickSize: "0.01000000" },
+    {
+      filterType: "PRICE_FILTER",
+      minPrice: "0.01000000",
+      maxPrice: "1000000.00000000",
+      tickSize: "0.01000000",
+    },
     { filterType: "LOT_SIZE", minQty: "0.00001000", maxQty: "9000.00000000", stepSize: "0.00001000" },
     { filterType: "NOTIONAL", minNotional: "5.00000000" },
   ],

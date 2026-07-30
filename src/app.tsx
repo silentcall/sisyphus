@@ -122,7 +122,13 @@ function loadRecentEvents(state: AppState): EventRow[] {
 // Menu component
 // ---------------------------------------------------------------------------
 
-function MenuApp({ state, onDone }: { state: AppState; onDone: (c: MenuChoice) => void }): React.ReactElement {
+function MenuApp({
+  state,
+  onDone,
+}: {
+  state: AppState;
+  onDone: (c: MenuChoice) => void;
+}): React.ReactElement {
   const items = buildMenuItems(state);
   const enabled = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0);
   const [cursor, setCursor] = useState(enabled[0] ?? 0);
@@ -161,8 +167,8 @@ function MenuApp({ state, onDone }: { state: AppState; onDone: (c: MenuChoice) =
     return (
       <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}>
         <Text color="red" bold>
-          Flatten cancels ALL open orders on {state.config?.symbol ?? "the symbol"} — including any
-          placed manually.
+          Flatten cancels ALL open orders on {state.config?.symbol ?? "the symbol"} — including any placed
+          manually.
         </Text>
         <Text>Enter = proceed · any other key = back</Text>
       </Box>
@@ -268,8 +274,7 @@ async function main(): Promise<void> {
   console.log("bye — nothing is left running (resting orders, if any, stay on the exchange).");
 }
 
-const runDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (runDirectly) {
   main().catch((e: unknown) => {

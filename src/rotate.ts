@@ -32,15 +32,15 @@ const META_PLAN = "rotationPlan";
 const HEARTBEAT_FRESH_MS = 90_000;
 
 export type RotationState =
-  | "PLANNED"
-  | "ENGINE_STOPPED"
-  | "FLATTENED"
-  | "RECONCILED"
-  | "DISPOSED"
-  | "RECONFIGURED";
+  "PLANNED" | "ENGINE_STOPPED" | "FLATTENED" | "RECONCILED" | "DISPOSED" | "RECONFIGURED";
 
 const ORDER: readonly RotationState[] = [
-  "PLANNED", "ENGINE_STOPPED", "FLATTENED", "RECONCILED", "DISPOSED", "RECONFIGURED",
+  "PLANNED",
+  "ENGINE_STOPPED",
+  "FLATTENED",
+  "RECONCILED",
+  "DISPOSED",
+  "RECONFIGURED",
 ];
 
 export interface RotationPlan {
@@ -95,7 +95,10 @@ export class RotationStop extends Error {}
  *  the true remainder so the caller can persist it instead of resubmitting
  *  the original (already-partially-sold) amount on the next attempt. */
 export class DisposalPartial extends Error {
-  constructor(public readonly remainingQty: string, message: string) {
+  constructor(
+    public readonly remainingQty: string,
+    message: string,
+  ) {
     super(message);
     this.name = "DisposalPartial";
   }
@@ -124,7 +127,11 @@ export interface MissedSellResult {
 }
 
 /** Record cycles for SELL fills that landed while no engine was alive (engine math, duplicate-guarded). */
-export function recordMissedSellCycles(store: GridStore, sellClientOrderIds: readonly string[], nowMs: number): MissedSellResult {
+export function recordMissedSellCycles(
+  store: GridStore,
+  sellClientOrderIds: readonly string[],
+  nowMs: number,
+): MissedSellResult {
   let recorded = 0;
   let strandedQty = 0;
   for (const id of sellClientOrderIds) {
@@ -136,7 +143,9 @@ export function recordMissedSellCycles(store: GridStore, sellClientOrderIds: rea
     // Per-unit cost from the immutable original buy — see engine.ts#afterFill
     // for why this is safe to prorate rather than charging the full buy cost
     // against whatever fraction of the sell actually executed.
-    const unitNotional = hasBuy ? Number(buy!.cummulativeQuoteQty) / Number(buy!.executedQty) : Number(row.price);
+    const unitNotional = hasBuy
+      ? Number(buy!.cummulativeQuoteQty) / Number(buy!.executedQty)
+      : Number(row.price);
     const unitFee = hasBuy ? buy!.feeQuote / Number(buy!.executedQty) : 0;
     const executedQty = Number(row.executedQty);
     const origQty = Number(row.origQty);
@@ -144,9 +153,16 @@ export function recordMissedSellCycles(store: GridStore, sellClientOrderIds: rea
     const fees = unitFee * executedQty + row.feeQuote;
     const sellQuote = Number(row.cummulativeQuoteQty);
     store.recordCycle({
-      generation: row.generation, level: row.level, qty: row.executedQty,
-      buyClientOrderId: row.pairClientOrderId ?? "unknown", sellClientOrderId: row.clientOrderId,
-      buyQuote, sellQuote, feeQuote: fees, pnlQuote: sellQuote - buyQuote - fees, closedAt: nowMs,
+      generation: row.generation,
+      level: row.level,
+      qty: row.executedQty,
+      buyClientOrderId: row.pairClientOrderId ?? "unknown",
+      sellClientOrderId: row.clientOrderId,
+      buyQuote,
+      sellQuote,
+      feeQuote: fees,
+      pnlQuote: sellQuote - buyQuote - fees,
+      closedAt: nowMs,
     });
     recorded++;
     if (executedQty < origQty) strandedQty += origQty - executedQty;
@@ -165,7 +181,10 @@ export interface DisposalOps {
   /** Throws WouldMatch-like (caller treats as "reprice, try again") on -2010. */
   placeMakerSell: (symbol: string, qty: string, price: string, clientOrderId: string) => Promise<void>;
   /** null = the exchange has no record of this order (e.g. Binance -2013). */
-  queryOrder: (symbol: string, clientOrderId: string) => Promise<{ status: string; executedQty: string } | null>;
+  queryOrder: (
+    symbol: string,
+    clientOrderId: string,
+  ) => Promise<{ status: string; executedQty: string } | null>;
   /** Never throws for "already gone" (-2011) — swallow it; the caller ALWAYS
    *  re-queries afterward rather than trusting a cancel response as proof of fill. */
   cancelOrder: (symbol: string, clientOrderId: string) => Promise<void>;
@@ -201,7 +220,10 @@ export async function disposeInventoryCore(
     const remaining = Number(floorToStep(target - totalExecuted, filters.stepSize));
     const bid = await ops.bidPrice(symbol);
     if (isDust(remaining, bid)) {
-      if (remaining > 0) out(`remaining ${remaining} is dust (below step or minNotional at current book) — leaving it, cannot be sold further`);
+      if (remaining > 0)
+        out(
+          `remaining ${remaining} is dust (below step or minNotional at current book) — leaving it, cannot be sold further`,
+        );
       return;
     }
     const remainingStr = floorToStep(remaining, filters.stepSize);
@@ -288,7 +310,9 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
 
   if (!done("ENGINE_STOPPED")) {
     if (deps.heartbeatFresh()) {
-      throw new RotationStop("the bot is RUNNING (fresh heartbeat) — quit it (q), then rerun npm run rotate to resume");
+      throw new RotationStop(
+        "the bot is RUNNING (fresh heartbeat) — quit it (q), then rerun npm run rotate to resume",
+      );
     }
     persist(store, (state = "ENGINE_STOPPED"), plan);
     out("engine confirmed stopped");
@@ -304,14 +328,19 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     const report = await deps.reconcileOldSymbol(plan.fromSymbol);
     out(formatReconcileReport(report));
     if (!report.ok) {
-      throw new Error("reconcile found unrepairable mismatches — resolve manually, then rerun npm run rotate");
+      throw new Error(
+        "reconcile found unrepairable mismatches — resolve manually, then rerun npm run rotate",
+      );
     }
     const sells = report.missedFills.filter((m) => m.side === "SELL").map((m) => m.clientOrderId);
     const missedSells = recordMissedSellCycles(store, sells, now());
-    if (missedSells.recorded > 0) out(`recorded ${missedSells.recorded} cycle(s) from sell fills that landed while the bot was down`);
+    if (missedSells.recorded > 0)
+      out(`recorded ${missedSells.recorded} cycle(s) from sell fills that landed while the bot was down`);
     if (missedSells.strandedQty > 0) {
       plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + missedSells.strandedQty) };
-      out(`+${missedSells.strandedQty} base from a partially-filled sell canceled during flatten joins the disposal`);
+      out(
+        `+${missedSells.strandedQty} base from a partially-filled sell canceled during flatten joins the disposal`,
+      );
     }
     const missedBuys = report.missedFills.filter((m) => m.side === "BUY");
     if (missedBuys.length > 0) {
@@ -330,7 +359,9 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
       const extra = stranded.reduce((s, p) => s + Number(p.qty), 0);
       plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + extra) };
       for (const p of stranded) store.removePendingPair(p.id);
-      out(`${stranded.length} pending pair(s) totaling ${extra} base (grid SELL never placed) folded into disposal`);
+      out(
+        `${stranded.length} pending pair(s) totaling ${extra} base (grid SELL never placed) folded into disposal`,
+      );
     }
     persist(store, (state = "RECONCILED"), plan);
   }
@@ -340,7 +371,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
       if (!plan.disposeAuthorized) {
         throw new RotationStop(
           `inventory ${plan.disposeQty} base is held on ${plan.fromSymbol} and disposal was not authorized — ` +
-          `rerun as npm run rotate -- --dispose (maker-only sell), or sell manually and rerun to resume`,
+            `rerun as npm run rotate -- --dispose (maker-only sell), or sell manually and rerun to resume`,
         );
       }
       try {
@@ -352,7 +383,9 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
           // original amount and oversell what's already gone (finding #4).
           plan = { ...plan, disposeQty: e.remainingQty };
           persist(store, state, plan);
-          throw new RotationStop(`${e.message} — rerun npm run rotate to continue with the remainder (already authorized)`);
+          throw new RotationStop(
+            `${e.message} — rerun npm run rotate to continue with the remainder (already authorized)`,
+          );
         }
         throw e;
       }
@@ -361,9 +394,15 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
   }
 
   if (!done("RECONFIGURED")) {
-    deps.writeConfigPatch({ symbol: plan.toSymbol, lowerBound: plan.lowerBound, upperBound: plan.upperBound });
+    deps.writeConfigPatch({
+      symbol: plan.toSymbol,
+      lowerBound: plan.lowerBound,
+      upperBound: plan.upperBound,
+    });
     persist(store, (state = "RECONFIGURED"), plan);
-    out(`config now points at ${plan.toSymbol} [${plan.lowerBound}, ${plan.upperBound}] — generation bumps at next start`);
+    out(
+      `config now points at ${plan.toSymbol} [${plan.lowerBound}, ${plan.upperBound}] — generation bumps at next start`,
+    );
   }
 
   store.transaction(() => {
@@ -401,7 +440,14 @@ interface ScanCandidate {
 
 /** Best eligible candidate (or --to override) from the latest persisted scan. */
 export function planFromScan(
-  rows: readonly { ts: number; symbol: string; role: string; eligible: boolean; score: number; inputs: string }[],
+  rows: readonly {
+    ts: number;
+    symbol: string;
+    role: string;
+    eligible: boolean;
+    score: number;
+    inputs: string;
+  }[],
   cfg: Pick<GridBotConfig, "symbol" | "scanIntervalHours">,
   nowMs: number,
   toOverride: string | null,
@@ -413,7 +459,11 @@ export function planFromScan(
   }
   const eligible = rows
     .filter((r) => r.role === "candidate" && r.eligible && r.symbol !== cfg.symbol)
-    .map((r) => ({ symbol: r.symbol, score: r.score, range: (JSON.parse(r.inputs) as { range: DerivedRange | null }).range }))
+    .map((r) => ({
+      symbol: r.symbol,
+      score: r.score,
+      range: (JSON.parse(r.inputs) as { range: DerivedRange | null }).range,
+    }))
     .filter((r): r is ScanCandidate => r.range !== null)
     .sort((a, b) => b.score - a.score);
   if (toOverride) {
@@ -464,10 +514,14 @@ export function makeRotateDeps(opts: {
     cancelAllOpen: (symbol) => runFlatten({ rest, symbol, out }),
     reconcileOldSymbol: (symbol) =>
       reconcile(store, {
-        openOrders: async () => (await rest.signed("GET", "/api/v3/openOrders", { symbol })) as ExchangeOrder[],
+        openOrders: async () =>
+          (await rest.signed("GET", "/api/v3/openOrders", { symbol })) as ExchangeOrder[],
         queryOrder: async (clientOrderId) => {
           try {
-            return (await rest.signed("GET", "/api/v3/order", { symbol, origClientOrderId: clientOrderId })) as ExchangeOrder;
+            return (await rest.signed("GET", "/api/v3/order", {
+              symbol,
+              origClientOrderId: clientOrderId,
+            })) as ExchangeOrder;
           } catch (e) {
             if (e instanceof BinanceApiError && e.binanceCode === -2013) return null;
             throw e;
@@ -478,11 +532,20 @@ export function makeRotateDeps(opts: {
       const info = (await rest.publicGet("/api/v3/exchangeInfo", { symbol })) as { symbols?: unknown[] };
       const filters = parseSymbolFilters(info.symbols?.[0]);
       const ops: DisposalOps = {
-        bidPrice: async (s) => Number(((await rest.publicGet("/api/v3/ticker/bookTicker", { symbol: s })) as { bidPrice: string }).bidPrice),
+        bidPrice: async (s) =>
+          Number(
+            ((await rest.publicGet("/api/v3/ticker/bookTicker", { symbol: s })) as { bidPrice: string })
+              .bidPrice,
+          ),
         placeMakerSell: async (s, sellQty, price, clientOrderId) => {
           try {
             await rest.signed("POST", "/api/v3/order", {
-              symbol: s, side: "SELL", type: "LIMIT_MAKER", quantity: sellQty, price, newClientOrderId: clientOrderId,
+              symbol: s,
+              side: "SELL",
+              type: "LIMIT_MAKER",
+              quantity: sellQty,
+              price,
+              newClientOrderId: clientOrderId,
             });
           } catch (e) {
             if (e instanceof BinanceApiError && e.binanceCode === -2010) throw new WouldMatchDisposal();
@@ -491,7 +554,10 @@ export function makeRotateDeps(opts: {
         },
         queryOrder: async (s, clientOrderId) => {
           try {
-            return (await rest.signed("GET", "/api/v3/order", { symbol: s, origClientOrderId: clientOrderId })) as { status: string; executedQty: string };
+            return (await rest.signed("GET", "/api/v3/order", {
+              symbol: s,
+              origClientOrderId: clientOrderId,
+            })) as { status: string; executedQty: string };
           } catch (e) {
             if (e instanceof BinanceApiError && e.binanceCode === -2013) return null; // exchange has no record — never guess
             throw e;
@@ -526,11 +592,16 @@ async function main(): Promise<void> {
   const rerange = args.includes("--rerange");
   const toIdx = args.indexOf("--to");
   const toOverride = toIdx >= 0 ? (args[toIdx + 1] ?? null) : null;
-  if (rerange && toOverride) throw new Error("--rerange keeps the current symbol; it cannot be combined with --to");
+  if (rerange && toOverride)
+    throw new Error("--rerange keeps the current symbol; it cannot be combined with --to");
 
   const config = loadConfigFile();
   const creds = loadCredentials({ telegramEnabled: false });
-  const rest = new BinanceRest({ apiKey: creds.apiKey, apiSecret: creds.apiSecret, useTestnet: config.useTestnet });
+  const rest = new BinanceRest({
+    apiKey: creds.apiKey,
+    apiSecret: creds.apiSecret,
+    useTestnet: config.useTestnet,
+  });
   const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
   const logger = new FileLogger();
   const out = (line: string): void => {
@@ -550,7 +621,9 @@ async function main(): Promise<void> {
     }
 
     if (deps.heartbeatFresh()) {
-      out("the bot is RUNNING (fresh heartbeat) — quit it (q) first; rotation never operates on a live engine.");
+      out(
+        "the bot is RUNNING (fresh heartbeat) — quit it (q) first; rotation never operates on a live engine.",
+      );
       process.exitCode = 1;
       return;
     }
@@ -560,7 +633,7 @@ async function main(): Promise<void> {
     if (unrealized.costQuote > config.maxRotateInventoryQuote && !dispose) {
       out(
         `held inventory costs ${unrealized.costQuote.toFixed(2)} quote (cap ${config.maxRotateInventoryQuote}) — ` +
-        `wait for the resting sells to fill, or authorize maker-only disposal with npm run rotate -- --dispose`,
+          `wait for the resting sells to fill, or authorize maker-only disposal with npm run rotate -- --dispose`,
       );
       process.exitCode = 1;
       return;
@@ -572,18 +645,28 @@ async function main(): Promise<void> {
     if (rerange) {
       range = rerangeFromScan(store.latestScanRows(), config, Date.now());
       toSymbol = config.symbol;
-      out(`re-range plan: ${config.symbol} stays; range ${config.lowerBound}-${config.upperBound} -> ${range.lowerBound}-${range.upperBound}`);
-      out(`  step ${range.stepPctAtTop.toFixed(2)}% at top; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`);
+      out(
+        `re-range plan: ${config.symbol} stays; range ${config.lowerBound}-${config.upperBound} -> ${range.lowerBound}-${range.upperBound}`,
+      );
+      out(
+        `  step ${range.stepPctAtTop.toFixed(2)}% at top; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`,
+      );
     } else {
       const target = planFromScan(store.latestScanRows(), config, Date.now(), toOverride);
       toSymbol = target.symbol;
       range = target.range;
       out(`rotation plan: ${config.symbol} -> ${target.symbol}`);
-      out(`  new range ${range.lowerBound} - ${range.upperBound} (step ${range.stepPctAtTop.toFixed(2)}% at top)`);
-      out(`  candidate score ${target.score.toFixed(1)}; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`);
+      out(
+        `  new range ${range.lowerBound} - ${range.upperBound} (step ${range.stepPctAtTop.toFixed(2)}% at top)`,
+      );
+      out(
+        `  candidate score ${target.score.toFixed(1)}; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`,
+      );
     }
     const rl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = (await rl.question(`type the target symbol (${toSymbol}) to confirm, anything else aborts: `)).trim();
+    const answer = (
+      await rl.question(`type the target symbol (${toSymbol}) to confirm, anything else aborts: `)
+    ).trim();
     rl.close();
     if (answer !== toSymbol) {
       out("aborted — nothing was changed");
@@ -618,7 +701,9 @@ const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToF
 if (runDirectly) {
   main().catch((e: unknown) => {
     console.error(`rotate FAILED: ${(e as Error).message}`);
-    console.error("the rotation state is preserved — rerun npm run rotate to resume after resolving the cause.");
+    console.error(
+      "the rotation state is preserved — rerun npm run rotate to resume after resolving the cause.",
+    );
     new FileLogger().line("fatal", `rotate FAILED: ${(e as Error).message}`);
     process.exit(1);
   });

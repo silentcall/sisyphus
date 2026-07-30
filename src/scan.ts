@@ -11,11 +11,30 @@ import { parseSymbolFilters } from "./exchangeFilters.js";
 import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import {
-  sMinFraction, sMinForSymbol, opportunityScore, eligibilityReasons, deriveRange, optimalStep,
-  type DerivedRange, type OpportunityScore, type OptimalStep,
+  sMinFraction,
+  sMinForSymbol,
+  opportunityScore,
+  eligibilityReasons,
+  deriveRange,
+  optimalStep,
+  type DerivedRange,
+  type OpportunityScore,
+  type OptimalStep,
 } from "./scanner.js";
-import { evaluateHealth, gateRedPct, outOfRangePct, emaSlopePctPerHour, type GateTransition, type HealthVerdict } from "./health.js";
-import { evaluateRotationRules, evaluateRerangeRules, stageBEventCount, type ScanOutcome } from "./autopilot.js";
+import {
+  evaluateHealth,
+  gateRedPct,
+  outOfRangePct,
+  emaSlopePctPerHour,
+  type GateTransition,
+  type HealthVerdict,
+} from "./health.js";
+import {
+  evaluateRotationRules,
+  evaluateRerangeRules,
+  stageBEventCount,
+  type ScanOutcome,
+} from "./autopilot.js";
 
 const HOUR = 3_600_000;
 
@@ -45,7 +64,11 @@ interface KlineValues {
 }
 
 /** Most recent `count` 1m closes+extremes, oldest first (two paged calls per 11.2). */
-async function fetchCloses(rest: MarketDataClient, symbol: string, count = 1440): Promise<{ closes: number[]; high: number; low: number }> {
+async function fetchCloses(
+  rest: MarketDataClient,
+  symbol: string,
+  count = 1440,
+): Promise<{ closes: number[]; high: number; low: number }> {
   const rows: KlineValues[] = [];
   let endTime: number | undefined;
   while (rows.length < count) {
@@ -56,9 +79,12 @@ async function fetchCloses(rest: MarketDataClient, symbol: string, count = 1440)
     const page = raw.map((value, i): KlineValues => {
       if (!Array.isArray(value)) throw new Error(`${symbol}: malformed klines row ${i} (expected an array)`);
       const numericValues = [value[0], value[2], value[3], value[4]];
-      if (numericValues.some((n) =>
-        (typeof n !== "string" && typeof n !== "number") || (typeof n === "string" && n.trim() === "")
-      )) {
+      if (
+        numericValues.some(
+          (n) =>
+            (typeof n !== "string" && typeof n !== "number") || (typeof n === "string" && n.trim() === ""),
+        )
+      ) {
         throw new Error(`${symbol}: malformed klines row ${i} (missing timestamp/high/low/close)`);
       }
       const parsed = {
@@ -86,9 +112,7 @@ async function fetchCloses(rest: MarketDataClient, symbol: string, count = 1440)
 
 /** 'gate' events -> ordered transitions (messages start "gate RED"/"gate GREEN"). */
 export function parseGateTransitions(events: readonly { ts: number; message: string }[]): GateTransition[] {
-  return [...events]
-    .sort((a, b) => a.ts - b.ts)
-    .map((e) => ({ ts: e.ts, red: e.message.includes("RED") }));
+  return [...events].sort((a, b) => a.ts - b.ts).map((e) => ({ ts: e.ts, red: e.message.includes("RED") }));
 }
 
 /** R1: incumbent unhealthy on every scan covering the trailing persist window. */
@@ -125,7 +149,11 @@ export async function performScan(
   {
     // ---- universe ----------------------------------------------------------
     const infoRaw = await rest.publicGet("/api/v3/exchangeInfo");
-    if (typeof infoRaw !== "object" || infoRaw === null || !Array.isArray((infoRaw as { symbols?: unknown }).symbols)) {
+    if (
+      typeof infoRaw !== "object" ||
+      infoRaw === null ||
+      !Array.isArray((infoRaw as { symbols?: unknown }).symbols)
+    ) {
       throw new Error("malformed exchangeInfo response");
     }
     const info = infoRaw as { symbols: Record<string, unknown>[] };
@@ -143,7 +171,9 @@ export async function performScan(
       .sort((a, b) => (volume.get(b["symbol"] as string) ?? 0) - (volume.get(a["symbol"] as string) ?? 0))
       .slice(0, cfg.universeTop);
     if (incumbentInfo && !universe.some((s) => s["symbol"] === cfg.symbol)) universe.push(incumbentInfo);
-    out(`scanning ${universe.length} ${quoteAsset} pairs on ${cfg.useTestnet ? "TESTNET" : "LIVE"} (top ${cfg.universeTop} by volume)...`);
+    out(
+      `scanning ${universe.length} ${quoteAsset} pairs on ${cfg.useTestnet ? "TESTNET" : "LIVE"} (top ${cfg.universeTop} by volume)...`,
+    );
 
     // ---- per-symbol metrics (bounded concurrency, ~4 weight/symbol) --------
     const reports: SymbolReport[] = [];
@@ -167,21 +197,48 @@ export async function performScan(
             const optimal = optimalStep(closes, sMinSym, roundTrip);
             const reasons = eligibilityReasons(
               {
-                symbol, status: s["status"] as string, quoteAsset: s["quoteAsset"] as string,
-                baseAsset: s["baseAsset"] as string, quoteVolume24h: volume.get(symbol) ?? 0,
-                minNotional: Number(filters.minNotional), livenessValue: score.liveness,
+                symbol,
+                status: s["status"] as string,
+                quoteAsset: s["quoteAsset"] as string,
+                baseAsset: s["baseAsset"] as string,
+                quoteVolume24h: volume.get(symbol) ?? 0,
+                minNotional: Number(filters.minNotional),
+                livenessValue: score.liveness,
               },
-              cfg, quoteAsset,
+              cfg,
+              quoteAsset,
             );
             const lastClose = closes.at(-1) ?? 0;
-            const range = deriveRange({ mid: lastClose, high24h: high, low24h: low }, cfg, filters, sMinSym, optimal.stepFraction);
+            const range = deriveRange(
+              { mid: lastClose, high24h: high, low24h: low },
+              cfg,
+              filters,
+              sMinSym,
+              optimal.stepFraction,
+            );
             if (range === null) reasons.push("no valid range derivable");
-            reports.push({ symbol, eligible: reasons.length === 0, reasons, score, range, lastClose, quoteVolume24h: volume.get(symbol) ?? 0, sMin: sMinSym, optimal });
+            reports.push({
+              symbol,
+              eligible: reasons.length === 0,
+              reasons,
+              score,
+              range,
+              lastClose,
+              quoteVolume24h: volume.get(symbol) ?? 0,
+              sMin: sMinSym,
+              optimal,
+            });
           } catch (e) {
             reports.push({
-              symbol, eligible: false, reasons: [`scan failed: ${(e as Error).message}`],
-              score: { revPerDay: 0, liveness: 0, score: 0 }, range: null, lastClose: 0, quoteVolume24h: 0,
-              sMin: sMinForSymbol(cfg, symbol), optimal: null,
+              symbol,
+              eligible: false,
+              reasons: [`scan failed: ${(e as Error).message}`],
+              score: { revPerDay: 0, liveness: 0, score: 0 },
+              range: null,
+              lastClose: 0,
+              quoteVolume24h: 0,
+              sMin: sMinForSymbol(cfg, symbol),
+              optimal: null,
             });
           }
         }
@@ -191,7 +248,7 @@ export async function performScan(
     // ---- incumbent health ---------------------------------------------------
     const inc = reports.find((r) => r.symbol === cfg.symbol);
     const incCloses24h = inc
-      ? (marketData.get(cfg.symbol) ?? await fetchCloses(rest, cfg.symbol, 1440)).closes
+      ? (marketData.get(cfg.symbol) ?? (await fetchCloses(rest, cfg.symbol, 1440))).closes
       : [];
     const generation = Number(store.getMeta("generation") ?? "1");
     const firstOrderTs = store.firstOrderTsForGeneration(generation);
@@ -202,7 +259,9 @@ export async function performScan(
 
     const health: HealthVerdict = evaluateHealth(
       {
-        closes24h: incCloses24h, lowerBound: cfg.lowerBound, upperBound: cfg.upperBound,
+        closes24h: incCloses24h,
+        lowerBound: cfg.lowerBound,
+        upperBound: cfg.upperBound,
         cyclesLast72h: store.realizedSince(now - 72 * HOUR).cycles,
         tenureHours: firstOrderTs === null ? 0 : (now - firstOrderTs) / HOUR,
         gateRedPct24h: gateRedPct(gateEvents, now - 24 * HOUR, now),
@@ -219,17 +278,29 @@ export async function performScan(
     for (const r of reports) {
       const isInc = r.symbol === cfg.symbol;
       store.addScanRow({
-        ts: now, symbol: r.symbol, role: isInc ? "incumbent" : "candidate",
-        eligible: r.eligible, unhealthy: isInc ? health.unhealthy : null, score: r.score.score,
+        ts: now,
+        symbol: r.symbol,
+        role: isInc ? "incumbent" : "candidate",
+        eligible: r.eligible,
+        unhealthy: isInc ? health.unhealthy : null,
+        score: r.score.score,
         inputs: JSON.stringify({
-          reasons: r.reasons, score: r.score, range: r.range, lastClose: r.lastClose,
-          quoteVolume24h: r.quoteVolume24h, sMin: r.sMin, optimalStep: r.optimal, ...(isInc ? { health } : {}),
+          reasons: r.reasons,
+          score: r.score,
+          range: r.range,
+          lastClose: r.lastClose,
+          quoteVolume24h: r.quoteVolume24h,
+          sMin: r.sMin,
+          optimalStep: r.optimal,
+          ...(isInc ? { health } : {}),
         }),
       });
     }
 
     // ---- R1-R6 checklist ----------------------------------------------------
-    const candidates = reports.filter((r) => r.eligible && r.symbol !== cfg.symbol).sort((a, b) => b.score.score - a.score.score);
+    const candidates = reports
+      .filter((r) => r.eligible && r.symbol !== cfg.symbol)
+      .sort((a, b) => b.score.score - a.score.score);
     const best = candidates[0];
     const incScore = inc?.score.score ?? 0;
     const streakMs = unhealthyStreakMs(
@@ -286,20 +357,28 @@ export async function performScan(
     for (const r of candidates.slice(0, 10)) {
       out(
         `  ${r.symbol.padEnd(12)} score ${r.score.score.toFixed(1).padStart(6)}` +
-        ` (${r.score.revPerDay.toFixed(1)} rev/day x ${(r.score.liveness * 100).toFixed(0)}% live)` +
-        (r.optimal ? ` s* ${(r.optimal.stepFraction * 100).toFixed(2)}% (${r.optimal.multiple}x)` : "") +
-        (r.range ? ` range ${r.range.lowerBound}-${r.range.upperBound} step ${r.range.stepPctAtTop.toFixed(2)}%` : ""),
+          ` (${r.score.revPerDay.toFixed(1)} rev/day x ${(r.score.liveness * 100).toFixed(0)}% live)` +
+          (r.optimal ? ` s* ${(r.optimal.stepFraction * 100).toFixed(2)}% (${r.optimal.multiple}x)` : "") +
+          (r.range
+            ? ` range ${r.range.lowerBound}-${r.range.upperBound} step ${r.range.stepPctAtTop.toFixed(2)}%`
+            : ""),
       );
     }
     out(`\n=== incumbent ${cfg.symbol} ===`);
-    out(`  score ${incScore.toFixed(1)} (${(inc?.score.revPerDay ?? 0).toFixed(1)} rev/day x ${((inc?.score.liveness ?? 0) * 100).toFixed(0)}% live)`);
+    out(
+      `  score ${incScore.toFixed(1)} (${(inc?.score.revPerDay ?? 0).toFixed(1)} rev/day x ${((inc?.score.liveness ?? 0) * 100).toFixed(0)}% live)`,
+    );
     if (inc?.optimal) {
       out(
         `  optimal step s* ${(inc.optimal.stepFraction * 100).toFixed(2)}% (${inc.optimal.multiple}x sMin, ` +
-        `${inc.optimal.candidates.find((c) => c.multiple === inc.optimal!.multiple)?.reversals ?? 0} reversals/24h measured)`,
+          `${inc.optimal.candidates.find((c) => c.multiple === inc.optimal!.multiple)?.reversals ?? 0} reversals/24h measured)`,
       );
     }
-    out(health.unhealthy ? `  UNHEALTHY:\n${health.reasons.map((r) => `    ${r}`).join("\n")}` : "  healthy — all H rules green");
+    out(
+      health.unhealthy
+        ? `  UNHEALTHY:\n${health.reasons.map((r) => `    ${r}`).join("\n")}`
+        : "  healthy — all H rules green",
+    );
     out(`\n=== rotation checklist ===`);
     for (const r of rules) out(`  ${r.ok ? "PASS" : "no  "} ${r.name}: ${r.detail}`);
     const allPass = rules.every((r) => r.ok);
@@ -307,12 +386,18 @@ export async function performScan(
     out(`\n=== re-range checklist (13.3) ===`);
     for (const r of rerangeRules) out(`  ${r.ok ? "PASS" : "no  "} ${r.name}: ${r.detail}`);
     out("");
-    if (heartbeat > now - 90_000) out("note: the bot is RUNNING (fresh heartbeat) — rotate requires stopping it first.");
-    out(allPass && best
-      ? `RECOMMENDATION: rotate to ${best.symbol} (range ${best.range?.lowerBound}-${best.range?.upperBound}) — npm run rotate`
-      : rerangeAllPass
-        ? `RECOMMENDATION: re-range ${cfg.symbol} to ${rerange.range.lowerBound}-${rerange.range.upperBound} — npm run rotate -- --rerange`
-        : `RECOMMENDATION: stay on ${cfg.symbol} — ${rules.filter((r) => !r.ok).map((r) => r.name).join(", ")} not met`);
+    if (heartbeat > now - 90_000)
+      out("note: the bot is RUNNING (fresh heartbeat) — rotate requires stopping it first.");
+    out(
+      allPass && best
+        ? `RECOMMENDATION: rotate to ${best.symbol} (range ${best.range?.lowerBound}-${best.range?.upperBound}) — npm run rotate`
+        : rerangeAllPass
+          ? `RECOMMENDATION: re-range ${cfg.symbol} to ${rerange.range.lowerBound}-${rerange.range.upperBound} — npm run rotate -- --rerange`
+          : `RECOMMENDATION: stay on ${cfg.symbol} — ${rules
+              .filter((r) => !r.ok)
+              .map((r) => r.name)
+              .join(", ")} not met`,
+    );
 
     return {
       ts: now,

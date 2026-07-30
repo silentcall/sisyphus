@@ -21,7 +21,10 @@ export function sMinFraction(
 /** Per-symbol sMin (13.1): a fee override changes the viable step, so a 0-fee
  *  pair with modest oscillation can legitimately outrank a fee-paying one. */
 export function sMinForSymbol(
-  cfg: Pick<GridBotConfig, "minSpacingFeeMultiple" | "feePctPerSide" | "minStepAbsPct" | "feeOverridesBySymbol">,
+  cfg: Pick<
+    GridBotConfig,
+    "minSpacingFeeMultiple" | "feePctPerSide" | "minStepAbsPct" | "feeOverridesBySymbol"
+  >,
   symbol: string,
 ): number {
   const fee = cfg.feeOverridesBySymbol[symbol] ?? cfg.feePctPerSide;
@@ -123,7 +126,8 @@ export function eligibilityReasons(
   const reasons: string[] = [];
   if (s.quoteAsset !== quoteAsset) reasons.push(`quote asset ${s.quoteAsset} != ${quoteAsset}`);
   if (s.status !== "TRADING") reasons.push(`status ${s.status}`);
-  if (cfg.excludedBases.includes(s.baseAsset)) reasons.push(`base ${s.baseAsset} is excluded (pegged/wrapped)`);
+  if (cfg.excludedBases.includes(s.baseAsset))
+    reasons.push(`base ${s.baseAsset} is excluded (pegged/wrapped)`);
   if (cfg.useTestnet) {
     if (s.livenessValue < 0.5) reasons.push(`testnet liveness ${(s.livenessValue * 100).toFixed(0)}% < 50%`);
   } else if (s.quoteVolume24h < cfg.minQuoteVolume24h) {
@@ -172,13 +176,23 @@ export function optimalStep(
   const candidates: StepCandidate[] = STEP_MULTIPLES.map((multiple) => {
     const stepFraction = sMin * multiple;
     const reversals = zigzagReversals(closes, stepFraction);
-    return { multiple, stepFraction, reversals, netCapture: reversals * (stepFraction - roundTripFeeFraction) };
+    return {
+      multiple,
+      stepFraction,
+      reversals,
+      netCapture: reversals * (stepFraction - roundTripFeeFraction),
+    };
   });
   let best = candidates[0]!;
   for (const c of candidates) {
     if (c.netCapture > best.netCapture) best = c;
   }
-  return { stepFraction: best.stepFraction, multiple: best.multiple, netCapture: best.netCapture, candidates };
+  return {
+    stepFraction: best.stepFraction,
+    multiple: best.multiple,
+    netCapture: best.netCapture,
+    candidates,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +232,10 @@ export function deriveRange(
 ): DerivedRange | null {
   if (!(p.mid > 0) || !(p.high24h >= p.low24h)) return null;
   const sMin = sMinOverride ?? sMinFraction(cfg);
-  const stepPct = Math.max(sMin * 1.05, stepFractionOverride ?? (p.high24h - p.low24h) / p.mid / cfg.numGrids);
+  const stepPct = Math.max(
+    sMin * 1.05,
+    stepFractionOverride ?? (p.high24h - p.low24h) / p.mid / cfg.numGrids,
+  );
   const half = stepPct * (cfg.numGrids / 2);
 
   for (let widen = 0; widen <= 1; widen++) {

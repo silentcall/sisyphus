@@ -2,8 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  sMinFraction, sMinForSymbol, zigzagReversals, liveness, opportunityScore, scoreImprovementRatio,
-  eligibilityReasons, deriveRange, optimalStep, STEP_MULTIPLES,
+  sMinFraction,
+  sMinForSymbol,
+  zigzagReversals,
+  liveness,
+  opportunityScore,
+  scoreImprovementRatio,
+  eligibilityReasons,
+  deriveRange,
+  optimalStep,
+  STEP_MULTIPLES,
 } from "./scanner.js";
 import { CONFIG_DEFAULTS } from "./config.js";
 
@@ -15,11 +23,19 @@ test("sMinFraction: 4 x round-trip 0.2% = 0.8%", () => {
 
 test("sMin (13.1): zero fees collapse to the absolute floor, never to zero", () => {
   assert.equal(sMinFraction({ minSpacingFeeMultiple: 4, feePctPerSide: 0, minStepAbsPct: 0.15 }), 0.0015);
-  assert.equal(sMinFraction({ minSpacingFeeMultiple: 4, feePctPerSide: 0.00075, minStepAbsPct: 0.15 }), 0.006);
+  assert.equal(
+    sMinFraction({ minSpacingFeeMultiple: 4, feePctPerSide: 0.00075, minStepAbsPct: 0.15 }),
+    0.006,
+  );
 });
 
 test("sMinForSymbol (13.1): a fee override changes the viable step for THAT symbol only", () => {
-  const cfg = { minSpacingFeeMultiple: 4, feePctPerSide: 0.001, minStepAbsPct: 0.15, feeOverridesBySymbol: { AAAFDUSD: 0 } };
+  const cfg = {
+    minSpacingFeeMultiple: 4,
+    feePctPerSide: 0.001,
+    minStepAbsPct: 0.15,
+    feeOverridesBySymbol: { AAAFDUSD: 0 },
+  };
   assert.equal(sMinForSymbol(cfg, "AAAFDUSD"), 0.0015, "0-fee promo pair: absolute floor");
   assert.equal(sMinForSymbol(cfg, "LINKUSDT"), 0.008, "everyone else keeps the fee-derived sMin");
 });
@@ -39,7 +55,8 @@ test("optimalStep (13.2): picks argmax Z(s) x (s - fee) over the fixed multiples
   for (const m of STEP_MULTIPLES) {
     const s = sMin * m;
     const net = zigzagReversals(closes, s) * (s - fee);
-    if (net > expected.netCapture) expected = { multiple: m, stepFraction: s, reversals: zigzagReversals(closes, s), netCapture: net };
+    if (net > expected.netCapture)
+      expected = { multiple: m, stepFraction: s, reversals: zigzagReversals(closes, s), netCapture: net };
   }
   assert.equal(result.multiple, expected.multiple);
   assert.ok(result.multiple >= 1.25, "1.5% swings reward a step above 1.0x sMin (0.8%)");
@@ -62,7 +79,13 @@ test("optimalStep (13.2): deterministic — same inputs, byte-identical output",
 test("deriveRange (13.2): an s* override replaces the 24h high-low heuristic", () => {
   const filters = { tickSize: "0.01000000" };
   const heuristic = deriveRange({ mid: 100, high24h: 130, low24h: 70 }, { ...feeCfg, numGrids: 10 }, filters);
-  const measured = deriveRange({ mid: 100, high24h: 130, low24h: 70 }, { ...feeCfg, numGrids: 10 }, filters, undefined, 0.012);
+  const measured = deriveRange(
+    { mid: 100, high24h: 130, low24h: 70 },
+    { ...feeCfg, numGrids: 10 },
+    filters,
+    undefined,
+    0.012,
+  );
   assert.ok(heuristic !== null && measured !== null);
   assert.ok(
     measured.upperBound - measured.lowerBound < heuristic.upperBound - heuristic.lowerBound,
@@ -115,8 +138,13 @@ test("R2 ratio floors the incumbent at 1.0/day — dead incumbent still needs ev
 
 test("eligibility: each floor produces a named reason; clean symbol passes", () => {
   const base = {
-    symbol: "SOLUSDT", status: "TRADING", quoteAsset: "USDT", baseAsset: "SOL",
-    quoteVolume24h: 50_000_000, minNotional: 5, livenessValue: 0.8,
+    symbol: "SOLUSDT",
+    status: "TRADING",
+    quoteAsset: "USDT",
+    baseAsset: "SOL",
+    quoteVolume24h: 50_000_000,
+    minNotional: 5,
+    livenessValue: 0.8,
   };
   const cfg = { ...CONFIG_DEFAULTS, useTestnet: false, quotePerOrder: 10 };
   assert.deepEqual(eligibilityReasons(base, cfg, "USDT"), []);

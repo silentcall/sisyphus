@@ -21,7 +21,7 @@ test("lines are timestamped, tagged, and appended in order", () => {
   assert.equal(
     content,
     "2026-07-12T10:15:23.456Z [startup] starting TESTNET BTCUSDT\n" +
-    "2026-07-12T10:15:23.456Z [halt] kill switch\n",
+      "2026-07-12T10:15:23.456Z [halt] kill switch\n",
   );
   assert.equal(formatLogLine(T0, "x", "y"), "2026-07-12T10:15:23.456Z [x] y\n");
 });

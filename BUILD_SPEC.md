@@ -31,28 +31,30 @@ Sisyphus is a self-hosted automated grid trading bot for **Binance Spot**, runni
 ## 3. The "brain" — deterministic regime gate
 
 ### Layer 1 — Trade permission gate (blocks NEW orders only; existing orders rest)
+
 Evaluated continuously from live 1m klines + bookTicker. ALL must be green to place new orders. Each red carries a human-readable reason string.
 
-| Check | Rule (defaults, all configurable) |
-|---|---|
-| Volatility ratio | stdev of 1m log returns over last 30 min vs last 6 h baseline; RED if ratio > 3.0 |
-| Spike cooldown | any single 1m candle range ≥ 1.5% → RED for 15 min |
-| Spread anomaly | current bid-ask spread > 3.0× its rolling median (liquidity withdrawal tell) → RED |
-| Trend filter | EMA(200, 1m) slope over last hour; RED if abs slope > 0.8%/h (grids lose in trends) |
-| Warm-up | RED until baseline window has enough candles |
+| Check            | Rule (defaults, all configurable)                                                   |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| Volatility ratio | stdev of 1m log returns over last 30 min vs last 6 h baseline; RED if ratio > 3.0   |
+| Spike cooldown   | any single 1m candle range ≥ 1.5% → RED for 15 min                                  |
+| Spread anomaly   | current bid-ask spread > 3.0× its rolling median (liquidity withdrawal tell) → RED  |
+| Trend filter     | EMA(200, 1m) slope over last hour; RED if abs slope > 0.8%/h (grids lose in trends) |
+| Warm-up          | RED until baseline window has enough candles                                        |
 
-> **Scope note**: Layer 1 blocks *new* order placement only. The pre-placed buy ladder still rests on the book and can fill during a downtrend — this is inherent to grid trading (canceling resting orders would defeat the strategy). The trend filter prevents *re-arming* into a trend; it does not prevent the first leg down. The unrealized-loss halt in Layer 2 is the backstop for sustained adverse fills.
+> **Scope note**: Layer 1 blocks _new_ order placement only. The pre-placed buy ladder still rests on the book and can fill during a downtrend — this is inherent to grid trading (canceling resting orders would defeat the strategy). The trend filter prevents _re-arming_ into a trend; it does not prevent the first leg down. The unrealized-loss halt in Layer 2 is the backstop for sustained adverse fills.
 
 ### Layer 2 — Hard halts (cancel-all + stop + alert; manual restart required)
-| Trigger | Action |
-|---|---|
-| Realized daily loss ≥ `maxDailyLossQuote` | halt |
-| Unrealized loss on bot-held inventory ≥ `maxUnrealizedLossQuote` (mark-to-market of base quantity the bot bought and still holds, vs its actual cost) | halt — cancel-all + stop, but **never** market-sell inventory to "get flat"; disposal after a halt is a manual decision |
-| Price closes outside [lowerBound, upperBound] | halt (pause-buys-only mode is a config option) |
-| Market connection unresponsive > 10 s | halt — never trade blind. A *quiet* market is not stale (bookTicker only emits on best-bid/ask changes; testnet is often silent for long stretches): past half the window the watchdog probes with a WebSocket ping, and a pong proves the last price is still current. Only a connection that sends nothing and answers nothing for the full window halts. |
-| Reconciliation mismatch that can't be mechanically repaired | halt — never guess and continue |
-| HTTP 418 from Binance | halt — do NOT retry (extends the ban) |
-| WebSocket reconnect failures beyond retry budget | halt |
+
+| Trigger                                                                                                                                               | Action                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Realized daily loss ≥ `maxDailyLossQuote`                                                                                                             | halt                                                                                                                                                                                                                                                                                                                                                        |
+| Unrealized loss on bot-held inventory ≥ `maxUnrealizedLossQuote` (mark-to-market of base quantity the bot bought and still holds, vs its actual cost) | halt — cancel-all + stop, but **never** market-sell inventory to "get flat"; disposal after a halt is a manual decision                                                                                                                                                                                                                                     |
+| Price closes outside [lowerBound, upperBound]                                                                                                         | halt (pause-buys-only mode is a config option)                                                                                                                                                                                                                                                                                                              |
+| Market connection unresponsive > 10 s                                                                                                                 | halt — never trade blind. A _quiet_ market is not stale (bookTicker only emits on best-bid/ask changes; testnet is often silent for long stretches): past half the window the watchdog probes with a WebSocket ping, and a pong proves the last price is still current. Only a connection that sends nothing and answers nothing for the full window halts. |
+| Reconciliation mismatch that can't be mechanically repaired                                                                                           | halt — never guess and continue                                                                                                                                                                                                                                                                                                                             |
+| HTTP 418 from Binance                                                                                                                                 | halt — do NOT retry (extends the ban)                                                                                                                                                                                                                                                                                                                       |
+| WebSocket reconnect failures beyond retry budget                                                                                                      | halt                                                                                                                                                                                                                                                                                                                                                        |
 
 Every gate transition (green→red, red→green) and every halt is logged and pushed to Telegram.
 
@@ -102,9 +104,10 @@ gridbot/
 3. If no placeable level exists inside `[lowerBound, upperBound]`, or attempts are exhausted, hold the pairing in DB state `PENDING_PAIR` (quantity + cost basis preserved) and retry on each price tick; alert via Telegram if still unplaced after 5 minutes. Note that price outside the range triggers the Layer-2 range-exit halt independently.
 4. **Never** fall back to a taker or MARKET order to force the pairing. Every reprice is logged with intended level, actual level, and reason.
 
-**Write-ahead ordering**: record an order in SQLite with status `PENDING_NEW` *before* the API call; update from the response and from executionReports. This makes crash windows detectable.
+**Write-ahead ordering**: record an order in SQLite with status `PENDING_NEW` _before_ the API call; update from the response and from executionReports. This makes crash windows detectable.
 
 **Startup sequence (index.ts), in this exact order**:
+
 1. Load credentials from env (never from files in repo; never log them).
 2. Validate config; log config fingerprint hash; refuse to start on any validation error.
 3. Fetch `exchangeInfo`; parse filters; verify `quotePerOrder` ≥ ~1.5× symbol minNotional.
@@ -115,12 +118,14 @@ gridbot/
 8. Enter engine loop; place initial buys only when Layer-1 gate is green.
 
 **Reconciliation (reconcile.ts)**:
+
 - Pull open orders + recent trades from exchange; diff against local `PENDING_NEW/NEW/PARTIALLY_FILLED` rows.
 - Orders on exchange not in DB but matching our clientOrderId scheme → adopt into DB.
 - Orders in DB not on exchange → query final status via trades; close out rows; if a fill was missed, run the replace-on-fill logic retroactively.
 - Anything that doesn't resolve mechanically → HARD HALT with a full diff report in the alert.
 
 **Rate-limit compliance (ban avoidance)**:
+
 - Architecture is WebSocket-first; REST is used only for startup, order placement/cancel, and reconciliation.
 - Read `X-MBX-USED-WEIGHT-1M` on every REST response; expose on dashboard.
 - 429 → exponential backoff honoring `Retry-After`, max 5 attempts. 418 → hard halt, never retry.
@@ -160,6 +165,7 @@ Config is read at startup only. No runtime mutation of live-trading flags.
 ## 6. Dashboard (ui.tsx, Ink)
 
 Panels, plain language, sentence case:
+
 - **Status**: TESTNET/LIVE/SHADOW badge, symbol, current price, position inside range (simple bar), API weight used.
 - **Gate**: GREEN "Trading" or RED "Paused" with the exact reason strings from the regime gate (e.g. "spike cooldown: 12.3 min remaining").
 - **Grid**: table of levels with resting order side/status per level.
@@ -185,12 +191,12 @@ Panels, plain language, sentence case:
 
 ## 9. Validation phases — promotion gates (do not skip)
 
-| Phase | Environment | Duration | Pass criteria |
-|---|---|---|---|
-| 1 | **Binance Spot Testnet** (`testnet.binance.vision`) | 1–2 weeks | Full order lifecycle works; filters never rejected; ≥10 deliberate kill/restart cycles reconcile cleanly; kill switch and all halt paths fire and alert correctly. Note: testnet fills are fake-liquidity — this validates code, not economics. |
-| 2 | **Shadow mode on LIVE data** | 1 week | Realistic fill-frequency and gate statistics collected; gate goes red during at least one genuinely volatile period and reasons make sense. |
-| 3 | **Live micro** ($10 orders, ≤$120 total) | 4+ weeks | Zero reconciliation mismatches; halts behave during ≥1 volatile event; net PnL after actual fees tracked and honest (positive not required to pass — *correct accounting* is what's being validated). |
-| 4 | Scaling discussion | — | Only after 1–3 pass. Separate decision, not part of this build. |
+| Phase | Environment                                         | Duration  | Pass criteria                                                                                                                                                                                                                                   |
+| ----- | --------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | **Binance Spot Testnet** (`testnet.binance.vision`) | 1–2 weeks | Full order lifecycle works; filters never rejected; ≥10 deliberate kill/restart cycles reconcile cleanly; kill switch and all halt paths fire and alert correctly. Note: testnet fills are fake-liquidity — this validates code, not economics. |
+| 2     | **Shadow mode on LIVE data**                        | 1 week    | Realistic fill-frequency and gate statistics collected; gate goes red during at least one genuinely volatile period and reasons make sense.                                                                                                     |
+| 3     | **Live micro** ($10 orders, ≤$120 total)            | 4+ weeks  | Zero reconciliation mismatches; halts behave during ≥1 volatile event; net PnL after actual fees tracked and honest (positive not required to pass — _correct accounting_ is what's being validated).                                           |
+| 4     | Scaling discussion                                  | —         | Only after 1–3 pass. Separate decision, not part of this build.                                                                                                                                                                                 |
 
 ## 10. Build order for Claude Code
 
@@ -212,8 +218,8 @@ Each step compiles clean under `strict` and its tests pass before moving on.
 ### 11.1 Intent and honest framing
 
 Autopilot decides **where** the Section-2 strategy runs. It never decides **how** to trade —
-Section 2 stays LOCKED. It is a deterministic analyst that (a) ranks pairs by *measured recent
-oscillation*, (b) judges whether the pair currently traded has gone stale, and (c) executes the
+Section 2 stays LOCKED. It is a deterministic analyst that (a) ranks pairs by _measured recent
+oscillation_, (b) judges whether the pair currently traded has gone stale, and (c) executes the
 symbol-switch procedure safely. It measures the recent past; it predicts nothing. Rotation cannot
 make a bad market profitable — it reduces time spent deployed on a dead or trending pair, and
 that is all it claims to do.
@@ -229,14 +235,14 @@ every decision must be replayable from its persisted inputs).
 
 ### 11.2 Definitions (all metrics are computed from these, exactly)
 
-| Term | Definition |
-|---|---|
-| `sMin` | Fee-viable minimum grid step, as a fraction: `minSpacingFeeMultiple × 2 × feePctPerSide` (today: 4 × 0.2% = 0.8%) |
-| Scan window | The most recent 1440 closed 1m klines (24 h) from Binance REST, two calls of 720 |
-| Liveness | Fraction of candles in the scan window whose close differs from the previous close. Detects dead testnet/illiquid books |
+| Term                    | Definition                                                                                                                                                                                                                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sMin`                  | Fee-viable minimum grid step, as a fraction: `minSpacingFeeMultiple × 2 × feePctPerSide` (today: 4 × 0.2% = 0.8%)                                                                                                                                                                                                 |
+| Scan window             | The most recent 1440 closed 1m klines (24 h) from Binance REST, two calls of 720                                                                                                                                                                                                                                  |
+| Liveness                | Fraction of candles in the scan window whose close differs from the previous close. Detects dead testnet/illiquid books                                                                                                                                                                                           |
 | Zigzag reversals `Z(s)` | Walk closes keeping an anchor and a direction. A move of ≥ `s` from the anchor against the current direction ends the leg: count one reversal if a prior leg existed, flip direction, re-anchor. A move extending the current direction re-anchors without counting. `Z(sMin)` over the window, scaled to per-24h |
-| Opportunity score `O` | `Z(sMin) × liveness`. Higher = more fee-viable oscillation on a book that actually trades. Ties break by lower median spread, then higher 24h quote volume |
-| Median spread | Median of (ask−bid)/mid over ≥ 60 bookTicker samples taken during the scan (or the single REST bookTicker reading ×1, flagged `lowConfidence`, when scanning many symbols) |
+| Opportunity score `O`   | `Z(sMin) × liveness`. Higher = more fee-viable oscillation on a book that actually trades. Ties break by lower median spread, then higher 24h quote volume                                                                                                                                                        |
+| Median spread           | Median of (ask−bid)/mid over ≥ 60 bookTicker samples taken during the scan (or the single REST bookTicker reading ×1, flagged `lowConfidence`, when scanning many symbols)                                                                                                                                        |
 
 Every scan persists one row per symbol in a new `scans` table (ts, symbol, score, and every
 input above as JSON). **Determinism requirement**: re-running the decision logic on a stored
@@ -248,7 +254,7 @@ Screen in this order; a symbol failing any floor is excluded with a recorded rea
 
 1. Quote asset is the configured quote (USDT); status `TRADING`; spot trading permitted.
 2. Base asset is not a stablecoin or wrapped/pegged asset (`USDC, TUSD, FDUSD, USDP, EUR*,
-   AEUR, WBTC, WBETH, BNSOL, PAXG, XAUT` + configurable list) — pegged pairs have no range to trade.
+AEUR, WBTC, WBETH, BNSOL, PAXG, XAUT` + configurable list) — pegged pairs have no range to trade.
 3. Universe cap: only the top `universeTop` (default 40) symbols by 24h quote volume are
    scanned in depth (API weight budget: ≤ ~200 weight per scan, under 4% of the 6000/min limit).
 4. Liquidity floor: 24h quote volume ≥ `minQuoteVolume24h` (default 20,000,000 USDT) on LIVE;
@@ -275,14 +281,14 @@ Implementation SHOULD share code with `setup.ts`'s `suggestBounds` rather than d
 The currently traded pair is **unhealthy** while ANY of these holds. Each is computed from
 persisted data (DB + klines), so health is replayable too:
 
-| # | Signal | Rule (defaults; all configurable) |
-|---|---|---|
-| H1 | Out of range | Price outside `[lowerBound, upperBound]` for > 33% of the last 24 h of 1m closes |
-| H2 | Cycle starvation | < 0.5 cycles/day averaged over the trailing 72 h, AND the pair has ≥ 72 h tenure (fresh deployments are not judged) |
-| H3 | Gate mostly red | Layer-1 gate red > 50% of the last 24 h (from gate transition events) |
-| H4 | Chronic near-halt | Unrealized loss ≥ 60% of `maxUnrealizedLossQuote` sustained for 12 h |
+| #   | Signal            | Rule (defaults; all configurable)                                                                                   |
+| --- | ----------------- | ------------------------------------------------------------------------------------------------------------------- |
+| H1  | Out of range      | Price outside `[lowerBound, upperBound]` for > 33% of the last 24 h of 1m closes                                    |
+| H2  | Cycle starvation  | < 0.5 cycles/day averaged over the trailing 72 h, AND the pair has ≥ 72 h tenure (fresh deployments are not judged) |
+| H3  | Gate mostly red   | Layer-1 gate red > 50% of the last 24 h (from gate transition events)                                               |
+| H4  | Chronic near-halt | Unrealized loss ≥ 60% of `maxUnrealizedLossQuote` sustained for 12 h                                                |
 
-Health is an *input to rotation*, never an order action. Layer-2 halts (Section 3) always
+Health is an _input to rotation_, never an order action. Layer-2 halts (Section 3) always
 dominate: a halted bot never rotates, and rotation never restarts a halted bot — the
 manual-restart-after-halt rule survives unchanged.
 
@@ -374,22 +380,22 @@ Section 9 Phase 3 gate to have passed for the base bot.
 
 ```ts
 // Autopilot (Section 11). All windows in hours unless noted.
-autopilotEnabled: false      // Stage B master switch; Stage A commands always available
-scanIntervalHours: 6
-universeTop: 40              // symbols scanned in depth, by 24h quote volume
-minQuoteVolume24h: 20_000_000 // LIVE eligibility floor (USDT); testnet uses liveness ≥ 0.5
-excludedBases: ["USDC","TUSD","FDUSD","USDP","EUR","AEUR","WBTC","WBETH","BNSOL","PAXG","XAUT"]
-unhealthyOutOfRangePct: 33   // H1
-starvationCyclesPerDay: 0.5  // H2, with 72 h tenure protection
-unhealthyGateRedPct: 50      // H3
-nearHaltUnrealizedPct: 60    // H4, % of maxUnrealizedLossQuote
-unhealthyPersistHours: 24    // R1
-minScoreImprovement: 2.0     // R2
-dwellDays: 5                 // R3
-maxRotationsPer30d: 2        // R4
-maxRotateInventoryQuote: 5   // R5 (USDT at cost)
-escalateAfterHours: 72       // alert cadence gate when blocked
-bankThresholdQuote: 10       // 11.8
+autopilotEnabled: false; // Stage B master switch; Stage A commands always available
+scanIntervalHours: 6;
+universeTop: 40; // symbols scanned in depth, by 24h quote volume
+minQuoteVolume24h: 20_000_000; // LIVE eligibility floor (USDT); testnet uses liveness ≥ 0.5
+excludedBases: ["USDC", "TUSD", "FDUSD", "USDP", "EUR", "AEUR", "WBTC", "WBETH", "BNSOL", "PAXG", "XAUT"];
+unhealthyOutOfRangePct: 33; // H1
+starvationCyclesPerDay: 0.5; // H2, with 72 h tenure protection
+unhealthyGateRedPct: 50; // H3
+nearHaltUnrealizedPct: 60; // H4, % of maxUnrealizedLossQuote
+unhealthyPersistHours: 24; // R1
+minScoreImprovement: 2.0; // R2
+dwellDays: 5; // R3
+maxRotationsPer30d: 2; // R4
+maxRotateInventoryQuote: 5; // R5 (USDT at cost)
+escalateAfterHours: 72; // alert cadence gate when blocked
+bankThresholdQuote: 10; // 11.8
 ```
 
 ### 11.12 Security and scope guarantees (restating Section 7 where it bites here)
@@ -419,12 +425,12 @@ bankThresholdQuote: 10       // 11.8
 
 ### 11.14 Promotion gates (extends Section 9 — do not skip)
 
-| Stage | Environment | Duration | Pass criteria |
-|---|---|---|---|
-| A | Testnet | 2+ weeks | ≥ 2 human-approved rotations execute cleanly, including ≥ 1 chaos-killed mid-rotation and resumed; every scan decision reproducible from its snapshot |
-| A | Live micro (with base-bot Phase 3) | 4+ weeks | Scan advice reviewed by human against reality weekly; zero rotation-procedure faults |
-| B | Testnet | 2+ weeks | Autopilot rotates ≤ budget with zero reconcile mismatches; every decision replayed from snapshots matches |
-| B | Live micro | Separate discussion | Only after all of the above. Not part of this build |
+| Stage | Environment                        | Duration            | Pass criteria                                                                                                                                         |
+| ----- | ---------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A     | Testnet                            | 2+ weeks            | ≥ 2 human-approved rotations execute cleanly, including ≥ 1 chaos-killed mid-rotation and resumed; every scan decision reproducible from its snapshot |
+| A     | Live micro (with base-bot Phase 3) | 4+ weeks            | Scan advice reviewed by human against reality weekly; zero rotation-procedure faults                                                                  |
+| B     | Testnet                            | 2+ weeks            | Autopilot rotates ≤ budget with zero reconcile mismatches; every decision replayed from snapshots matches                                             |
+| B     | Live micro                         | Separate discussion | Only after all of the above. Not part of this build                                                                                                   |
 
 ### 11.15 Build order (extends Section 10)
 
@@ -452,22 +458,21 @@ make rotation easier.
 Approved and merged per the Section-11 workflow. Section 13.4 amends 11.16's
 multi-pair non-goal (gated on G3); everything else in 11.16 stands.
 
-
 ## 12.0 Where we actually are (evidence, 2026-07-16)
 
 Every claim below is queryable from `gridbot.db`:
 
-| Fact | Value |
-|---|---|
-| Completed cycles (all time) | 15 over ~3 days (2026-07-13 → 07-15) |
-| Gross realized PnL | +1.2697 USDT, avg 0.0846/cycle |
-| Cycle rate | ~5/day on AVAXUSDT, step ≈ 0.84% |
-| Fees paid | **0.0000 — testnet charges nothing** |
-| Halts | 7 (all infrastructure: stale data, ws), zero reconcile mismatches |
-| Rotations executed | 1 (ETH→AVAX, 2026-07-12), procedure clean |
-| Autopilot | Stage A live; Stage B gated behind the 2-week 11.14 gate |
+| Fact                        | Value                                                             |
+| --------------------------- | ----------------------------------------------------------------- |
+| Completed cycles (all time) | 15 over ~3 days (2026-07-13 → 07-15)                              |
+| Gross realized PnL          | +1.2697 USDT, avg 0.0846/cycle                                    |
+| Cycle rate                  | ~5/day on AVAXUSDT, step ≈ 0.84%                                  |
+| Fees paid                   | **0.0000 — testnet charges nothing**                              |
+| Halts                       | 7 (all infrastructure: stale data, ws), zero reconcile mismatches |
+| Rotations executed          | 1 (ETH→AVAX, 2026-07-12), procedure clean                         |
+| Autopilot                   | Stage A live; Stage B gated behind the 2-week 11.14 gate          |
 
-**The professional read**: the *engine* is validated-in-progress; the *economics* are
+**The professional read**: the _engine_ is validated-in-progress; the _economics_ are
 completely unvalidated. Extrapolating testnet numbers (0.32 USDT/day on 120 USDT ≈ 97%/yr)
 is fantasy for three reasons: (1) zero fees — live fees take ~25% of gross at our 4×
 spacing rule; (2) testnet fill liquidity is fake — live fill frequency will differ, usually
@@ -537,7 +542,7 @@ against the same live stream, each writing to its own SQLite file
   parameters are adopted, and adoption is a manual config change (Stage-A style).
 - Honest caveat, documented in README: shadow fills are simulated by price-cross;
   they ignore queue position, so shadow slightly overstates fill rates uniformly
-  across variants. Valid for *comparing* variants, weak for absolute projection.
+  across variants. Valid for _comparing_ variants, weak for absolute projection.
 
 ### 12.3 Backtester (offline replay)
 
@@ -589,13 +594,13 @@ because we keep the symbol's economics knowledge:
   AND R5/R6 (inventory ≤ cap, sane state) AND ≥ `rerangeDwellHours` (48) since last
   re-range. Counts against a separate budget `maxRerangesPer30d` (default 4).
 - Never re-ranges while any Layer-2 halt condition is near (unrealized loss ≥ 40% of
-  max): a drifted range with heavy inventory is a *trend* symptom; re-ranging would
+  max): a drifted range with heavy inventory is a _trend_ symptom; re-ranging would
   crystallize the loss pattern martingale-style thinking pretends to fix. Wait or halt.
 
 ### 13.4 Concurrent multi-pair (2–3 grids) — last, and only after live Phase 3
 
 Portfolio effect, not more edge: 2–3 uncorrelated grids smooth the cycle income stream
-and cut single-regime risk. Explicitly out of 11.16's non-goals, so this *amends* that
+and cut single-regime risk. Explicitly out of 11.16's non-goals, so this _amends_ that
 section when merged. Prerequisites: Section 9 Phase 3 passed on one pair, Stage B
 passed on testnet, and the paper lab (12.2) proving the second pair's params first.
 
@@ -617,13 +622,13 @@ passed on testnet, and the paper lab (12.2) proving the second pair's params fir
 Sequenced gates. Each gate is the existing Section 9/11.14 machinery — this section
 only adds the capital schedule on top:
 
-| Gate | What must be true | Then |
-|---|---|---|
-| G1 (now → ~2 weeks) | Section 9 Phase 1 + 11.14 Stage A testnet pass | Start Phase 2 shadow-on-live **and the 12.2 lab at the same time** — same infrastructure, zero extra risk |
-| G2 | Phase 2 pass; lab has ≥ 14 days of variant data | Live micro (Phase 3): 120 USDT, params chosen by lab evidence, BNB discount on, fee-asset verified on first fill |
-| G3 | Phase 3 pass (4+ wks, zero reconcile faults, ≥ 1 volatile event survived, honest net-of-fee accounting) | Scale to 500 USDT on the same single pair. Nothing else changes. Expectation set in writing: at realistic capture, single-digit USDT/month — we are buying *data and proof*, not income yet |
-| G4 | 8+ wks live, capture ratio ≥ 0.5, max drawdown within Layer-2 budget, banking ritual exercised ≥ 3× | Multi-pair (13.4) with 2 pairs, 1000–2000 USDT total. This is the first configuration where the income is worth the electricity |
-| G5 | — | Separate discussion, per Section 9 Phase 4. Not specified here on purpose |
+| Gate                | What must be true                                                                                       | Then                                                                                                                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1 (now → ~2 weeks) | Section 9 Phase 1 + 11.14 Stage A testnet pass                                                          | Start Phase 2 shadow-on-live **and the 12.2 lab at the same time** — same infrastructure, zero extra risk                                                                                   |
+| G2                  | Phase 2 pass; lab has ≥ 14 days of variant data                                                         | Live micro (Phase 3): 120 USDT, params chosen by lab evidence, BNB discount on, fee-asset verified on first fill                                                                            |
+| G3                  | Phase 3 pass (4+ wks, zero reconcile faults, ≥ 1 volatile event survived, honest net-of-fee accounting) | Scale to 500 USDT on the same single pair. Nothing else changes. Expectation set in writing: at realistic capture, single-digit USDT/month — we are buying _data and proof_, not income yet |
+| G4                  | 8+ wks live, capture ratio ≥ 0.5, max drawdown within Layer-2 budget, banking ritual exercised ≥ 3×     | Multi-pair (13.4) with 2 pairs, 1000–2000 USDT total. This is the first configuration where the income is worth the electricity                                                             |
+| G5                  | —                                                                                                       | Separate discussion, per Section 9 Phase 4. Not specified here on purpose                                                                                                                   |
 
 Standing rules, unchanged and restated: bank ledger fires every +10 net; banked money
 never re-enters `totalQuoteCapital`; scaling only ever moves one gate at a time; any
@@ -668,7 +673,7 @@ remain open as GitHub issues #1, #2, #3, #5.
 
 **The honest read**: there are no more strategy features worth building before
 real-money validation. Every remaining item below exists to make going live
-*safe and measurable*, not to add capability. The temptation to keep adding
+_safe and measurable_, not to add capability. The temptation to keep adding
 features instead of finishing validation is itself a risk — this section is
 deliberately short and closable.
 
@@ -690,8 +695,8 @@ deliberately short and closable.
     executionReport's own price context so PnL stops being overstated the
     moment the BNB discount goes live. Acceptance: duplicate-fill tests
     asserting fee totals; a BNB-commission fill test showing correct net PnL.
-    This step is a hard blocker: Phase 3's pass criterion is *honest
-    accounting*, and both defects corrupt exactly that.
+    This step is a hard blocker: Phase 3's pass criterion is _honest
+    accounting_, and both defects corrupt exactly that.
 26. **Reconcile strictness for unknown statuses** (issue #2): an unrecognized
     exchange order status goes to `report.unresolved` and refuses startup —
     never silently mapped to EXPIRED. Small, cheap, closes a
@@ -745,8 +750,8 @@ does not sprawl.
 
 A mature Sisyphus is **boring**: measured, verified, survivable, and sized
 correctly. Maturity is not more features or a cleverer strategy — Section 2
-stays locked forever. It is the progressive replacement of *assumptions* with
-*evidence*, and of *attention* with *procedure*. The end state is a small,
+stays locked forever. It is the progressive replacement of _assumptions_ with
+_evidence_, and of _attention_ with _procedure_. The end state is a small,
 diversified, fully-instrumented volatility harvester whose operator checks a
 report, not a screen.
 
@@ -765,13 +770,13 @@ Each level has entry criteria that are MEASURABLE from the bot's own tables.
 Moving up is a deliberate decision reviewed against them; moving down
 (de-risking) is always allowed without ceremony.
 
-| Level | Name | Entry criteria (all required) | Capital envelope |
-|---|---|---|---|
-| M0 | Code-complete | Where we are: steps 1–22 built, 270 tests, testnet | testnet only |
-| M1 | Validated | Section 9 Phases 1–3 passed: 10 green chaos drills; shadow week with ≥1 sensible gate-red; 4+ weeks live micro, ZERO reconcile faults, honest net-of-fee accounting through ≥1 volatile event | $120 |
-| M2 | Operational | 8+ weeks live total; capture ratio ≥ 0.5 sustained over 4 weeks; max drawdown stayed within the Layer-2 budget; banking ritual exercised ≥ 3×; ≥ 1 trend survived (halted or paused correctly, resumed profitably) | $500, one pair |
-| M3 | Portfolio | Step 23 built AND M2 held for 8 more weeks; 2–3 pairs with correlation ≤ 0.7, partitioned capital, global kill tested; per-pair capture ≥ 0.4 | $1,000–2,000 total |
-| M4 | Steady state | M3 held two full quarters incl. ≥ 1 broad-market drawdown; quarterly review cadence in place; all parameter changes evidence-gated for 6+ months | Reviewed quarterly; growth only from banked profits ("the house's money" rule below) |
+| Level | Name          | Entry criteria (all required)                                                                                                                                                                                      | Capital envelope                                                                     |
+| ----- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| M0    | Code-complete | Where we are: steps 1–22 built, 270 tests, testnet                                                                                                                                                                 | testnet only                                                                         |
+| M1    | Validated     | Section 9 Phases 1–3 passed: 10 green chaos drills; shadow week with ≥1 sensible gate-red; 4+ weeks live micro, ZERO reconcile faults, honest net-of-fee accounting through ≥1 volatile event                      | $120                                                                                 |
+| M2    | Operational   | 8+ weeks live total; capture ratio ≥ 0.5 sustained over 4 weeks; max drawdown stayed within the Layer-2 budget; banking ritual exercised ≥ 3×; ≥ 1 trend survived (halted or paused correctly, resumed profitably) | $500, one pair                                                                       |
+| M3    | Portfolio     | Step 23 built AND M2 held for 8 more weeks; 2–3 pairs with correlation ≤ 0.7, partitioned capital, global kill tested; per-pair capture ≥ 0.4                                                                      | $1,000–2,000 total                                                                   |
+| M4    | Steady state  | M3 held two full quarters incl. ≥ 1 broad-market drawdown; quarterly review cadence in place; all parameter changes evidence-gated for 6+ months                                                                   | Reviewed quarterly; growth only from banked profits ("the house's money" rule below) |
 
 **The house's-money rule (M4)**: past M3, capital additions come only from the
 banked-profit ledger, never fresh deposits. The system earns its own growth or
@@ -855,7 +860,7 @@ process-level reboot recovery.
 Finish and commit the in-progress `--live-data` shadow-lab flag (`lab.ts`):
 real mainnet market data feeding shadow simulations, fills still 100%
 simulated, separate `.live.db` files, a guard against mixing testnet/live
-history in one DB. Hard prerequisite for 17.4(c) — Phase 2 *is* this feature
+history in one DB. Hard prerequisite for 17.4(c) — Phase 2 _is_ this feature
 running for a week. Ordinary review, no dependency, touches no locked section.
 
 ## 19.2 Infra hardening (CODEBASE_REVIEW.md's deferred items, promoted)
@@ -994,11 +999,11 @@ Reuse `backtest.ts`'s existing replay/`buildDailyStats` machinery unchanged:
 run the top-ranked candidate(s) at the suggested sizing over a lookback
 window (default 30 days) and print the same cycles/net-PnL/capture-ratio/
 drawdown comparison it already produces. Add exactly one new derived line
-per candidate — *"if the last N days' rate continued, this would net
-approximately $X over 30 days"* (`(net PnL / days observed) × 30`) — always
-printed together with a fixed disclaimer: *"historical performance only —
+per candidate — _"if the last N days' rate continued, this would net
+approximately $X over 30 days"_ (`(net PnL / days observed) × 30`) — always
+printed together with a fixed disclaimer: _"historical performance only —
 not a forecast; ignores regime changes and trending markets; grid bots lose
-money in strong trends (Section 1)."*
+money in strong trends (Section 1)."_
 
 **This is the one place in Sections 19–20 that sits directly against a
 locked non-goal** (18.5: "no yield targets or income promises... measured
@@ -1144,7 +1149,7 @@ pass:
 - **Network-level lockdown**: firewall (ufw/iptables) permits the reverse
   proxy's public port only; the Node process's own port is bound to
   localhost and unreachable directly from outside, so the app-level auth
-  is never the *only* control — the proxy is also the first rate-limiting
+  is never the _only_ control — the proxy is also the first rate-limiting
   and TLS layer (Caddy/nginx `limit_req`/`fail2ban` as a second, independent
   brute-force defense outside the Node process).
 - **Generic error responses**: 4xx/5xx bodies never include stack traces,
@@ -1156,17 +1161,18 @@ pass:
 
 No new validation logic. Every write endpoint calls straight into
 existing, already-tested code:
+
 - Config edits → the atomic write-temp-then-rename helper (step 31),
   through config.ts's existing validation — the endpoint returns the
   validation error, never guesses.
 - Start/stop/kill → the same functions flatten.ts and ui.tsx's `k`
   kill-switch already call.
 - Rotation → rotate.ts's existing procedure, unchanged.
-Grid-shape edits (range/step/numGrids) are **staged, not applied live** —
-mid-cycle mutation of these is unsafe by construction, so the UI writes
-the config and clearly states a restart is required, same as today's
-config-at-startup-only model (Section 5). Kill-switch/stop are already
-designed to be safe at any point and apply immediately.
+  Grid-shape edits (range/step/numGrids) are **staged, not applied live** —
+  mid-cycle mutation of these is unsafe by construction, so the UI writes
+  the config and clearly states a restart is required, same as today's
+  config-at-startup-only model (Section 5). Kill-switch/stop are already
+  designed to be safe at any point and apply immediately.
 
 ## 21.5 What this does NOT change
 

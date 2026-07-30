@@ -34,7 +34,12 @@ function viewOf(data: ExchangeFile): ExchangeView {
 }
 
 /** Run the worker, SIGKILL it after killAfterMs (or let it finish when null). */
-function runWorker(dbPath: string, exchangePath: string, seed: number, killAfterMs: number | null): Promise<{ killed: boolean }> {
+function runWorker(
+  dbPath: string,
+  exchangePath: string,
+  seed: number,
+  killAfterMs: number | null,
+): Promise<{ killed: boolean }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [WORKER, dbPath, exchangePath, String(seed), "300"], {
       stdio: ["ignore", "ignore", "inherit"],
@@ -64,17 +69,27 @@ function assertConsistent(store: GridStore, data: ExchangeFile, context: string)
   );
 
   for (const row of dbOpen) {
-    assert.notEqual(row.status, "PENDING_NEW", `${context}: PENDING_NEW must never survive reconcile (${row.clientOrderId})`);
+    assert.notEqual(
+      row.status,
+      "PENDING_NEW",
+      `${context}: PENDING_NEW must never survive reconcile (${row.clientOrderId})`,
+    );
     const eo = data.orders[row.clientOrderId];
     assert.ok(eo, `${context}: DB open order ${row.clientOrderId} missing on exchange`);
-    assert.ok(isOpenStatus(eo.status), `${context}: DB open order ${row.clientOrderId} is ${eo.status} on exchange`);
+    assert.ok(
+      isOpenStatus(eo.status),
+      `${context}: DB open order ${row.clientOrderId} is ${eo.status} on exchange`,
+    );
     assert.equal(row.executedQty, eo.executedQty, `${context}: executedQty drift on ${row.clientOrderId}`);
     assert.equal(row.status, eo.status, `${context}: status drift on ${row.clientOrderId}`);
   }
 
   const dbOpenIds = new Set(dbOpen.map((r) => r.clientOrderId));
   for (const eo of exchangeOpen) {
-    assert.ok(dbOpenIds.has(eo.clientOrderId), `${context}: exchange open order ${eo.clientOrderId} not tracked in DB`);
+    assert.ok(
+      dbOpenIds.has(eo.clientOrderId),
+      `${context}: exchange open order ${eo.clientOrderId} not tracked in DB`,
+    );
   }
 }
 
@@ -99,8 +114,11 @@ test("chaos: kill at random points x10, every restart reconciles consistently", 
     // Reconcile must be idempotent: a second pass finds nothing left to repair.
     const second = await reconcile(store, viewOf(data));
     assert.equal(second.ok, true, context);
-    assert.equal(second.adopted.length + second.closedNeverPlaced.length + second.missedFills.length, 0,
-      `${context}: second reconcile should be a no-op`);
+    assert.equal(
+      second.adopted.length + second.closedNeverPlaced.length + second.missedFills.length,
+      0,
+      `${context}: second reconcile should be a no-op`,
+    );
 
     store.close();
   }

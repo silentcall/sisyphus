@@ -7,7 +7,13 @@ import { BinanceApiError } from "./binanceRest.js";
 import { buildConfig } from "./config.js";
 import type { ExecutionReport } from "./binanceWs.js";
 
-const ORDER = { symbol: "BTCUSDT", side: "BUY" as const, price: "55000.00", qty: "0.00018", clientOrderId: "g1_B_L5_x" };
+const ORDER = {
+  symbol: "BTCUSDT",
+  side: "BUY" as const,
+  price: "55000.00",
+  qty: "0.00018",
+  clientOrderId: "g1_B_L5_x",
+};
 
 test("RestGateway: LIMIT_MAKER params and ACK response", async () => {
   const calls: { method: string; path: string; params: Record<string, unknown> }[] = [];
@@ -45,8 +51,10 @@ test("RestGateway: other errors pass through untouched", async () => {
       throw new BinanceApiError(400, -2019, "Margin is insufficient.", "/api/v3/order");
     },
   };
-  await assert.rejects(() => new RestGateway(rest).placeLimitMaker(ORDER), (e: unknown) =>
-    e instanceof BinanceApiError && e.binanceCode === -2019);
+  await assert.rejects(
+    () => new RestGateway(rest).placeLimitMaker(ORDER),
+    (e: unknown) => e instanceof BinanceApiError && e.binanceCode === -2019,
+  );
 });
 
 test("RestGateway: cancel-all with nothing open (-2011) is zero, not an error", async () => {
@@ -111,7 +119,10 @@ test("ShadowGateway: cancelAllOpen emits CANCELED reports and empties the book",
   const n = await gw.cancelAllOpen();
   assert.equal(n, 2);
   assert.equal(gw.openCount, 0);
-  assert.deepEqual(reports.map((r) => r.status), ["CANCELED", "CANCELED"]);
+  assert.deepEqual(
+    reports.map((r) => r.status),
+    ["CANCELED", "CANCELED"],
+  );
   assert.ok(reports.every((r) => Number(r.executedQty) === 0));
 });
 
@@ -121,7 +132,13 @@ test("parseKlines maps REST rows to candles", () => {
     [1750000060000, "60123.45", "60150.00", "60100.00", "60111.11", "8.1", 1750000119999],
   ]);
   assert.equal(candles.length, 2);
-  assert.deepEqual(candles[0], { openTime: 1750000000000, open: 60100, high: 60200, low: 60050, close: 60123.45 });
+  assert.deepEqual(candles[0], {
+    openTime: 1750000000000,
+    open: 60100,
+    high: 60200,
+    low: 60050,
+    close: 60123.45,
+  });
 });
 
 test("range margin check requires one grid step of clearance", () => {

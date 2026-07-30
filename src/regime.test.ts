@@ -48,7 +48,10 @@ test("warm-up: red with a progress reason until enough candles", () => {
   gate.seed(candlesFrom(calmCloses(100), T0, 60000));
   const status = gate.evaluate(T0 + 100 * MIN);
   assert.equal(status.green, false);
-  assert.ok(status.reasons.some((r) => r.startsWith("warming up: 100/361")), status.reasons.join("|"));
+  assert.ok(
+    status.reasons.some((r) => r.startsWith("warming up: 100/361")),
+    status.reasons.join("|"),
+  );
 });
 
 test("calm seeded market: green with no reasons", () => {
@@ -65,7 +68,10 @@ test("volatility ratio: 30 minutes of violent chop turns the gate red", () => {
   gate.seed(candlesFrom(wild, lastTime, 60000));
   const status = gate.evaluate(lastTime + 30 * MIN);
   assert.equal(status.green, false);
-  assert.ok(status.reasons.some((r) => r.includes("volatility ratio")), status.reasons.join("|"));
+  assert.ok(
+    status.reasons.some((r) => r.includes("volatility ratio")),
+    status.reasons.join("|"),
+  );
   assert.ok(!status.reasons.some((r) => r.includes("spike")), "spike must not fire on sub-threshold candles");
 });
 
@@ -84,7 +90,10 @@ test("spike -> cooldown -> recovery (the spec sequence)", () => {
 
   const during = gate.evaluate(candleClose + 5 * MIN);
   assert.equal(during.green, false);
-  assert.ok(during.reasons.some((r) => r.includes("spike cooldown: 10.0 min remaining")), during.reasons.join("|"));
+  assert.ok(
+    during.reasons.some((r) => r.includes("spike cooldown: 10.0 min remaining")),
+    during.reasons.join("|"),
+  );
 
   const stillRed = gate.evaluate(candleClose + 14 * MIN);
   assert.equal(stillRed.green, false);
@@ -103,7 +112,10 @@ test("trend filter: steady climb beyond 0.8%/h turns the gate red", () => {
   const reason = status.reasons.find((r) => r.includes("trend"));
   assert.ok(reason, status.reasons.join("|"));
   assert.ok(reason.includes("+1.2"), `slope should be ~+1.2%/h: ${reason}`);
-  assert.ok(!status.reasons.some((r) => r.includes("volatility")), "constant returns must not trip vol ratio");
+  assert.ok(
+    !status.reasons.some((r) => r.includes("volatility")),
+    "constant returns must not trip vol ratio",
+  );
 });
 
 test("spread anomaly: current spread vs rolling median", () => {
@@ -115,7 +127,10 @@ test("spread anomaly: current spread vs rolling median", () => {
   gate.onBookTicker(59985, 60015);
   const wide = gate.evaluate(lastTime);
   assert.equal(wide.green, false);
-  assert.ok(wide.reasons.some((r) => r.includes("spread") && r.includes("5.0x")), wide.reasons.join("|"));
+  assert.ok(
+    wide.reasons.some((r) => r.includes("spread") && r.includes("5.0x")),
+    wide.reasons.join("|"),
+  );
   // Book normalizes: green again.
   gate.onBookTicker(59997, 60003);
   assert.equal(gate.evaluate(lastTime).green, true);

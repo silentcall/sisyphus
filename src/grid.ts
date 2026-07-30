@@ -36,7 +36,7 @@ export function computeGridLevels(
     if (prev !== undefined && Number(price) <= Number(prev)) {
       throw new GridError(
         `grid levels collide after tick rounding: level ${i} (${price}) <= level ${i - 1} (${prev}) ` +
-        `with tickSize ${filters.tickSize} — widen the range or reduce numGrids`,
+          `with tickSize ${filters.tickSize} — widen the range or reduce numGrids`,
       );
     }
     prices.push(price);

@@ -258,8 +258,18 @@ export class GridStore {
                              status, pairClientOrderId, createdAt, updatedAt)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_NEW', ?, ?, ?)`,
       )
-      .run(o.clientOrderId, o.symbol, o.side, o.generation, o.level, o.price, o.origQty,
-        o.pairClientOrderId ?? null, now, now);
+      .run(
+        o.clientOrderId,
+        o.symbol,
+        o.side,
+        o.generation,
+        o.level,
+        o.price,
+        o.origQty,
+        o.pairClientOrderId ?? null,
+        now,
+        now,
+      );
   }
 
   /** Placement response arrived: PENDING_NEW -> NEW (no-op if an executionReport got there first). */
@@ -296,8 +306,16 @@ export class GridStore {
            feeQuote = feeQuote + ?, feeBase = feeBase + ?, updatedAt = ?
          WHERE clientOrderId = ?`,
       )
-      .run(r.status, r.executedQty, r.cummulativeQuoteQty, r.exchangeOrderId ?? null,
-        r.feeQuoteDelta ?? 0, r.feeBaseDelta ?? 0, r.now ?? Date.now(), r.clientOrderId);
+      .run(
+        r.status,
+        r.executedQty,
+        r.cummulativeQuoteQty,
+        r.exchangeOrderId ?? null,
+        r.feeQuoteDelta ?? 0,
+        r.feeBaseDelta ?? 0,
+        r.now ?? Date.now(),
+        r.clientOrderId,
+      );
     return res.changes > 0;
   }
 
@@ -325,31 +343,50 @@ export class GridStore {
                              createdAt, updatedAt)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(o.clientOrderId, o.exchangeOrderId, o.symbol, o.side, o.generation, o.level, o.price,
-        o.origQty, o.executedQty, o.cummulativeQuoteQty, o.status, o.pairClientOrderId, now, now);
+      .run(
+        o.clientOrderId,
+        o.exchangeOrderId,
+        o.symbol,
+        o.side,
+        o.generation,
+        o.level,
+        o.price,
+        o.origQty,
+        o.executedQty,
+        o.cummulativeQuoteQty,
+        o.status,
+        o.pairClientOrderId,
+        now,
+        now,
+      );
   }
 
   getOrder(clientOrderId: string): OrderRow | undefined {
     return this.#db.prepare(`SELECT * FROM orders WHERE clientOrderId = ?`).get(clientOrderId) as
-      | OrderRow
-      | undefined;
+      OrderRow | undefined;
   }
 
   openOrders(): OrderRow[] {
     return this.#db
-      .prepare(`SELECT * FROM orders WHERE status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED') ORDER BY createdAt`)
+      .prepare(
+        `SELECT * FROM orders WHERE status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED') ORDER BY createdAt`,
+      )
       .all() as OrderRow[];
   }
 
   /** Orders with any executed quantity, newest first — the dashboard's trade history. */
   recentFills(limit = 8): OrderRow[] {
     return this.#db
-      .prepare(`SELECT * FROM orders WHERE CAST(executedQty AS REAL) > 0 ORDER BY updatedAt DESC, rowid DESC LIMIT ?`)
+      .prepare(
+        `SELECT * FROM orders WHERE CAST(executedQty AS REAL) > 0 ORDER BY updatedAt DESC, rowid DESC LIMIT ?`,
+      )
       .all(limit) as OrderRow[];
   }
 
   ordersByStatus(status: OrderStatus): OrderRow[] {
-    return this.#db.prepare(`SELECT * FROM orders WHERE status = ? ORDER BY createdAt`).all(status) as OrderRow[];
+    return this.#db
+      .prepare(`SELECT * FROM orders WHERE status = ? ORDER BY createdAt`)
+      .all(status) as OrderRow[];
   }
 
   // ---- pending pairs (unplaceable replace-on-fill orders) ----
@@ -360,7 +397,16 @@ export class GridStore {
         `INSERT INTO pending_pairs (originClientOrderId, symbol, side, level, generation, qty, costBasisQuote, createdAt)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(p.originClientOrderId, p.symbol, p.side, p.level, p.generation, p.qty, p.costBasisQuote, p.createdAt);
+      .run(
+        p.originClientOrderId,
+        p.symbol,
+        p.side,
+        p.level,
+        p.generation,
+        p.qty,
+        p.costBasisQuote,
+        p.createdAt,
+      );
   }
 
   /** All pending pairs, or only the given symbol's — a running engine (or
@@ -371,7 +417,9 @@ export class GridStore {
     if (symbol === undefined) {
       return this.#db.prepare(`SELECT * FROM pending_pairs ORDER BY id`).all() as PendingPairRow[];
     }
-    return this.#db.prepare(`SELECT * FROM pending_pairs WHERE symbol = ? ORDER BY id`).all(symbol) as PendingPairRow[];
+    return this.#db
+      .prepare(`SELECT * FROM pending_pairs WHERE symbol = ? ORDER BY id`)
+      .all(symbol) as PendingPairRow[];
   }
 
   removePendingPair(id: number): void {
@@ -384,7 +432,10 @@ export class GridStore {
 
   /** Guard against double-recording a cycle on duplicate fill reports. */
   cycleExistsForSell(sellClientOrderId: string): boolean {
-    return this.#db.prepare(`SELECT 1 FROM cycles WHERE sellClientOrderId = ?`).get(sellClientOrderId) !== undefined;
+    return (
+      this.#db.prepare(`SELECT 1 FROM cycles WHERE sellClientOrderId = ?`).get(sellClientOrderId) !==
+      undefined
+    );
   }
 
   // ---- cycles / PnL ----
@@ -396,8 +447,18 @@ export class GridStore {
                              buyQuote, sellQuote, feeQuote, pnlQuote, closedAt)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(c.generation, c.level, c.qty, c.buyClientOrderId, c.sellClientOrderId,
-        c.buyQuote, c.sellQuote, c.feeQuote, c.pnlQuote, c.closedAt);
+      .run(
+        c.generation,
+        c.level,
+        c.qty,
+        c.buyClientOrderId,
+        c.sellClientOrderId,
+        c.buyQuote,
+        c.sellQuote,
+        c.feeQuote,
+        c.pnlQuote,
+        c.closedAt,
+      );
   }
 
   /** Every recorded cycle, oldest first (offline reporting). */
@@ -415,7 +476,9 @@ export class GridStore {
   /** Realized PnL and cycle count since a timestamp (risk.ts derives "today" from this). */
   realizedSince(sinceMs: number): { pnlQuote: number; cycles: number } {
     const r = this.#db
-      .prepare(`SELECT COALESCE(SUM(pnlQuote), 0) AS pnlQuote, COUNT(*) AS cycles FROM cycles WHERE closedAt >= ?`)
+      .prepare(
+        `SELECT COALESCE(SUM(pnlQuote), 0) AS pnlQuote, COUNT(*) AS cycles FROM cycles WHERE closedAt >= ?`,
+      )
       .get(sinceMs) as { pnlQuote: number; cycles: number };
     return r;
   }
@@ -424,12 +487,15 @@ export class GridStore {
 
   setMeta(key: string, value: string): void {
     this.#db
-      .prepare(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .prepare(
+        `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
       .run(key, value);
   }
 
   getMeta(key: string): string | undefined {
-    const r = this.#db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: string } | undefined;
+    const r = this.#db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as
+      { value: string } | undefined;
     return r?.value;
   }
 
@@ -443,7 +509,9 @@ export class GridStore {
 
   /** Everything banked so far. The bot never trades this — it is a ledger, not a balance. */
   bankedTotal(): number {
-    const r = this.#db.prepare(`SELECT COALESCE(SUM(amountQuote), 0) AS total FROM bank`).get() as { total: number };
+    const r = this.#db.prepare(`SELECT COALESCE(SUM(amountQuote), 0) AS total FROM bank`).get() as {
+      total: number;
+    };
     return r.total;
   }
 
@@ -460,8 +528,18 @@ export class GridStore {
     inputs: string;
   }): void {
     this.#db
-      .prepare(`INSERT INTO scans (ts, symbol, role, eligible, unhealthy, score, inputs) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(r.ts, r.symbol, r.role, r.eligible ? 1 : 0, r.unhealthy === null ? null : r.unhealthy ? 1 : 0, r.score, r.inputs);
+      .prepare(
+        `INSERT INTO scans (ts, symbol, role, eligible, unhealthy, score, inputs) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        r.ts,
+        r.symbol,
+        r.role,
+        r.eligible ? 1 : 0,
+        r.unhealthy === null ? null : r.unhealthy ? 1 : 0,
+        r.score,
+        r.inputs,
+      );
   }
 
   /** Incumbent health history, oldest first — R1 persistence is derived from this. */
@@ -488,10 +566,18 @@ export class GridStore {
     source?: string;
     symbol: string;
     stats: {
-      cycles: number; grossQuote: number; feeQuote: number; netQuote: number;
-      medianCycleMin: number | null; medianFillLatencyMin: number | null;
-      gateRedPct: number; outOfRangePct: number; inventoryPctTW: number;
-      inventoryDrawdownQuote: number; zigzagReversals: number; captureRatio: number | null;
+      cycles: number;
+      grossQuote: number;
+      feeQuote: number;
+      netQuote: number;
+      medianCycleMin: number | null;
+      medianFillLatencyMin: number | null;
+      gateRedPct: number;
+      outOfRangePct: number;
+      inventoryPctTW: number;
+      inventoryDrawdownQuote: number;
+      zigzagReversals: number;
+      captureRatio: number | null;
     };
     now?: number;
   }): void {
@@ -512,9 +598,23 @@ export class GridStore {
            computedAt = excluded.computedAt`,
       )
       .run(
-        r.day, r.generation, r.source ?? "live", r.symbol, s.cycles, s.grossQuote, s.feeQuote, s.netQuote,
-        s.medianCycleMin, s.medianFillLatencyMin, s.gateRedPct, s.outOfRangePct, s.inventoryPctTW,
-        s.inventoryDrawdownQuote, s.zigzagReversals, s.captureRatio, r.now ?? Date.now(),
+        r.day,
+        r.generation,
+        r.source ?? "live",
+        r.symbol,
+        s.cycles,
+        s.grossQuote,
+        s.feeQuote,
+        s.netQuote,
+        s.medianCycleMin,
+        s.medianFillLatencyMin,
+        s.gateRedPct,
+        s.outOfRangePct,
+        s.inventoryPctTW,
+        s.inventoryDrawdownQuote,
+        s.zigzagReversals,
+        s.captureRatio,
+        r.now ?? Date.now(),
       );
   }
 
@@ -525,11 +625,27 @@ export class GridStore {
   }
 
   /** All rows of the most recent scan (rotate plans from this snapshot). */
-  latestScanRows(): { ts: number; symbol: string; role: string; eligible: boolean; score: number; inputs: string }[] {
+  latestScanRows(): {
+    ts: number;
+    symbol: string;
+    role: string;
+    eligible: boolean;
+    score: number;
+    inputs: string;
+  }[] {
     return (
       this.#db
-        .prepare(`SELECT ts, symbol, role, eligible, score, inputs FROM scans WHERE ts = (SELECT MAX(ts) FROM scans)`)
-        .all() as { ts: number; symbol: string; role: string; eligible: number; score: number; inputs: string }[]
+        .prepare(
+          `SELECT ts, symbol, role, eligible, score, inputs FROM scans WHERE ts = (SELECT MAX(ts) FROM scans)`,
+        )
+        .all() as {
+        ts: number;
+        symbol: string;
+        role: string;
+        eligible: number;
+        score: number;
+        inputs: string;
+      }[]
     ).map((r) => ({ ...r, eligible: r.eligible === 1 }));
   }
 

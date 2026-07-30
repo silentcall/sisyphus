@@ -111,7 +111,7 @@ export class RiskMonitor {
     if (u.pnlQuote <= -cfg.maxUnrealizedLossQuote) {
       verdict.halts.push(
         `unrealized loss ${u.pnlQuote.toFixed(2)} on ${u.inventoryBase.toFixed(8)} base inventory ` +
-        `breaches maxUnrealizedLossQuote ${cfg.maxUnrealizedLossQuote}`,
+          `breaches maxUnrealizedLossQuote ${cfg.maxUnrealizedLossQuote}`,
       );
     }
 

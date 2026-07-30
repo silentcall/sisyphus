@@ -25,9 +25,16 @@ const CANDLE = { openTime: NOW - 60_000, open: 55000, high: 55100, low: 54900, c
 
 function cycleAt(pnl: number, closedAt: number) {
   return {
-    generation: 1, level: 1, qty: "0.0002",
-    buyClientOrderId: "b", sellClientOrderId: `s${closedAt}${pnl}`,
-    buyQuote: 10, sellQuote: 10 + pnl, feeQuote: 0.01, pnlQuote: pnl, closedAt,
+    generation: 1,
+    level: 1,
+    qty: "0.0002",
+    buyClientOrderId: "b",
+    sellClientOrderId: `s${closedAt}${pnl}`,
+    buyQuote: 10,
+    sellQuote: 10 + pnl,
+    feeQuote: 0.01,
+    pnlQuote: pnl,
+    closedAt,
   };
 }
 
@@ -54,16 +61,29 @@ test("unrealized loss on held inventory uses the paired buy's actual cost", () =
   const risk = new RiskMonitor(CFG, store);
   // Bot bought 0.002 for 110 quote incl. fees, sell still resting.
   store.recordPendingNew({
-    clientOrderId: "g1_B_L2_x", symbol: "BTCUSDT", side: "BUY",
-    generation: 1, level: 2, price: "55000.00", origQty: "0.002",
+    clientOrderId: "g1_B_L2_x",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 2,
+    price: "55000.00",
+    origQty: "0.002",
   });
   store.applyExecution({
-    clientOrderId: "g1_B_L2_x", status: "FILLED",
-    executedQty: "0.002", cummulativeQuoteQty: "109.90", feeQuoteDelta: 0.10,
+    clientOrderId: "g1_B_L2_x",
+    status: "FILLED",
+    executedQty: "0.002",
+    cummulativeQuoteQty: "109.90",
+    feeQuoteDelta: 0.1,
   });
   store.recordPendingNew({
-    clientOrderId: "g1_S_L3_x", symbol: "BTCUSDT", side: "SELL",
-    generation: 1, level: 3, price: "56000.00", origQty: "0.002",
+    clientOrderId: "g1_S_L3_x",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 3,
+    price: "56000.00",
+    origQty: "0.002",
     pairClientOrderId: "g1_B_L2_x",
   });
   store.ackOrder("g1_S_L3_x", 2);
@@ -87,8 +107,14 @@ test("bug fix: a PENDING_PAIR (bought, unsold, no SELL order placed yet) counts 
   // (e.g. would-match repriced out) and is held only as a pending pair —
   // no open order represents this inventory at all.
   store.addPendingPair({
-    originClientOrderId: "g1_B_L2_x", symbol: "BTCUSDT", side: "SELL", level: 3, generation: 1,
-    qty: "0.002", costBasisQuote: 110, createdAt: NOW,
+    originClientOrderId: "g1_B_L2_x",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 3,
+    generation: 1,
+    qty: "0.002",
+    costBasisQuote: 110,
+    createdAt: NOW,
   });
   const snap = risk.unrealized(51000);
   assert.equal(snap.inventoryBase, 0.002, "previously 0 — this inventory was invisible");
@@ -107,9 +133,18 @@ test("adopted sell without a known buy falls back to its own price as basis", ()
   const store = freshStore();
   const risk = new RiskMonitor(CFG, store);
   store.adoptOrder({
-    clientOrderId: "g1_S_L4_adopted", exchangeOrderId: 9, symbol: "BTCUSDT", side: "SELL",
-    generation: 1, level: 4, price: "54000.00", origQty: "0.001",
-    executedQty: "0.00000", cummulativeQuoteQty: "0", status: "NEW", pairClientOrderId: null,
+    clientOrderId: "g1_S_L4_adopted",
+    exchangeOrderId: 9,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 4,
+    price: "54000.00",
+    origQty: "0.001",
+    executedQty: "0.00000",
+    cummulativeQuoteQty: "0",
+    status: "NEW",
+    pairClientOrderId: null,
   });
   const snap = risk.unrealized(53000);
   assert.equal(snap.approximated, 1);

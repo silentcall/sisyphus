@@ -1,6 +1,6 @@
 # Sisyphus
 
-*The boulder always rolls back down. We profit on the way.*
+_The boulder always rolls back down. We profit on the way._
 
 [![test](https://github.com/silentcall/sisyphus/actions/workflows/test.yml/badge.svg)](https://github.com/silentcall/sisyphus/actions/workflows/test.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -80,7 +80,7 @@ cp gridbot.config.example.json gridbot.config.json
 
 Edit `gridbot.config.json` and set **`lowerBound` / `upperBound`** around the current market price — they are the only required fields and have no defaults. Every other key is optional and falls back to the spec defaults (BUILD_SPEC.md Section 5). Unknown keys are rejected on purpose, so typos fail loudly instead of silently using a default.
 
-Validation refuses to start (listing *all* problems at once) if, among other things:
+Validation refuses to start (listing _all_ problems at once) if, among other things:
 
 - the grid step at the top of the range is less than `minSpacingFeeMultiple` × the round-trip fee — a grid tighter than this pays more in fees than it earns per cycle;
 - `numGrids × quotePerOrder` exceeds `totalQuoteCapital`;
@@ -180,12 +180,12 @@ against live market data and only stubs the final order call, simulating fills
 
 ## Validation phases (promotion gates — do not skip)
 
-| Phase | Environment | Duration | What must pass |
-|---|---|---|---|
-| 1 | Binance Spot **Testnet** | 1–2 weeks | Full order lifecycle, clean kill/restart reconciliation ×10, all halt paths fire and alert |
-| 2 | **Shadow mode** on live data | 1 week | Realistic fill/gate statistics; gate goes red during a genuinely volatile period |
-| 3 | **Live micro** ($10 orders, ≤$120 total) | 4+ weeks | Zero reconciliation mismatches; honest net-of-fee accounting (profit not required — correctness is) |
-| 4 | Scaling discussion | — | Only after 1–3 pass. Separate decision. |
+| Phase | Environment                              | Duration  | What must pass                                                                                      |
+| ----- | ---------------------------------------- | --------- | --------------------------------------------------------------------------------------------------- |
+| 1     | Binance Spot **Testnet**                 | 1–2 weeks | Full order lifecycle, clean kill/restart reconciliation ×10, all halt paths fire and alert          |
+| 2     | **Shadow mode** on live data             | 1 week    | Realistic fill/gate statistics; gate goes red during a genuinely volatile period                    |
+| 3     | **Live micro** ($10 orders, ≤$120 total) | 4+ weeks  | Zero reconciliation mismatches; honest net-of-fee accounting (profit not required — correctness is) |
+| 4     | Scaling discussion                       | —         | Only after 1–3 pass. Separate decision.                                                             |
 
 ## Disclaimer
 

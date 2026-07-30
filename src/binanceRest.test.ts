@@ -61,7 +61,10 @@ function mockFetchMixed(entries: (Response | Error)[]): { fetchFn: typeof fetch;
   return { fetchFn, calls };
 }
 
-function makeMixedClient(entries: (Response | Error)[], overrides: Partial<ConstructorParameters<typeof BinanceRest>[0]> = {}) {
+function makeMixedClient(
+  entries: (Response | Error)[],
+  overrides: Partial<ConstructorParameters<typeof BinanceRest>[0]> = {},
+) {
   const { fetchFn, calls } = mockFetchMixed(entries);
   const sleeps: number[] = [];
   const client = new BinanceRest({
@@ -79,7 +82,10 @@ function makeMixedClient(entries: (Response | Error)[], overrides: Partial<Const
   return { client, calls, sleeps };
 }
 
-function makeClient(responses: Response[], overrides: Partial<ConstructorParameters<typeof BinanceRest>[0]> = {}) {
+function makeClient(
+  responses: Response[],
+  overrides: Partial<ConstructorParameters<typeof BinanceRest>[0]> = {},
+) {
   const { fetchFn, calls } = mockFetch(responses);
   const sleeps: number[] = [];
   const client = new BinanceRest({
@@ -170,10 +176,9 @@ test("429 without Retry-After: exponential backoff, gives up after 5 attempts", 
 });
 
 test("computed exponential backoff applies deterministic injectable jitter", async () => {
-  const { client, sleeps } = makeClient(
-    [res(429), res(429), res(429), res(200, { ok: true })],
-    { randomFn: () => 0.25 },
-  );
+  const { client, sleeps } = makeClient([res(429), res(429), res(429), res(200, { ok: true })], {
+    randomFn: () => 0.25,
+  });
   await client.publicGet("/api/v3/time");
   assert.deepEqual(sleeps, [625, 1250, 2500]);
   assert.ok(sleeps.every((delay, i) => delay >= 500 * 2 ** i && delay <= 1000 * 2 ** i));
@@ -219,10 +224,13 @@ test("network error (fetch throws): retried with exponential backoff, then succe
 });
 
 test("network error: gives up after 5 attempts, same as 429", async () => {
-  const { client, calls, sleeps } = makeMixedClient(Array.from({ length: 5 }, () => new TypeError("fetch failed")));
+  const { client, calls, sleeps } = makeMixedClient(
+    Array.from({ length: 5 }, () => new TypeError("fetch failed")),
+  );
   await assert.rejects(
     () => client.publicGet("/api/v3/time"),
-    (e: unknown) => e instanceof BinanceApiError && e.message.includes("5 attempts") && e.message.includes("network error"),
+    (e: unknown) =>
+      e instanceof BinanceApiError && e.message.includes("5 attempts") && e.message.includes("network error"),
   );
   assert.equal(calls.length, 5);
   assert.deepEqual(sleeps, [1000, 2000, 4000, 8000]);
@@ -232,8 +240,16 @@ test("-1021 (clock skew): retried like a transient error, using a fresh timestam
   const timestamps: number[] = [];
   const now = 1499827319559;
   const { client, calls } = makeMixedClient(
-    [res(400, { code: -1021, msg: "Timestamp for this request was 1000ms ahead of the server time." }), res(200, { ok: true })],
-    { nowFn: () => { timestamps.push(now); return now; } },
+    [
+      res(400, { code: -1021, msg: "Timestamp for this request was 1000ms ahead of the server time." }),
+      res(200, { ok: true }),
+    ],
+    {
+      nowFn: () => {
+        timestamps.push(now);
+        return now;
+      },
+    },
   );
   const body = await client.signed("GET", "/api/v3/openOrders", { symbol: "LINKUSDT" });
   assert.deepEqual(body, { ok: true });
@@ -243,7 +259,9 @@ test("-1021 (clock skew): retried like a transient error, using a fresh timestam
 
 test("-1021: gives up after max attempts like any other transient error", async () => {
   const { client, calls } = makeMixedClient(
-    Array.from({ length: 5 }, () => res(400, { code: -1021, msg: "Timestamp for this request is outside of the recvWindow." })),
+    Array.from({ length: 5 }, () =>
+      res(400, { code: -1021, msg: "Timestamp for this request is outside of the recvWindow." }),
+    ),
   );
   await assert.rejects(
     () => client.signed("GET", "/api/v3/openOrders", { symbol: "LINKUSDT" }),
@@ -253,7 +271,10 @@ test("-1021: gives up after max attempts like any other transient error", async 
 });
 
 test("other 4xx Binance errors are NOT retried (e.g. -1121 invalid symbol)", async () => {
-  const { client, calls } = makeMixedClient([res(400, { code: -1121, msg: "Invalid symbol." }), res(200, { ok: true })]);
+  const { client, calls } = makeMixedClient([
+    res(400, { code: -1121, msg: "Invalid symbol." }),
+    res(200, { ok: true }),
+  ]);
   await assert.rejects(
     () => client.signed("GET", "/api/v3/openOrders", { symbol: "NOPE" }),
     (e: unknown) => e instanceof BinanceApiError && e.binanceCode === -1121,

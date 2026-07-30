@@ -43,7 +43,9 @@ async function holdWriteLock(dbPath: string, holdMs: number): Promise<Worker> {
     workerData: { dbPath, holdMs },
   });
   await new Promise<void>((resolve, reject) => {
-    worker.once("message", (m) => (m === "locked" ? resolve() : reject(new Error(`unexpected ${String(m)}`))));
+    worker.once("message", (m) =>
+      m === "locked" ? resolve() : reject(new Error(`unexpected ${String(m)}`)),
+    );
     worker.once("error", reject);
   });
   return worker;
@@ -141,7 +143,12 @@ test("ackOrder is a no-op when an executionReport already advanced the status", 
 test("applyExecution returns false for unknown orders (caller decides adoption)", () => {
   const store = freshStore();
   assert.equal(
-    store.applyExecution({ clientOrderId: "g9_S_L1_zz", status: "FILLED", executedQty: "1", cummulativeQuoteQty: "1" }),
+    store.applyExecution({
+      clientOrderId: "g9_S_L1_zz",
+      status: "FILLED",
+      executedQty: "1",
+      cummulativeQuoteQty: "1",
+    }),
     false,
   );
   store.close();
@@ -151,9 +158,14 @@ test("cycles: realizedSince sums PnL only inside the window", () => {
   const store = freshStore();
   const now = Date.now();
   const cycle = {
-    generation: 1, level: 2, qty: "0.00016",
-    buyClientOrderId: "b", sellClientOrderId: "s",
-    buyQuote: 8.48, sellQuote: 8.64, feeQuote: 0.013,
+    generation: 1,
+    level: 2,
+    qty: "0.00016",
+    buyClientOrderId: "b",
+    sellClientOrderId: "s",
+    buyQuote: 8.48,
+    sellQuote: 8.64,
+    feeQuote: 0.013,
   };
   store.recordCycle({ ...cycle, pnlQuote: 0.15, closedAt: now - 1000 });
   store.recordCycle({ ...cycle, pnlQuote: -0.05, closedAt: now - 2000 });
@@ -178,8 +190,26 @@ test("transactions roll back atomically on failure", () => {
 
 test("pendingPairs(symbol) filters to that symbol; the no-arg call sees everything (cross-symbol diagnostics)", () => {
   const store = freshStore();
-  store.addPendingPair({ originClientOrderId: "a", symbol: "BTCUSDT", side: "SELL", level: 1, generation: 1, qty: "1", costBasisQuote: 10, createdAt: 1 });
-  store.addPendingPair({ originClientOrderId: "b", symbol: "ETHUSDT", side: "SELL", level: 1, generation: 1, qty: "1", costBasisQuote: 10, createdAt: 1 });
+  store.addPendingPair({
+    originClientOrderId: "a",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 1,
+    generation: 1,
+    qty: "1",
+    costBasisQuote: 10,
+    createdAt: 1,
+  });
+  store.addPendingPair({
+    originClientOrderId: "b",
+    symbol: "ETHUSDT",
+    side: "SELL",
+    level: 1,
+    generation: 1,
+    qty: "1",
+    costBasisQuote: 10,
+    createdAt: 1,
+  });
   assert.equal(store.pendingPairs("BTCUSDT").length, 1);
   assert.equal(store.pendingPairs("ETHUSDT").length, 1);
   assert.equal(store.pendingPairs("SOLUSDT").length, 0);
@@ -222,13 +252,27 @@ test("migration: a DB from before pending_pairs.symbol existed gets the column a
 test("daily_stats upsert is idempotent per (day, generation, source)", () => {
   const store = freshStore();
   const stats = {
-    cycles: 2, grossQuote: 4, feeQuote: 0.1, netQuote: 3.9,
-    medianCycleMin: 750, medianFillLatencyMin: 30,
-    gateRedPct: 25, outOfRangePct: 25, inventoryPctTW: 5,
-    inventoryDrawdownQuote: -1, zigzagReversals: 3, captureRatio: 2 / 3,
+    cycles: 2,
+    grossQuote: 4,
+    feeQuote: 0.1,
+    netQuote: 3.9,
+    medianCycleMin: 750,
+    medianFillLatencyMin: 30,
+    gateRedPct: 25,
+    outOfRangePct: 25,
+    inventoryPctTW: 5,
+    inventoryDrawdownQuote: -1,
+    zigzagReversals: 3,
+    captureRatio: 2 / 3,
   };
   store.upsertDailyStats({ day: "2026-07-18", generation: 3, symbol: "LINKUSDT", stats, now: 1 });
-  store.upsertDailyStats({ day: "2026-07-18", generation: 3, symbol: "LINKUSDT", stats: { ...stats, cycles: 5 }, now: 2 });
+  store.upsertDailyStats({
+    day: "2026-07-18",
+    generation: 3,
+    symbol: "LINKUSDT",
+    stats: { ...stats, cycles: 5 },
+    now: 2,
+  });
   const rows = store.listDailyStats();
   assert.equal(rows.length, 1, "recomputing a day replaces, never duplicates");
   assert.equal(rows[0]!["cycles"], 5);

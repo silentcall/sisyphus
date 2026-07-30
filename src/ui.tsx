@@ -282,7 +282,9 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
             </Text>
             <Text>
               unrealized:{" "}
-              <Text color={model.perf.unrealized >= 0 ? "green" : "red"}>{fmtPnl(model.perf.unrealized)}</Text>{" "}
+              <Text color={model.perf.unrealized >= 0 ? "green" : "red"}>
+                {fmtPnl(model.perf.unrealized)}
+              </Text>{" "}
               on {model.perf.inventoryBase.toFixed(8)} base
               <Text dimColor> (halt at -{model.perf.unrealizedLimit})</Text>
             </Text>
@@ -293,9 +295,7 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
               </Text>
             )}
             {model.perf.cyclesAll === 0 && model.fills.length > 0 && (
-              <Text dimColor>
-                PnL stays 0 until a buy's paired sell fills — one full cycle realizes it
-              </Text>
+              <Text dimColor>PnL stays 0 until a buy's paired sell fills — one full cycle realizes it</Text>
             )}
           </Box>
 
@@ -336,8 +336,8 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
           </Text>
         ) : (
           <Text dimColor>
-            k k = kill switch (cancel all orders, halt) · q = quit — engine stops, resting orders
-            STAY on the exchange
+            k k = kill switch (cancel all orders, halt) · q = quit — engine stops, resting orders STAY on the
+            exchange
           </Text>
         )}
       </Box>

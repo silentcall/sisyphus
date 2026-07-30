@@ -25,7 +25,7 @@ The codebase is generally well structured, strongly typed, and unusually safety-
 
 The proposed work in `UPGRADE_SPEC.md` should not take priority over the critical correctness defects below. In particular, performance measurements, inventory drawdown, shadow comparisons, and multi-pair capital partitioning will be unreliable until partial SELLs, pending-pair inventory, fee idempotency, and user-stream gaps are handled correctly.
 
-*(2026-07-19: this recommendation was followed in reverse order of discovery — steps 17–21 of UPGRADE_SPEC.md had already been built by the time this review's findings were fully triaged; the critical/high fixes below were then completed before any further UPGRADE_SPEC work or the GitHub publish. Multi-pair (13.4) remains gated on live Phase 3 regardless.)*
+_(2026-07-19: this recommendation was followed in reverse order of discovery — steps 17–21 of UPGRADE_SPEC.md had already been built by the time this review's findings were fully triaged; the critical/high fixes below were then completed before any further UPGRADE_SPEC work or the GitHub publish. Multi-pair (13.4) remains gated on live Phase 3 regardless.)_
 
 ## Verification performed
 
@@ -393,4 +393,3 @@ At the end of the original audit:
 - `UPGRADE_SPEC.md` was untracked.
 - `src/setup.ts` was modified by a concurrent or external change during the review.
 - The reviewer did not make that `src/setup.ts` change.
-

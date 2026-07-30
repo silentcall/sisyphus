@@ -66,9 +66,7 @@ test("unknown keys are rejected (typo protection)", () => {
 });
 
 test("all errors are reported at once, not just the first", () => {
-  const errs = errorsOf(() =>
-    buildConfig({ lowerBound: -1, upperBound: 0, numGrids: 3.5, symbol: "btc" }),
-  );
+  const errs = errorsOf(() => buildConfig({ lowerBound: -1, upperBound: 0, numGrids: 3.5, symbol: "btc" }));
   assert.ok(errs.length >= 4, `expected >= 4 errors, got: ${errs.join(" | ")}`);
 });
 
@@ -125,13 +123,22 @@ test("fee lever (13.1): zero fees are legal but the absolute floor still binds s
   const zeroFee = buildConfig({ ...VALID, feePctPerSide: 0, numGrids: 55, totalQuoteCapital: 600 });
   assert.equal(zeroFee.feePctPerSide, 0);
   // 200 grids -> 0.083% at top: below minStepAbsPct even at zero fees.
-  const errs = errorsOf(() => buildConfig({ ...VALID, feePctPerSide: 0, numGrids: 200, totalQuoteCapital: 2100 }));
-  assert.ok(errs.some((e) => e.includes("minStepAbsPct")), errs.join("|"));
+  const errs = errorsOf(() =>
+    buildConfig({ ...VALID, feePctPerSide: 0, numGrids: 200, totalQuoteCapital: 2100 }),
+  );
+  assert.ok(
+    errs.some((e) => e.includes("minStepAbsPct")),
+    errs.join("|"),
+  );
 });
 
 test("fee lever (13.1): feeOverridesBySymbol resolves the configured symbol's fee at load", () => {
   const cfg = buildConfig({
-    ...VALID, symbol: "AAAFDUSD", quoteAsset: "FDUSD", numGrids: 55, totalQuoteCapital: 600,
+    ...VALID,
+    symbol: "AAAFDUSD",
+    quoteAsset: "FDUSD",
+    numGrids: 55,
+    totalQuoteCapital: 600,
     feeOverridesBySymbol: { AAAFDUSD: 0 },
   });
   assert.equal(cfg.feePctPerSide, 0, "the traded symbol's override IS the effective fee");
@@ -140,7 +147,10 @@ test("fee lever (13.1): feeOverridesBySymbol resolves the configured symbol's fe
   assert.equal(other.feePctPerSide, 0.001, "overrides for other symbols leave the base fee alone");
 
   const errs = errorsOf(() => buildConfig({ ...VALID, feeOverridesBySymbol: { bad: -1 } }));
-  assert.ok(errs.some((e) => e.includes("feeOverridesBySymbol")), errs.join("|"));
+  assert.ok(
+    errs.some((e) => e.includes("feeOverridesBySymbol")),
+    errs.join("|"),
+  );
 });
 
 test("fingerprint is stable across key order and changes with any value", () => {

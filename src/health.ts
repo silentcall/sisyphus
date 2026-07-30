@@ -48,7 +48,11 @@ export interface GateTransition {
  * initial state; unknown initial state counts as green — optimistic on
  * purpose, H3 should fire on evidence only).
  */
-export function gateRedPct(transitions: readonly GateTransition[], windowStartMs: number, nowMs: number): number {
+export function gateRedPct(
+  transitions: readonly GateTransition[],
+  windowStartMs: number,
+  nowMs: number,
+): number {
   const span = nowMs - windowStartMs;
   if (span <= 0) return 0;
   let red = false;
@@ -98,7 +102,11 @@ export function evaluateHealth(
   i: HealthInputs,
   cfg: Pick<
     GridBotConfig,
-    "unhealthyOutOfRangePct" | "starvationCyclesPerDay" | "unhealthyGateRedPct" | "nearHaltUnrealizedPct" | "maxUnrealizedLossQuote"
+    | "unhealthyOutOfRangePct"
+    | "starvationCyclesPerDay"
+    | "unhealthyGateRedPct"
+    | "nearHaltUnrealizedPct"
+    | "maxUnrealizedLossQuote"
   >,
 ): HealthVerdict {
   const reasons: string[] = [];
@@ -110,7 +118,9 @@ export function evaluateHealth(
 
   const cyclesPerDay = i.cyclesLast72h / 3;
   if (i.tenureHours >= 72 && cyclesPerDay < cfg.starvationCyclesPerDay) {
-    reasons.push(`H2 starvation: ${cyclesPerDay.toFixed(2)} cycles/day over 72h (min ${cfg.starvationCyclesPerDay})`);
+    reasons.push(
+      `H2 starvation: ${cyclesPerDay.toFixed(2)} cycles/day over 72h (min ${cfg.starvationCyclesPerDay})`,
+    );
   }
 
   if (i.gateRedPct24h > cfg.unhealthyGateRedPct) {
@@ -126,7 +136,7 @@ export function evaluateHealth(
   ) {
     reasons.push(
       `H4 near-halt: unrealized ${i.unrealizedPnlQuote.toFixed(2)} at/beyond ` +
-      `${cfg.nearHaltUnrealizedPct}% of the -${cfg.maxUnrealizedLossQuote} halt for 12h+`,
+        `${cfg.nearHaltUnrealizedPct}% of the -${cfg.maxUnrealizedLossQuote} halt for 12h+`,
     );
   }
 

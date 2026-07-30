@@ -69,6 +69,7 @@ cp gridbot.config.example.json gridbot.config.json
 Then edit both files:
 
 **`.env`**
+
 ```
 BINANCE_API_KEY=...
 BINANCE_API_SECRET=...
@@ -80,6 +81,7 @@ TELEGRAM_CHAT_ID=...
 **`gridbot.config.json`** — only `lowerBound` and `upperBound` are required
 (no defaults; everything else falls back to BUILD_SPEC.md Section 5
 defaults). Example:
+
 ```json
 {
   "useTestnet": true,
@@ -93,11 +95,13 @@ defaults). Example:
   "feePctPerSide": 0.001
 }
 ```
+
 Unknown keys are rejected on purpose — a typo fails loudly instead of
 silently falling back to a default.
 
-Startup validation refuses to run (listing *all* problems at once) if, among
+Startup validation refuses to run (listing _all_ problems at once) if, among
 other things:
+
 - the grid step is smaller than `minSpacingFeeMultiple` × round-trip fee,
 - `numGrids × quotePerOrder` exceeds `totalQuoteCapital`,
 - bounds are missing, inverted, or out of range.
@@ -193,12 +197,12 @@ It's just `npm run bot`/`npm run bot:supervised` with `useTestnet: true`
 
 ## 12. Validation phases — do not skip
 
-| Phase | Environment | Duration | What must pass |
-|---|---|---|---|
-| 1 | Binance Spot **Testnet** | 1–2 weeks | Full order lifecycle, clean kill/restart reconciliation ×10, all halt paths fire and alert |
-| 2 | **Shadow mode** on live data | 1 week | Realistic fill/gate statistics; gate goes red during a genuinely volatile period |
-| 3 | **Live micro** ($10 orders, ≤$120 total) | 4+ weeks | Zero reconciliation mismatches; honest net-of-fee accounting |
-| 4 | Scaling discussion | — | Only after 1–3 pass, as a separate deliberate decision |
+| Phase | Environment                              | Duration  | What must pass                                                                             |
+| ----- | ---------------------------------------- | --------- | ------------------------------------------------------------------------------------------ |
+| 1     | Binance Spot **Testnet**                 | 1–2 weeks | Full order lifecycle, clean kill/restart reconciliation ×10, all halt paths fire and alert |
+| 2     | **Shadow mode** on live data             | 1 week    | Realistic fill/gate statistics; gate goes red during a genuinely volatile period           |
+| 3     | **Live micro** ($10 orders, ≤$120 total) | 4+ weeks  | Zero reconciliation mismatches; honest net-of-fee accounting                               |
+| 4     | Scaling discussion                       | —         | Only after 1–3 pass, as a separate deliberate decision                                     |
 
 Going live is an explicit, deliberate edit to `useTestnet` in
 `gridbot.config.json` — never done by default, never done without you saying
@@ -220,9 +224,11 @@ Log rotates at 5 MB (one `.1` generation kept) and never contains
 credentials.
 
 The lab writes its own `gridbot.lab.log`. A common lab event:
+
 ```
 [lab] market stale 31s — halting all variants
 ```
+
 means the lab's price feed went quiet for 31+ seconds and it safety-halted
 (cancelling resting orders) rather than trade blind — the same protection the
 main bot has. There's no supervised auto-restart for the lab (unlike

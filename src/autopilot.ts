@@ -66,17 +66,19 @@ export function evaluateRotationRules(i: RuleInputs, cfg: RuleConfig): RuleCheck
       ok:
         i.bestSymbol !== null &&
         scoreImprovementRatio(i.bestScore, i.incumbentScore) >= cfg.minScoreImprovement,
-      detail: i.bestSymbol !== null
-        ? `best ${i.bestSymbol} ${i.bestScore.toFixed(1)} vs incumbent ${i.incumbentScore.toFixed(1)} = ` +
-          `${scoreImprovementRatio(i.bestScore, i.incumbentScore).toFixed(2)}x (need ${cfg.minScoreImprovement}x)`
-        : "no eligible candidate",
+      detail:
+        i.bestSymbol !== null
+          ? `best ${i.bestSymbol} ${i.bestScore.toFixed(1)} vs incumbent ${i.incumbentScore.toFixed(1)} = ` +
+            `${scoreImprovementRatio(i.bestScore, i.incumbentScore).toFixed(2)}x (need ${cfg.minScoreImprovement}x)`
+          : "no eligible candidate",
     },
     {
       name: "R3 dwell",
       ok: i.lastRotationAtMs === null || i.nowMs - i.lastRotationAtMs >= cfg.dwellDays * DAY,
-      detail: i.lastRotationAtMs !== null
-        ? `last rotation ${((i.nowMs - i.lastRotationAtMs) / DAY).toFixed(1)}d ago (need ${cfg.dwellDays}d)`
-        : "no rotations yet",
+      detail:
+        i.lastRotationAtMs !== null
+          ? `last rotation ${((i.nowMs - i.lastRotationAtMs) / DAY).toFixed(1)}d ago (need ${cfg.dwellDays}d)`
+          : "no rotations yet",
     },
     {
       name: "R4 budget",
@@ -150,9 +152,10 @@ export function evaluateRerangeRules(i: RerangeInputs, cfg: RerangeConfig): Rule
     {
       name: "RR3 dwell",
       ok: i.lastRerangeAtMs === null || i.nowMs - i.lastRerangeAtMs >= cfg.rerangeDwellHours * HOUR,
-      detail: i.lastRerangeAtMs !== null
-        ? `last re-range ${((i.nowMs - i.lastRerangeAtMs) / HOUR).toFixed(1)}h ago (need ${cfg.rerangeDwellHours}h)`
-        : "never re-ranged",
+      detail:
+        i.lastRerangeAtMs !== null
+          ? `last re-range ${((i.nowMs - i.lastRerangeAtMs) / HOUR).toFixed(1)}h ago (need ${cfg.rerangeDwellHours}h)`
+          : "never re-ranged",
     },
     {
       name: "RR4 budget",
@@ -214,10 +217,7 @@ export interface AutopilotRotationRequest {
 }
 
 export interface AutopilotDeps {
-  config: Pick<
-    GridBotConfig,
-    "symbol" | "scanIntervalHours" | "escalateAfterHours" | keyof RuleConfig
-  >;
+  config: Pick<GridBotConfig, "symbol" | "scanIntervalHours" | "escalateAfterHours" | keyof RuleConfig>;
   /** Newest persisted scan snapshot's ts, or null when none exists yet. */
   lastScanTs: () => number | null;
   /** Runs a full Stage A scan (persists the snapshot) and returns the outcome. */
@@ -276,7 +276,7 @@ export class AutopilotScheduler {
     this.#d.onEvent(
       "autopilot",
       `Stage B scheduler armed: scan every ${this.#d.config.scanIntervalHours}h, ` +
-      `first scan ${new Date(this.#nextScanAt).toISOString()}`,
+        `first scan ${new Date(this.#nextScanAt).toISOString()}`,
     );
   }
 
@@ -356,23 +356,25 @@ export class AutopilotScheduler {
 
     this.#lastDecision = `stay (${failing.map((r) => r.name.split(" ")[0]).join(",") || "no candidate"})`;
     const blockers = failing.map((r) => `${r.name}: ${r.detail}`).join("; ");
-    this.#d.onEvent("autopilot", `stay on ${this.#d.config.symbol} — ${blockers || "no candidate"} (${snapshot})`);
+    this.#d.onEvent(
+      "autopilot",
+      `stay on ${this.#d.config.symbol} — ${blockers || "no candidate"} (${snapshot})`,
+    );
 
     // Escalation (11.6): R1 has held past escalateAfterHours but R2-R6 block.
     const r1 = o.rules.find((r) => r.name === "R1 persistence");
     const othersBlock = failing.some((r) => r.name !== "R1 persistence");
-    if (
-      r1?.ok === true &&
-      othersBlock &&
-      o.streakMs >= this.#d.config.escalateAfterHours * HOUR
-    ) {
+    if (r1?.ok === true && othersBlock && o.streakMs >= this.#d.config.escalateAfterHours * HOUR) {
       const lastAlert = Number(this.#d.getMeta(META_ESCALATED_AT) ?? "0");
       if (this.#now() - lastAlert >= DAY) {
         this.#d.setMeta(META_ESCALATED_AT, String(this.#now()));
         this.#d.alert(
           `AUTOPILOT ESCALATION: ${this.#d.config.symbol} unhealthy for ` +
-          `${(o.streakMs / HOUR).toFixed(0)}h but rotation is blocked — ` +
-          failing.filter((r) => r.name !== "R1 persistence").map((r) => `${r.name}: ${r.detail}`).join("; "),
+            `${(o.streakMs / HOUR).toFixed(0)}h but rotation is blocked — ` +
+            failing
+              .filter((r) => r.name !== "R1 persistence")
+              .map((r) => `${r.name}: ${r.detail}`)
+              .join("; "),
         );
       }
     }

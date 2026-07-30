@@ -34,8 +34,10 @@ test("non-integer steps stay strictly ascending and tick-aligned", () => {
 
 test("levels colliding after tick rounding refuse loudly", () => {
   // step 0.005 < tickSize 0.01 -> neighboring levels round together
-  assert.throws(() => computeGridLevels(100.0, 100.05, 10, TICK), (e: unknown) =>
-    e instanceof GridError && e.message.includes("collide"));
+  assert.throws(
+    () => computeGridLevels(100.0, 100.05, 10, TICK),
+    (e: unknown) => e instanceof GridError && e.message.includes("collide"),
+  );
 });
 
 test("cold start buys only at levels STRICTLY below current price", () => {

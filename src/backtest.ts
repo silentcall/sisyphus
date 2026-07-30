@@ -67,15 +67,30 @@ export async function replay(
   }
 }
 
-async function fetchHistory(rest: BinanceRest, symbol: string, startMs: number, endMs: number): Promise<BacktestKline[]> {
+async function fetchHistory(
+  rest: BinanceRest,
+  symbol: string,
+  startMs: number,
+  endMs: number,
+): Promise<BacktestKline[]> {
   const out: BacktestKline[] = [];
-  for (let cursor = startMs; cursor < endMs; ) {
+  for (let cursor = startMs; cursor < endMs;) {
     const raw = (await rest.publicGet("/api/v3/klines", {
-      symbol, interval: "1m", startTime: cursor, endTime: endMs - 1, limit: 1000,
+      symbol,
+      interval: "1m",
+      startTime: cursor,
+      endTime: endMs - 1,
+      limit: 1000,
     })) as [number, string, string, string, string][];
     if (!Array.isArray(raw) || raw.length === 0) break;
     for (const k of raw) {
-      out.push({ openTime: k[0], open: Number(k[1]), high: Number(k[2]), low: Number(k[3]), close: Number(k[4]) });
+      out.push({
+        openTime: k[0],
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        close: Number(k[4]),
+      });
     }
     cursor = raw[raw.length - 1]![0] + MIN_MS;
     if (raw.length < 1000) break;
@@ -113,7 +128,13 @@ async function main(): Promise<void> {
     variants,
     baseRaw,
     filters,
-    seedCandles: seed.map((k) => ({ openTime: k.openTime, open: k.open, high: k.high, low: k.low, close: k.close })),
+    seedCandles: seed.map((k) => ({
+      openTime: k.openTime,
+      open: k.open,
+      high: k.high,
+      low: k.low,
+      close: k.close,
+    })),
     onEvent: () => {}, // per-variant DBs record everything; stdout stays readable
     dbPathFor: (label) => {
       const path = `gridbot.backtest.${label}.db`;
@@ -130,7 +151,9 @@ async function main(): Promise<void> {
   await replay(instances, replayKlines, (ms) => {
     virtualNow = ms;
   });
-  console.log(`[backtest] replayed ${replayKlines.length} candles in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  console.log(
+    `[backtest] replayed ${replayKlines.length} candles in ${((Date.now() - t0) / 1000).toFixed(1)}s`,
+  );
 
   // Same ledger, same comparison, source='backtest' — klines served from memory.
   const byDay = new Map<string, DayKline[]>();
@@ -148,7 +171,8 @@ async function main(): Promise<void> {
       nowMs: virtualNow,
       firstActivityMs: replayKlines[0]!.openTime,
       source: "backtest",
-      klinesFor: async (_symbol, dayStartMs) => byDay.get(new Date(dayStartMs).toISOString().slice(0, 10)) ?? [],
+      klinesFor: async (_symbol, dayStartMs) =>
+        byDay.get(new Date(dayStartMs).toISOString().slice(0, 10)) ?? [],
     });
     const all = i.store.realizedSince(0);
     const captures = rows.map((r) => r.stats.captureRatio).filter((c): c is number => c !== null);
@@ -156,26 +180,25 @@ async function main(): Promise<void> {
     const worstDd = Math.min(0, ...rows.map((r) => r.stats.inventoryDrawdownQuote));
     console.log(
       `\n${i.label}: ${all.cycles} cycle(s), net ${all.pnlQuote >= 0 ? "+" : ""}${all.pnlQuote.toFixed(4)} over ${rows.length} day(s)` +
-      ` | mean capture ${meanCapture === null ? "-" : meanCapture.toFixed(2)} | worst inventory dd ${worstDd.toFixed(2)}` +
-      `${i.engine.halted ? " | ended HALTED: " + (i.engine.haltReason ?? "?") : ""}`,
+        ` | mean capture ${meanCapture === null ? "-" : meanCapture.toFixed(2)} | worst inventory dd ${worstDd.toFixed(2)}` +
+        `${i.engine.halted ? " | ended HALTED: " + (i.engine.haltReason ?? "?") : ""}`,
     );
     for (const r of rows) {
       const cap = r.stats.captureRatio === null ? "-" : r.stats.captureRatio.toFixed(2);
       console.log(
         `  ${r.day}: cycles ${r.stats.cycles}, net ${r.stats.netQuote >= 0 ? "+" : ""}${r.stats.netQuote.toFixed(4)}, ` +
-        `capture ${cap} (${r.stats.zigzagReversals} offered), oor ${r.stats.outOfRangePct.toFixed(0)}%, dd ${r.stats.inventoryDrawdownQuote.toFixed(2)}`,
+          `capture ${cap} (${r.stats.zigzagReversals} offered), oor ${r.stats.outOfRangePct.toFixed(0)}%, dd ${r.stats.inventoryDrawdownQuote.toFixed(2)}`,
       );
     }
     i.store.close();
   }
   console.log(
     "\nRanking guidance (12.3): prefer the variant with the best NET over the full window that also" +
-    " survived its worst day (drawdown within Layer-2 budget). Backtest ranks; the lab (12.2) confirms.",
+      " survived its worst day (drawdown within Layer-2 budget). Backtest ranks; the lab (12.2) confirms.",
   );
 }
 
-const runDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (runDirectly) {
   main().catch((e: unknown) => {
     console.error(`backtest failed: ${(e as Error).message}`);

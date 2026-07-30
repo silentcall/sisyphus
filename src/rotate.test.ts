@@ -5,9 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  executeRotation, readRotation, RotationStop, recordMissedSellCycles,
-  inventoryQtyFromOpenSells, planFromScan, rerangeFromScan, disposeInventoryCore, DisposalPartial, WouldMatchDisposal,
-  type RotateDeps, type RotationPlan, type DisposalOps,
+  executeRotation,
+  readRotation,
+  RotationStop,
+  recordMissedSellCycles,
+  inventoryQtyFromOpenSells,
+  planFromScan,
+  rerangeFromScan,
+  disposeInventoryCore,
+  DisposalPartial,
+  WouldMatchDisposal,
+  type RotateDeps,
+  type RotationPlan,
+  type DisposalOps,
 } from "./rotate.js";
 import { GridStore, type OrderRow } from "./state.js";
 import type { ReconcileReport } from "./reconcile.js";
@@ -20,14 +30,31 @@ function freshStore(): GridStore {
 }
 
 function cleanReport(over: Partial<ReconcileReport> = {}): ReconcileReport {
-  return { ok: true, adopted: [], synced: [], closedNeverPlaced: [], missedFills: [], ignoredForeign: [], unresolved: [], ...over };
+  return {
+    ok: true,
+    adopted: [],
+    synced: [],
+    closedNeverPlaced: [],
+    missedFills: [],
+    ignoredForeign: [],
+    unresolved: [],
+    ...over,
+  };
 }
 
 function plan(over: Partial<RotationPlan> = {}): RotationPlan {
   return {
-    kind: "rotate", origin: "manual",
-    fromSymbol: "AVAXUSDT", toSymbol: "SOLUSDT", lowerBound: 72.6, upperBound: 78.98,
-    disposeQty: "0", disposeAuthorized: false, scanTs: 1000, createdAt: 2000, ...over,
+    kind: "rotate",
+    origin: "manual",
+    fromSymbol: "AVAXUSDT",
+    toSymbol: "SOLUSDT",
+    lowerBound: 72.6,
+    upperBound: 78.98,
+    disposeQty: "0",
+    disposeAuthorized: false,
+    scanTs: 1000,
+    createdAt: 2000,
+    ...over,
   };
 }
 
@@ -41,10 +68,20 @@ function fakeDeps(store: GridStore, over: Partial<RotateDeps> = {}): FakeDeps {
     calls,
     store,
     heartbeatFresh: () => false,
-    cancelAllOpen: async (s) => { calls.push(`cancel:${s}`); return 3; },
-    reconcileOldSymbol: async (s) => { calls.push(`reconcile:${s}`); return cleanReport(); },
-    disposeInventory: async (s, q) => { calls.push(`dispose:${s}:${q}`); },
-    writeConfigPatch: (p) => { calls.push(`config:${p.symbol}:${p.lowerBound}:${p.upperBound}`); },
+    cancelAllOpen: async (s) => {
+      calls.push(`cancel:${s}`);
+      return 3;
+    },
+    reconcileOldSymbol: async (s) => {
+      calls.push(`reconcile:${s}`);
+      return cleanReport();
+    },
+    disposeInventory: async (s, q) => {
+      calls.push(`dispose:${s}:${q}`);
+    },
+    writeConfigPatch: (p) => {
+      calls.push(`config:${p.symbol}:${p.lowerBound}:${p.upperBound}`);
+    },
     out: () => {},
     nowFn: () => 5000,
     ...over,
@@ -70,9 +107,17 @@ test("chaos: a crash at EVERY step resumes without repeating completed steps", a
     const store = freshStore();
     const boom = new Error(`kill at ${failAt}`);
     const failing = fakeDeps(store, {
-      cancelAllOpen: async (_s) => { if (failAt === "cancel") throw boom; return 1; },
-      reconcileOldSymbol: async (_s) => { if (failAt === "reconcile") throw boom; return cleanReport(); },
-      writeConfigPatch: () => { if (failAt === "config") throw boom; },
+      cancelAllOpen: async (_s) => {
+        if (failAt === "cancel") throw boom;
+        return 1;
+      },
+      reconcileOldSymbol: async (_s) => {
+        if (failAt === "reconcile") throw boom;
+        return cleanReport();
+      },
+      writeConfigPatch: () => {
+        if (failAt === "config") throw boom;
+      },
     });
     await assert.rejects(executeRotation(failing, plan()), boom, `must throw at ${failAt}`);
     const mid = readRotation(store);
@@ -83,8 +128,16 @@ test("chaos: a crash at EVERY step resumes without repeating completed steps", a
     await executeRotation(healthy);
     assert.equal(readRotation(store), null, `cleared after resume from ${failAt}`);
     // Steps completed before the crash are NOT repeated on resume.
-    if (failAt === "reconcile") assert.deepEqual(healthy.calls.filter((c) => c.startsWith("cancel")), []);
-    if (failAt === "config") assert.deepEqual(healthy.calls.filter((c) => c.startsWith("reconcile")), []);
+    if (failAt === "reconcile")
+      assert.deepEqual(
+        healthy.calls.filter((c) => c.startsWith("cancel")),
+        [],
+      );
+    if (failAt === "config")
+      assert.deepEqual(
+        healthy.calls.filter((c) => c.startsWith("reconcile")),
+        [],
+      );
     assert.equal(store.getMeta("lastRotationAt"), "5000");
     store.close();
   }
@@ -110,7 +163,10 @@ test("reconcile mismatch is a hard stop at FLATTENED — never proceeds to confi
   });
   await assert.rejects(executeRotation(d, plan()), /unrepairable/);
   assert.equal(readRotation(store)?.state, "FLATTENED");
-  assert.deepEqual(d.calls.filter((c) => c.startsWith("config")), []);
+  assert.deepEqual(
+    d.calls.filter((c) => c.startsWith("config")),
+    [],
+  );
   store.close();
 });
 
@@ -162,7 +218,17 @@ test("missed BUY fill joins the disposal; unauthorized disposal stops resumably"
   const withBuy = fakeDeps(store, {
     reconcileOldSymbol: async () =>
       cleanReport({
-        missedFills: [{ clientOrderId: "g2_B_L5_x", side: "BUY", level: 5, generation: 2, executedQty: "1.55", cummulativeQuoteQty: "9.9", finalStatus: "FILLED" }],
+        missedFills: [
+          {
+            clientOrderId: "g2_B_L5_x",
+            side: "BUY",
+            level: 5,
+            generation: 2,
+            executedQty: "1.55",
+            cummulativeQuoteQty: "9.9",
+            finalStatus: "FILLED",
+          },
+        ],
       }),
   });
   await assert.rejects(executeRotation(withBuy, plan()), RotationStop);
@@ -184,7 +250,17 @@ test("bug fix: a DisposalPartial persists the TRUE remainder — resume never re
   const withBuy = fakeDeps(store, {
     reconcileOldSymbol: async () =>
       cleanReport({
-        missedFills: [{ clientOrderId: "g2_B_L5_x", side: "BUY", level: 5, generation: 2, executedQty: "2.00", cummulativeQuoteQty: "12.7", finalStatus: "FILLED" }],
+        missedFills: [
+          {
+            clientOrderId: "g2_B_L5_x",
+            side: "BUY",
+            level: 5,
+            generation: 2,
+            executedQty: "2.00",
+            cummulativeQuoteQty: "12.7",
+            finalStatus: "FILLED",
+          },
+        ],
       }),
   });
   await assert.rejects(executeRotation(withBuy, plan()), RotationStop);
@@ -195,7 +271,10 @@ test("bug fix: a DisposalPartial persists the TRUE remainder — resume never re
   const partial = fakeDeps(store, {
     disposeInventory: async (s, q) => {
       partial.calls.push(`dispose:${s}:${q}`);
-      throw new DisposalPartial("0.8", "disposal incomplete after 4 maker attempts: sold 1.2, 0.8 still held");
+      throw new DisposalPartial(
+        "0.8",
+        "disposal incomplete after 4 maker attempts: sold 1.2, 0.8 still held",
+      );
     },
   });
   store.setMeta("rotationPlan", JSON.stringify({ ...afterReconcile!.plan, disposeAuthorized: true }));
@@ -203,7 +282,11 @@ test("bug fix: a DisposalPartial persists the TRUE remainder — resume never re
   assert.deepEqual(partial.calls, ["dispose:AVAXUSDT:2"]);
   const afterPartial = readRotation(store);
   assert.equal(afterPartial?.state, "RECONCILED", "not yet DISPOSED");
-  assert.equal(afterPartial?.plan.disposeQty, "0.8", "the plan now holds the TRUE remainder, not the original 2.00");
+  assert.equal(
+    afterPartial?.plan.disposeQty,
+    "0.8",
+    "the plan now holds the TRUE remainder, not the original 2.00",
+  );
 
   // Resume: must submit only the remainder.
   const finishing = fakeDeps(store);
@@ -218,11 +301,21 @@ test("bug fix: an outstanding PENDING_PAIR is folded into disposal, never carrie
   // fix, this row would sit in pending_pairs forever with no symbol tag, and
   // the NEXT engine session (now on SOLUSDT) would retry it there.
   store.addPendingPair({
-    originClientOrderId: "g2_B_L5_ghost", symbol: "AVAXUSDT", side: "SELL", level: 6,
-    generation: 2, qty: "1.55", costBasisQuote: 10, createdAt: 1000,
+    originClientOrderId: "g2_B_L5_ghost",
+    symbol: "AVAXUSDT",
+    side: "SELL",
+    level: 6,
+    generation: 2,
+    qty: "1.55",
+    costBasisQuote: 10,
+    createdAt: 1000,
   });
   const d = fakeDeps(store);
-  await assert.rejects(executeRotation(d, plan()), RotationStop, "unauthorized disposal must stop the machine");
+  await assert.rejects(
+    executeRotation(d, plan()),
+    RotationStop,
+    "unauthorized disposal must stop the machine",
+  );
   const mid = readRotation(store);
   assert.equal(mid?.state, "RECONCILED");
   assert.equal(mid?.plan.disposeQty, "1.55", "the pending pair's qty joined disposal");
@@ -238,14 +331,30 @@ test("bug fix: an outstanding PENDING_PAIR is folded into disposal, never carrie
 test("bug fix: a partially-filled SELL canceled by flatten prorates its cycle and joins the remainder to disposal", async () => {
   const store = freshStore();
   const buy: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt"> = {
-    clientOrderId: "g2_B_L5_b", exchangeOrderId: 1, symbol: "AVAXUSDT", side: "BUY", generation: 2,
-    level: 5, price: "6.38", origQty: "1.56", executedQty: "1.56", cummulativeQuoteQty: "9.95",
-    status: "FILLED", pairClientOrderId: "g2_S_L6_s",
+    clientOrderId: "g2_B_L5_b",
+    exchangeOrderId: 1,
+    symbol: "AVAXUSDT",
+    side: "BUY",
+    generation: 2,
+    level: 5,
+    price: "6.38",
+    origQty: "1.56",
+    executedQty: "1.56",
+    cummulativeQuoteQty: "9.95",
+    status: "FILLED",
+    pairClientOrderId: "g2_S_L6_s",
   };
   // Only half of the resting sell filled before flatten canceled the rest.
   const sell = {
-    ...buy, clientOrderId: "g2_S_L6_s", side: "SELL" as const, level: 6, price: "6.436",
-    origQty: "1.56", executedQty: "0.78", cummulativeQuoteQty: "5.02", status: "CANCELED" as const,
+    ...buy,
+    clientOrderId: "g2_S_L6_s",
+    side: "SELL" as const,
+    level: 6,
+    price: "6.436",
+    origQty: "1.56",
+    executedQty: "0.78",
+    cummulativeQuoteQty: "5.02",
+    status: "CANCELED" as const,
     pairClientOrderId: "g2_B_L5_b",
   };
   store.adoptOrder(buy);
@@ -254,7 +363,17 @@ test("bug fix: a partially-filled SELL canceled by flatten prorates its cycle an
   const d = fakeDeps(store, {
     reconcileOldSymbol: async () =>
       cleanReport({
-        missedFills: [{ clientOrderId: "g2_S_L6_s", side: "SELL", level: 6, generation: 2, executedQty: "0.78", cummulativeQuoteQty: "5.02", finalStatus: "CANCELED" }],
+        missedFills: [
+          {
+            clientOrderId: "g2_S_L6_s",
+            side: "SELL",
+            level: 6,
+            generation: 2,
+            executedQty: "0.78",
+            cummulativeQuoteQty: "5.02",
+            finalStatus: "CANCELED",
+          },
+        ],
       }),
   });
   await assert.rejects(executeRotation(d, plan()), RotationStop);
@@ -271,14 +390,36 @@ test("bug fix: a partially-filled SELL canceled by flatten prorates its cycle an
 test("missed SELL fill records its cycle exactly once (duplicate-guarded)", () => {
   const store = freshStore();
   const buy: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt"> = {
-    clientOrderId: "g2_B_L5_b", exchangeOrderId: 1, symbol: "AVAXUSDT", side: "BUY", generation: 2,
-    level: 5, price: "6.38", origQty: "1.56", executedQty: "1.56", cummulativeQuoteQty: "9.95", status: "FILLED", pairClientOrderId: "g2_S_L6_s",
+    clientOrderId: "g2_B_L5_b",
+    exchangeOrderId: 1,
+    symbol: "AVAXUSDT",
+    side: "BUY",
+    generation: 2,
+    level: 5,
+    price: "6.38",
+    origQty: "1.56",
+    executedQty: "1.56",
+    cummulativeQuoteQty: "9.95",
+    status: "FILLED",
+    pairClientOrderId: "g2_S_L6_s",
   };
-  const sell = { ...buy, clientOrderId: "g2_S_L6_s", side: "SELL" as const, level: 6, price: "6.436", cummulativeQuoteQty: "10.04", pairClientOrderId: "g2_B_L5_b" };
+  const sell = {
+    ...buy,
+    clientOrderId: "g2_S_L6_s",
+    side: "SELL" as const,
+    level: 6,
+    price: "6.436",
+    cummulativeQuoteQty: "10.04",
+    pairClientOrderId: "g2_B_L5_b",
+  };
   store.adoptOrder(buy);
   store.adoptOrder(sell);
   assert.deepEqual(recordMissedSellCycles(store, ["g2_S_L6_s"], 9000), { recorded: 1, strandedQty: 0 });
-  assert.deepEqual(recordMissedSellCycles(store, ["g2_S_L6_s"], 9001), { recorded: 0, strandedQty: 0 }, "second pass records nothing");
+  assert.deepEqual(
+    recordMissedSellCycles(store, ["g2_S_L6_s"], 9001),
+    { recorded: 0, strandedQty: 0 },
+    "second pass records nothing",
+  );
   const c = store.allCycles()[0]!;
   assert.ok(Math.abs(c.pnlQuote - (10.04 - 9.95)) < 1e-9);
   store.close();
@@ -286,11 +427,27 @@ test("missed SELL fill records its cycle exactly once (duplicate-guarded)", () =
 
 test("inventoryQtyFromOpenSells sums remaining sell qty only", () => {
   const row = (side: "BUY" | "SELL", orig: string, exec: string): OrderRow => ({
-    clientOrderId: "x", exchangeOrderId: 1, symbol: "A", side, generation: 1, level: 0,
-    price: "1", origQty: orig, executedQty: exec, cummulativeQuoteQty: "0", status: "NEW",
-    pairClientOrderId: null, feeQuote: 0, feeBase: 0, createdAt: 0, updatedAt: 0,
+    clientOrderId: "x",
+    exchangeOrderId: 1,
+    symbol: "A",
+    side,
+    generation: 1,
+    level: 0,
+    price: "1",
+    origQty: orig,
+    executedQty: exec,
+    cummulativeQuoteQty: "0",
+    status: "NEW",
+    pairClientOrderId: null,
+    feeQuote: 0,
+    feeBase: 0,
+    createdAt: 0,
+    updatedAt: 0,
   });
-  assert.equal(inventoryQtyFromOpenSells([row("SELL", "1.5", "0.5"), row("SELL", "2", "0"), row("BUY", "9", "0")]), 3);
+  assert.equal(
+    inventoryQtyFromOpenSells([row("SELL", "1.5", "0.5"), row("SELL", "2", "0"), row("BUY", "9", "0")]),
+    3,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -299,7 +456,9 @@ test("inventoryQtyFromOpenSells sums remaining sell qty only", () => {
 // ---------------------------------------------------------------------------
 
 const DISPOSAL_FILTERS: SymbolFilters = parseSymbolFilters({
-  symbol: "AVAXUSDT", baseAsset: "AVAX", quoteAsset: "USDT",
+  symbol: "AVAXUSDT",
+  baseAsset: "AVAX",
+  quoteAsset: "USDT",
   filters: [
     { filterType: "PRICE_FILTER", minPrice: "0.001", maxPrice: "1000000", tickSize: "0.001" },
     { filterType: "LOT_SIZE", minQty: "0.01", maxQty: "9000", stepSize: "0.01" },
@@ -350,15 +509,27 @@ test("bug fix: disposal tracks CUMULATIVE executed qty — a partial fill is nev
     disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l)),
     (e: unknown) => {
       assert.ok(e instanceof DisposalPartial);
-      assert.equal((e as DisposalPartial).remainingQty, "0.40", `expected 0.40 remaining, got ${(e as DisposalPartial).remainingQty}`);
+      assert.equal(
+        (e as DisposalPartial).remainingQty,
+        "0.40",
+        `expected 0.40 remaining, got ${(e as DisposalPartial).remainingQty}`,
+      );
       return true;
     },
   );
   // Attempt 1 legitimately offers the full 1.00 (nothing executed yet); every
   // attempt AFTER that must submit only the REMAINDER (0.40), never resubmit
   // the original 1.00 again — the exact defect finding #4 describes.
-  assert.equal(out.filter((l) => l.includes("SELL 1.00 @")).length, 1, "the full amount is offered exactly once");
-  assert.equal(out.filter((l) => l.includes("SELL 0.40 @")).length, 3, "every subsequent attempt targets the remainder");
+  assert.equal(
+    out.filter((l) => l.includes("SELL 1.00 @")).length,
+    1,
+    "the full amount is offered exactly once",
+  );
+  assert.equal(
+    out.filter((l) => l.includes("SELL 0.40 @")).length,
+    3,
+    "every subsequent attempt targets the remainder",
+  );
 });
 
 test("bug fix: a cancel race is always re-verified via queryOrder, never assumed filled from the cancel response alone", async () => {
@@ -376,7 +547,11 @@ test("bug fix: a cancel race is always re-verified via queryOrder, never assumed
     disposeInventoryCore("AVAXUSDT", "0.50", DISPOSAL_FILTERS, ops, (l) => out.push(l)),
     (e: unknown) => {
       assert.ok(e instanceof DisposalPartial);
-      assert.equal((e as DisposalPartial).remainingQty, "0.20", "reflects the QUERIED truth, not an assumption");
+      assert.equal(
+        (e as DisposalPartial).remainingQty,
+        "0.20",
+        "reflects the QUERIED truth, not an assumption",
+      );
       return true;
     },
   );
@@ -388,7 +563,10 @@ test("disposal: a fully successful attempt returns cleanly with no DisposalParti
   ops.queryOrder = async () => ({ status: "FILLED", executedQty: "1.00" }); // fills on the very first poll
   const out: string[] = [];
   await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l));
-  assert.ok(out.some((l) => l.includes("SELL 1.00 @")), out.join("|"));
+  assert.ok(
+    out.some((l) => l.includes("SELL 1.00 @")),
+    out.join("|"),
+  );
 });
 
 test("disposal: a would-match reprice on one attempt does not lose the target quantity", async () => {
@@ -401,7 +579,10 @@ test("disposal: a would-match reprice on one attempt does not lose the target qu
   ops.queryOrder = async () => ({ status: "FILLED", executedQty: "1.00" });
   const out: string[] = [];
   await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l));
-  assert.ok(out.some((l) => l.includes("SELL 1.00 @")), out.join("|"));
+  assert.ok(
+    out.some((l) => l.includes("SELL 1.00 @")),
+    out.join("|"),
+  );
   assert.ok(placements >= 2, "a would-match reprice must retry, not abandon disposal");
 });
 
@@ -410,7 +591,10 @@ test("disposal: a dust remainder stops cleanly instead of retrying forever", asy
   ops.queryOrder = async () => ({ status: "FILLED", executedQty: "0.70" });
   const out: string[] = [];
   await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, ops, (l) => out.push(l));
-  assert.ok(out.some((l) => l.includes("dust")), out.join("|"));
+  assert.ok(
+    out.some((l) => l.includes("dust")),
+    out.join("|"),
+  );
 });
 
 test("rerangeFromScan (13.3): incumbent's fresh range, rejects stale/missing/underivable", () => {
@@ -418,14 +602,24 @@ test("rerangeFromScan (13.3): incumbent's fresh range, rejects stale/missing/und
   const range = { lowerBound: 8.05, upperBound: 8.67, stepPctAtTop: 0.72 };
   const rows = [
     { ts: now - HOUR, symbol: "LINKUSDT", role: "incumbent", inputs: JSON.stringify({ range }) },
-    { ts: now - HOUR, symbol: "SOLUSDT", role: "candidate", inputs: JSON.stringify({ range: { lowerBound: 1, upperBound: 2, stepPctAtTop: 1 } }) },
+    {
+      ts: now - HOUR,
+      symbol: "SOLUSDT",
+      role: "candidate",
+      inputs: JSON.stringify({ range: { lowerBound: 1, upperBound: 2, stepPctAtTop: 1 } }),
+    },
   ];
   const cfg = { symbol: "LINKUSDT", scanIntervalHours: 6 };
   assert.deepEqual(rerangeFromScan(rows, cfg, now), range);
   assert.throws(() => rerangeFromScan(rows, cfg, now + 7 * HOUR), /run npm run scan/);
   assert.throws(() => rerangeFromScan(rows, { ...cfg, symbol: "ETHUSDT" }, now), /no incumbent row/);
   assert.throws(
-    () => rerangeFromScan([{ ts: now, symbol: "LINKUSDT", role: "incumbent", inputs: JSON.stringify({ range: null }) }], cfg, now),
+    () =>
+      rerangeFromScan(
+        [{ ts: now, symbol: "LINKUSDT", role: "incumbent", inputs: JSON.stringify({ range: null }) }],
+        cfg,
+        now,
+      ),
     /no target/,
   );
   assert.throws(() => rerangeFromScan([], cfg, now), /no scan snapshot/);
@@ -434,10 +628,38 @@ test("rerangeFromScan (13.3): incumbent's fresh range, rejects stale/missing/und
 test("planFromScan: picks best eligible, honors --to, rejects stale scans", () => {
   const now = 100 * HOUR;
   const rows = [
-    { ts: now - HOUR, symbol: "SOLUSDT", role: "candidate", eligible: true, score: 4.3, inputs: JSON.stringify({ range: { lowerBound: 72.6, upperBound: 78.98, stepPctAtTop: 0.81 } }) },
-    { ts: now - HOUR, symbol: "ETHUSDT", role: "candidate", eligible: true, score: 6.8, inputs: JSON.stringify({ range: { lowerBound: 1625.4, upperBound: 1914.5, stepPctAtTop: 1.51 } }) },
-    { ts: now - HOUR, symbol: "PEPEUSDT", role: "candidate", eligible: false, score: 23, inputs: JSON.stringify({ range: null }) },
-    { ts: now - HOUR, symbol: "AVAXUSDT", role: "incumbent", eligible: true, score: 6.3, inputs: JSON.stringify({ range: null }) },
+    {
+      ts: now - HOUR,
+      symbol: "SOLUSDT",
+      role: "candidate",
+      eligible: true,
+      score: 4.3,
+      inputs: JSON.stringify({ range: { lowerBound: 72.6, upperBound: 78.98, stepPctAtTop: 0.81 } }),
+    },
+    {
+      ts: now - HOUR,
+      symbol: "ETHUSDT",
+      role: "candidate",
+      eligible: true,
+      score: 6.8,
+      inputs: JSON.stringify({ range: { lowerBound: 1625.4, upperBound: 1914.5, stepPctAtTop: 1.51 } }),
+    },
+    {
+      ts: now - HOUR,
+      symbol: "PEPEUSDT",
+      role: "candidate",
+      eligible: false,
+      score: 23,
+      inputs: JSON.stringify({ range: null }),
+    },
+    {
+      ts: now - HOUR,
+      symbol: "AVAXUSDT",
+      role: "incumbent",
+      eligible: true,
+      score: 6.3,
+      inputs: JSON.stringify({ range: null }),
+    },
   ];
   const cfg = { symbol: "AVAXUSDT", scanIntervalHours: 6 };
   assert.equal(planFromScan(rows, cfg, now, null).symbol, "ETHUSDT", "best eligible wins");

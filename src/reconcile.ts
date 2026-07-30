@@ -56,8 +56,14 @@ export interface ReconcileReport {
 }
 
 function isKnownStatus(s: string): s is OrderStatus {
-  return s === "NEW" || s === "PARTIALLY_FILLED" || s === "FILLED" ||
-    s === "CANCELED" || s === "REJECTED" || s === "EXPIRED";
+  return (
+    s === "NEW" ||
+    s === "PARTIALLY_FILLED" ||
+    s === "FILLED" ||
+    s === "CANCELED" ||
+    s === "REJECTED" ||
+    s === "EXPIRED"
+  );
 }
 
 function toRowStatus(s: OrderStatus): OrderStatus {

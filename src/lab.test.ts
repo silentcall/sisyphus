@@ -36,32 +36,67 @@ const BASE_RAW = {
 const FILTERS = parseSymbolFilters({
   symbol: "BTCUSDT",
   filters: [
-    { filterType: "PRICE_FILTER", minPrice: "0.01000000", maxPrice: "1000000.00000000", tickSize: "0.01000000" },
+    {
+      filterType: "PRICE_FILTER",
+      minPrice: "0.01000000",
+      maxPrice: "1000000.00000000",
+      tickSize: "0.01000000",
+    },
     { filterType: "LOT_SIZE", minQty: "0.00001000", maxQty: "9000.00000000", stepSize: "0.00001000" },
     { filterType: "NOTIONAL", minNotional: "5.00000000" },
   ],
 });
 
 test("parseMatrix: labels are validated, unique, and shaped for DB filenames", () => {
-  const ok = parseMatrix(JSON.stringify([{ label: "base", overrides: {} }, { label: "tight-6", overrides: { numGrids: 6 } }]));
-  assert.deepEqual(ok.map((v) => v.label), ["base", "tight-6"]);
+  const ok = parseMatrix(
+    JSON.stringify([
+      { label: "base", overrides: {} },
+      { label: "tight-6", overrides: { numGrids: 6 } },
+    ]),
+  );
+  assert.deepEqual(
+    ok.map((v) => v.label),
+    ["base", "tight-6"],
+  );
   assert.equal(shadowDbPath("tight-6", true), "gridbot.shadow.tight-6.db");
   assert.equal(shadowDbPath("tight-6", false), "gridbot.shadow.tight-6.live.db");
 
   assert.throws(() => parseMatrix("[]"), /non-empty/);
   assert.throws(() => parseMatrix(JSON.stringify([{ label: "Bad Label", overrides: {} }])), /kebab-case/);
-  assert.throws(() => parseMatrix(JSON.stringify([{ label: "a", overrides: {} }, { label: "a", overrides: {} }])), /duplicate/);
+  assert.throws(
+    () =>
+      parseMatrix(
+        JSON.stringify([
+          { label: "a", overrides: {} },
+          { label: "a", overrides: {} },
+        ]),
+      ),
+    /duplicate/,
+  );
   assert.throws(() => parseMatrix(JSON.stringify([{ label: "a", overrides: [] }])), /object/);
 });
 
 test("variantConfig: applies overrides, forces shadow, and pins symbol/testnet/autopilot", () => {
-  const c = variantConfig(BASE_RAW, { label: "tight", overrides: { lowerBound: 54_000, upperBound: 56_000, numGrids: 4 } });
+  const c = variantConfig(BASE_RAW, {
+    label: "tight",
+    overrides: { lowerBound: 54_000, upperBound: 56_000, numGrids: 4 },
+  });
   assert.equal(c.shadowMode, true, "the lab NEVER places real orders");
   assert.equal(c.autopilotEnabled, false, "Stage B never runs inside a variant");
   assert.equal(c.numGrids, 4);
-  assert.throws(() => variantConfig(BASE_RAW, { label: "x", overrides: { symbol: "ETHUSDT" } }), /ONE market stream/);
-  assert.throws(() => variantConfig(BASE_RAW, { label: "x", overrides: { useTestnet: false } }), /fixed by the base/);
-  assert.throws(() => variantConfig(BASE_RAW, { label: "x", overrides: { numGrids: 0 } }), ConfigError, "variant configs pass the bot's own validation");
+  assert.throws(
+    () => variantConfig(BASE_RAW, { label: "x", overrides: { symbol: "ETHUSDT" } }),
+    /ONE market stream/,
+  );
+  assert.throws(
+    () => variantConfig(BASE_RAW, { label: "x", overrides: { useTestnet: false } }),
+    /fixed by the base/,
+  );
+  assert.throws(
+    () => variantConfig(BASE_RAW, { label: "x", overrides: { numGrids: 0 } }),
+    ConfigError,
+    "variant configs pass the bot's own validation",
+  );
 });
 
 test("live-data effective config uses mainnet and a suffixed DB without mutating the base config file", () => {
@@ -75,7 +110,11 @@ test("live-data effective config uses mainnet and a suffixed DB without mutating
   assert.equal(config.useTestnet, false);
   assert.equal(shadowDbPath("live", config.useTestnet), "gridbot.shadow.live.live.db");
   assert.equal(baseRaw["useTestnet"], true, "the parsed base object was not mutated");
-  assert.equal(readFileSync("gridbot.config.json", "utf8"), configBefore, "the config file on disk was not mutated");
+  assert.equal(
+    readFileSync("gridbot.config.json", "utf8"),
+    configBefore,
+    "the config file on disk was not mutated",
+  );
 });
 
 test("normal lab config keeps testnet and the legacy unsuffixed DB path", () => {
@@ -94,16 +133,19 @@ function greenGate(): GateLike {
 
 function createLabConfigDb(path: string, label: string, useTestnet: unknown, includeUseTestnet = true): void {
   const store = new GridStore(path);
-  store.setMeta("labConfig", JSON.stringify({
-    label,
-    overrides: {},
-    symbol: "BTCUSDT",
-    lowerBound: 50_000,
-    upperBound: 60_000,
-    numGrids: 10,
-    totalQuoteCapital: 120,
-    ...(includeUseTestnet ? { useTestnet } : {}),
-  }));
+  store.setMeta(
+    "labConfig",
+    JSON.stringify({
+      label,
+      overrides: {},
+      symbol: "BTCUSDT",
+      lowerBound: 50_000,
+      upperBound: 60_000,
+      numGrids: 10,
+      totalQuoteCapital: 120,
+      ...(includeUseTestnet ? { useTestnet } : {}),
+    }),
+  );
   store.close();
 }
 
@@ -113,15 +155,16 @@ test("createInstances rejects a DB recorded for another environment but accepts 
   createLabConfigDb(mismatchPath, "mismatch", false);
 
   assert.throws(
-    () => createInstances({
-      variants: [{ label: "mismatch", overrides: {} }],
-      baseRaw: BASE_RAW,
-      filters: FILTERS,
-      seedCandles: [],
-      onEvent: () => {},
-      gateFactory: greenGate,
-      dbPathFor: () => mismatchPath,
-    }),
+    () =>
+      createInstances({
+        variants: [{ label: "mismatch", overrides: {} }],
+        baseRaw: BASE_RAW,
+        filters: FILTERS,
+        seedCandles: [],
+        onEvent: () => {},
+        gateFactory: greenGate,
+        dbPathFor: () => mismatchPath,
+      }),
     /variant "mismatch": existing DB was recorded under useTestnet=false, this run resolves to useTestnet=true — pick a different label or remove the DB file/,
   );
 
@@ -186,18 +229,28 @@ test("labReport skips labConfig with missing or non-boolean useTestnet", async (
   const messages: string[] = [];
   let clientsCreated = 0;
 
-  await assert.doesNotReject(() => labReport({
-    directory: dir,
-    log: (message) => messages.push(message),
-    restFactory: () => {
-      clientsCreated += 1;
-      return { publicGet: async () => [] } as unknown as BinanceRest;
-    },
-  }));
+  await assert.doesNotReject(() =>
+    labReport({
+      directory: dir,
+      log: (message) => messages.push(message),
+      restFactory: () => {
+        clientsCreated += 1;
+        return { publicGet: async () => [] } as unknown as BinanceRest;
+      },
+    }),
+  );
 
   assert.equal(clientsCreated, 0, "invalid metadata never defaults to a mainnet client");
-  assert.ok(messages.some((m) => m === "gridbot.shadow.missing.db: labConfig.useTestnet is missing or non-boolean — skipped"));
-  assert.ok(messages.some((m) => m === "gridbot.shadow.invalid.live.db: labConfig.useTestnet is missing or non-boolean — skipped"));
+  assert.ok(
+    messages.some(
+      (m) => m === "gridbot.shadow.missing.db: labConfig.useTestnet is missing or non-boolean — skipped",
+    ),
+  );
+  assert.ok(
+    messages.some(
+      (m) => m === "gridbot.shadow.invalid.live.db: labConfig.useTestnet is missing or non-boolean — skipped",
+    ),
+  );
 });
 
 test("CLI parsing recognizes --live-data and preserves the matrix path for runLab", () => {
@@ -265,7 +318,10 @@ test("lab integration: variants trade the same ticks into separate DBs; tighter 
 test("lab fanOut: haltAll halts every variant", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-lab-"));
   const instances = createInstances({
-    variants: [{ label: "a", overrides: {} }, { label: "b", overrides: {} }],
+    variants: [
+      { label: "a", overrides: {} },
+      { label: "b", overrides: {} },
+    ],
     baseRaw: BASE_RAW,
     filters: FILTERS,
     seedCandles: [],

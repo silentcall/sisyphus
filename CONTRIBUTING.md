@@ -12,7 +12,7 @@ Thanks for taking a look. A few things that will make a contribution easy to rev
 
 1. Fork, branch off `main`.
 2. Write the failing test first if you're fixing a bug — the project's own commit history does this consistently, and it's the fastest way to prove a fix actually fixes something (and keeps fixing it later).
-3. Match existing code style: no comments explaining *what* code does (only *why*, when it's non-obvious), small focused functions, everything that can be pure stays pure and gets unit-tested without a live exchange connection.
+3. Match existing code style: no comments explaining _what_ code does (only _why_, when it's non-obvious), small focused functions, everything that can be pure stays pure and gets unit-tested without a live exchange connection.
 4. Run the full check before opening a PR:
    ```sh
    npm run typecheck

@@ -15,7 +15,10 @@ test("parseGateTransitions orders by ts and reads RED/GREEN from the message", (
     { ts: 200, message: "gate GREEN: trading enabled" },
     { ts: 100, message: "gate RED: spread 47.1x its rolling median (max 3x)" },
   ]);
-  assert.deepEqual(t, [{ ts: 100, red: true }, { ts: 200, red: false }]);
+  assert.deepEqual(t, [
+    { ts: 100, red: true },
+    { ts: 200, red: false },
+  ]);
 });
 
 test("unhealthyStreakMs: streak survives across scans, breaks on healthy, resets on symbol change", () => {
@@ -36,15 +39,33 @@ test("unhealthyStreakMs breaks sparse evidence but preserves the 1.5x boundary a
   const now = 100 * HOUR;
   const maxGap = 9 * HOUR;
 
-  assert.equal(unhealthyStreakMs([
-    { ts: now - 12 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
-    { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
-  ], "AVAXUSDT", now, maxGap), 12 * HOUR, "scans one interval apart accumulate");
+  assert.equal(
+    unhealthyStreakMs(
+      [
+        { ts: now - 12 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
+        { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
+      ],
+      "AVAXUSDT",
+      now,
+      maxGap,
+    ),
+    12 * HOUR,
+    "scans one interval apart accumulate",
+  );
 
-  assert.equal(unhealthyStreakMs([
-    { ts: now - 18 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
-    { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
-  ], "AVAXUSDT", now, maxGap), 6 * HOUR, "a gap over 1.5 intervals restarts the streak");
+  assert.equal(
+    unhealthyStreakMs(
+      [
+        { ts: now - 18 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
+        { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
+      ],
+      "AVAXUSDT",
+      now,
+      maxGap,
+    ),
+    6 * HOUR,
+    "a gap over 1.5 intervals restarts the streak",
+  );
 
   const boundary = [
     { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
@@ -55,18 +76,51 @@ test("unhealthyStreakMs breaks sparse evidence but preserves the 1.5x boundary a
     15 * HOUR,
     "exactly 1.5 intervals remains continuous, even when input is out of order",
   );
-  assert.equal(unhealthyStreakMs([
-    { ts: now - 14.9 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
-    { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
-  ], "AVAXUSDT", now, maxGap), 14.9 * HOUR, "a gap just under the boundary remains continuous");
+  assert.equal(
+    unhealthyStreakMs(
+      [
+        { ts: now - 14.9 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
+        { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
+      ],
+      "AVAXUSDT",
+      now,
+      maxGap,
+    ),
+    14.9 * HOUR,
+    "a gap just under the boundary remains continuous",
+  );
 });
 
 test("scans table round-trips snapshots and incumbentScans filters by role", () => {
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "scans-")), "t.db"));
   const now = 50 * HOUR;
-  store.addScanRow({ ts: now - 6 * HOUR, symbol: "AVAXUSDT", role: "incumbent", eligible: true, unhealthy: true, score: 2.5, inputs: "{}" });
-  store.addScanRow({ ts: now - 6 * HOUR, symbol: "SOLUSDT", role: "candidate", eligible: true, unhealthy: null, score: 7.1, inputs: "{}" });
-  store.addScanRow({ ts: now, symbol: "AVAXUSDT", role: "incumbent", eligible: true, unhealthy: true, score: 2.0, inputs: "{}" });
+  store.addScanRow({
+    ts: now - 6 * HOUR,
+    symbol: "AVAXUSDT",
+    role: "incumbent",
+    eligible: true,
+    unhealthy: true,
+    score: 2.5,
+    inputs: "{}",
+  });
+  store.addScanRow({
+    ts: now - 6 * HOUR,
+    symbol: "SOLUSDT",
+    role: "candidate",
+    eligible: true,
+    unhealthy: null,
+    score: 7.1,
+    inputs: "{}",
+  });
+  store.addScanRow({
+    ts: now,
+    symbol: "AVAXUSDT",
+    role: "incumbent",
+    eligible: true,
+    unhealthy: true,
+    score: 2.0,
+    inputs: "{}",
+  });
   const inc = store.incumbentScans(0);
   assert.deepEqual(inc, [
     { ts: now - 6 * HOUR, symbol: "AVAXUSDT", unhealthy: true },
@@ -99,11 +153,15 @@ function klinePage(symbol: string, older: boolean): unknown[][] {
   });
 }
 
-function marketFixture(malformedSymbol?: string, malformedKind: "empty" | "nonfinite" = "empty"): {
+function marketFixture(
+  malformedSymbol?: string,
+  malformedKind: "empty" | "nonfinite" = "empty",
+): {
   rest: MarketDataClient;
   calls: { path: string; params: Record<string, string | number | boolean | undefined> | undefined }[];
 } {
-  const calls: { path: string; params: Record<string, string | number | boolean | undefined> | undefined }[] = [];
+  const calls: { path: string; params: Record<string, string | number | boolean | undefined> | undefined }[] =
+    [];
   const rest: MarketDataClient = {
     publicGet: async (path, params) => {
       calls.push({ path, params });
@@ -150,14 +208,21 @@ test("performScan reuses the incumbent's two-page kline fetch for health", async
   const incumbentKlines = calls.filter(
     (c) => c.path === "/api/v3/klines" && c.params?.["symbol"] === "BTCUSDT",
   );
-  assert.equal(incumbentKlines.length, 2, "incumbent paging should happen once, not once for score and again for health");
+  assert.equal(
+    incumbentKlines.length,
+    2,
+    "incumbent paging should happen once, not once for score and again for health",
+  );
   assert.equal(incumbentKlines[0]!.params?.["endTime"], undefined);
   assert.equal(typeof incumbentKlines[1]!.params?.["endTime"], "number");
   store.close();
 });
 
 test("performScan records empty and non-finite candidate klines as scan failures", async () => {
-  for (const [kind, expected] of [["empty", "empty klines"], ["nonfinite", "non-finite"]] as const) {
+  for (const [kind, expected] of [
+    ["empty", "empty klines"],
+    ["nonfinite", "non-finite"],
+  ] as const) {
     const store = new GridStore(join(mkdtempSync(join(tmpdir(), `scan-${kind}-`)), "t.db"));
     const { rest } = marketFixture("ETHUSDT", kind);
 

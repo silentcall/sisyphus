@@ -15,15 +15,28 @@ import type { Candle } from "./regime.js";
 
 const CONFIG = buildConfig({ lowerBound: 50000, upperBound: 60000 });
 const FILTERS = parseSymbolFilters({
-  symbol: "BTCUSDT", baseAsset: "BTC", quoteAsset: "USDT",
+  symbol: "BTCUSDT",
+  baseAsset: "BTC",
+  quoteAsset: "USDT",
   filters: [
-    { filterType: "PRICE_FILTER", minPrice: "0.01000000", maxPrice: "1000000.00000000", tickSize: "0.01000000" },
+    {
+      filterType: "PRICE_FILTER",
+      minPrice: "0.01000000",
+      maxPrice: "1000000.00000000",
+      tickSize: "0.01000000",
+    },
     { filterType: "LOT_SIZE", minQty: "0.00001000", maxQty: "9000.00000000", stepSize: "0.00001000" },
     { filterType: "NOTIONAL", minNotional: "5.00000000" },
   ],
 });
 
-interface PlacedOrder { symbol: string; side: "BUY" | "SELL"; price: string; qty: string; clientOrderId: string }
+interface PlacedOrder {
+  symbol: string;
+  side: "BUY" | "SELL";
+  price: string;
+  qty: string;
+  clientOrderId: string;
+}
 
 class TestGateway implements OrderGateway {
   placed: PlacedOrder[] = [];
@@ -73,7 +86,12 @@ function build(configOver: Partial<typeof CONFIG> = {}, generation?: number) {
   const alerts: string[] = [];
   const risk = new RiskMonitor(config, store);
   const engine = new Engine({
-    config, filters: FILTERS, store, gate, risk, gateway,
+    config,
+    filters: FILTERS,
+    store,
+    gate,
+    risk,
+    gateway,
     alert: (t) => alerts.push(t),
     onEvent: (k, m) => events.push(`${k}: ${m}`),
     ...(generation !== undefined ? { generation } : {}),
@@ -83,9 +101,17 @@ function build(configOver: Partial<typeof CONFIG> = {}, generation?: number) {
 
 function report(over: Partial<ExecutionReport> & { clientOrderId: string }): ExecutionReport {
   return {
-    symbol: "BTCUSDT", orderId: 1, side: "BUY", status: "FILLED",
-    executedQty: "0", cummulativeQuoteQty: "0", lastExecutedQty: "0", lastExecutedPrice: "0",
-    commission: 0, commissionAsset: null, eventTime: Date.now(),
+    symbol: "BTCUSDT",
+    orderId: 1,
+    side: "BUY",
+    status: "FILLED",
+    executedQty: "0",
+    cummulativeQuoteQty: "0",
+    lastExecutedQty: "0",
+    lastExecutedPrice: "0",
+    commission: 0,
+    commissionAsset: null,
+    eventTime: Date.now(),
     ...over,
   };
 }
@@ -110,36 +136,74 @@ test("cold start: buys at every level strictly below bid, no sells, all acked", 
 test("generation bump: stale BUYs canceled and re-placed at current sizing, stale SELLs kept", async () => {
   const { engine, store, gateway, events } = build({}, 2);
   // Generation-1 leftovers resting from before the config change.
-  store.recordPendingNew({ clientOrderId: "g1_B_L2_old1", symbol: "BTCUSDT", side: "BUY", generation: 1, level: 2, price: "52000.00", origQty: "0.00019" });
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L2_old1",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 2,
+    price: "52000.00",
+    origQty: "0.00019",
+  });
   store.ackOrder("g1_B_L2_old1", 11);
-  store.recordPendingNew({ clientOrderId: "g1_S_L6_old2", symbol: "BTCUSDT", side: "SELL", generation: 1, level: 6, price: "56000.00", origQty: "0.00019" });
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L6_old2",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 6,
+    price: "56000.00",
+    origQty: "0.00019",
+  });
   store.ackOrder("g1_S_L6_old2", 12);
 
   await engine.start(55499, 55501);
 
   assert.deepEqual(gateway.canceled, ["g1_B_L2_old1"], "exactly the stale BUY is canceled, never the SELL");
   const open = store.openOrders();
-  assert.ok(open.some((o) => o.clientOrderId === "g1_S_L6_old2"), "the stale SELL keeps guarding its inventory");
+  assert.ok(
+    open.some((o) => o.clientOrderId === "g1_S_L6_old2"),
+    "the stale SELL keeps guarding its inventory",
+  );
   assert.ok(!open.some((o) => o.clientOrderId === "g1_B_L2_old1"), "the stale BUY row is closed");
   const l2 = gateway.placed.find((p) => parseClientOrderId(p.clientOrderId)!.level === 2);
-  assert.ok(l2 !== undefined && l2.clientOrderId.startsWith("g2_"), "L2 is re-placed under the current generation");
-  assert.ok(events.some((e) => e.includes("re-placing at current sizing")), events.join("|"));
+  assert.ok(
+    l2 !== undefined && l2.clientOrderId.startsWith("g2_"),
+    "L2 is re-placed under the current generation",
+  );
+  assert.ok(
+    events.some((e) => e.includes("re-placing at current sizing")),
+    events.join("|"),
+  );
   store.close();
 });
 
 test("generation bump: a stale BUY already gone on the exchange is left for reconcile", async () => {
   const { engine, store, gateway, events } = build({}, 2);
   gateway.cancelResult = "gone"; // filled or canceled out from under us
-  store.recordPendingNew({ clientOrderId: "g1_B_L2_old1", symbol: "BTCUSDT", side: "BUY", generation: 1, level: 2, price: "52000.00", origQty: "0.00019" });
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L2_old1",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 2,
+    price: "52000.00",
+    origQty: "0.00019",
+  });
   store.ackOrder("g1_B_L2_old1", 11);
 
   await engine.start(55499, 55501);
 
   const row = store.openOrders().find((o) => o.clientOrderId === "g1_B_L2_old1");
   assert.ok(row !== undefined, "the row must NOT be closed on a guess — reconcile settles it");
-  assert.ok(events.some((e) => e.includes("leaving the row to reconcile")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("leaving the row to reconcile")),
+    events.join("|"),
+  );
   // The level stays occupied by the unsettled row, so no double placement.
-  assert.ok(!gateway.placed.some((p) => parseClientOrderId(p.clientOrderId)!.level === 2 && p.side === "BUY"));
+  assert.ok(
+    !gateway.placed.some((p) => parseClientOrderId(p.clientOrderId)!.level === 2 && p.side === "BUY"),
+  );
   store.close();
 });
 
@@ -148,12 +212,18 @@ test("BUY fill -> paired SELL one level up, sized for base-asset fees", async ()
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90",
-    lastExecutedQty: "0.00018", lastExecutedPrice: "55000.00",
-    commission: 0.00000018, commissionAsset: "BTC", // fee taken in base
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedQty: "0.00018",
+      lastExecutedPrice: "55000.00",
+      commission: 0.00000018,
+      commissionAsset: "BTC", // fee taken in base
+    }),
+  );
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.side, "SELL");
@@ -172,19 +242,32 @@ test("SELL fill -> cycle with PnL from actual quote amounts and fees, then re-ar
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90",
-    lastExecutedPrice: "55000.00", commission: 0.0074, commissionAsset: "USDT",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+      commission: 0.0074,
+      commissionAsset: "USDT",
+    }),
+  );
   const sell = gateway.placed[gateway.placed.length - 1]!;
   const placedBefore = gateway.placed.length;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: sell.clientOrderId, side: "SELL", status: "FILLED",
-    executedQty: sell.qty, cummulativeQuoteQty: "10.08",
-    lastExecutedPrice: "56000.00", commission: 0.0076, commissionAsset: "USDT",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: sell.clientOrderId,
+      side: "SELL",
+      status: "FILLED",
+      executedQty: sell.qty,
+      cummulativeQuoteQty: "10.08",
+      lastExecutedPrice: "56000.00",
+      commission: 0.0076,
+      commissionAsset: "USDT",
+    }),
+  );
 
   const { pnlQuote, cycles } = store.realizedSince(0);
   assert.equal(cycles, 1);
@@ -203,21 +286,34 @@ test("bug fix: a canceled PARTIALLY-filled SELL prorates the cycle and re-places
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00020", cummulativeQuoteQty: "11.00",
-    lastExecutedPrice: "55000.00", commission: 0, commissionAsset: null,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00020",
+      cummulativeQuoteQty: "11.00",
+      lastExecutedPrice: "55000.00",
+      commission: 0,
+      commissionAsset: null,
+    }),
+  );
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.qty, "0.00020");
   const placedBefore = gateway.placed.length;
 
   // Exactly half (0.00010 of 0.00020) fills before the exchange cancels the rest.
-  await engine.onExecutionReport(report({
-    clientOrderId: sell.clientOrderId, side: "SELL", status: "CANCELED",
-    executedQty: "0.00010", cummulativeQuoteQty: "5.60",
-    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: sell.clientOrderId,
+      side: "SELL",
+      status: "CANCELED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.60",
+      lastExecutedPrice: "56000.00",
+      commission: 0,
+      commissionAsset: null,
+    }),
+  );
 
   // Cycle recorded ONLY for the executed slice, cost prorated — NOT the full
   // buy cost against a fraction of the proceeds (the bug: would show a
@@ -225,7 +321,10 @@ test("bug fix: a canceled PARTIALLY-filled SELL prorates the cycle and re-places
   const { pnlQuote, cycles } = store.realizedSince(0);
   assert.equal(cycles, 1);
   const expectedCost = 11.0 * (0.0001 / 0.0002); // proportional buy cost for the executed qty
-  assert.ok(Math.abs(pnlQuote - (5.6 - expectedCost)) < 1e-9, `pnl was ${pnlQuote}, expected ~${5.6 - expectedCost}`);
+  assert.ok(
+    Math.abs(pnlQuote - (5.6 - expectedCost)) < 1e-9,
+    `pnl was ${pnlQuote}, expected ~${5.6 - expectedCost}`,
+  );
 
   // The unsold 0.00010 remainder must be re-placed, not stranded.
   assert.equal(gateway.placed.length, placedBefore + 1, "remainder re-placed as a new SELL");
@@ -233,7 +332,10 @@ test("bug fix: a canceled PARTIALLY-filled SELL prorates the cycle and re-places
   assert.equal(remainder.side, "SELL");
   assert.equal(remainder.price, "56000.00");
   assert.equal(remainder.qty, "0.00010");
-  assert.ok(events.some((e) => e.includes("re-placing remainder 0.00010")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("re-placing remainder 0.00010")),
+    events.join("|"),
+  );
 
   // No premature re-arm: the lot isn't fully closed yet.
   assert.ok(!gateway.placed.some((p) => p.side === "BUY" && p.price === "55000.00" && p !== buy));
@@ -249,26 +351,46 @@ test("bug fix: a partial-fill remainder that finally fully sells re-arms and ban
   const { engine, store, gateway } = build();
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00020", cummulativeQuoteQty: "11.00",
-    lastExecutedPrice: "55000.00", commission: 0, commissionAsset: null,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00020",
+      cummulativeQuoteQty: "11.00",
+      lastExecutedPrice: "55000.00",
+      commission: 0,
+      commissionAsset: null,
+    }),
+  );
   const sell = gateway.placed[gateway.placed.length - 1]!;
-  await engine.onExecutionReport(report({
-    clientOrderId: sell.clientOrderId, side: "SELL", status: "CANCELED",
-    executedQty: "0.00010", cummulativeQuoteQty: "5.60",
-    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: sell.clientOrderId,
+      side: "SELL",
+      status: "CANCELED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.60",
+      lastExecutedPrice: "56000.00",
+      commission: 0,
+      commissionAsset: null,
+    }),
+  );
   const remainder = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(remainder.qty, "0.00010");
   const placedBeforeSecondFill = gateway.placed.length;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: remainder.clientOrderId, side: "SELL", status: "FILLED",
-    executedQty: "0.00010", cummulativeQuoteQty: "5.60",
-    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: remainder.clientOrderId,
+      side: "SELL",
+      status: "FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.60",
+      lastExecutedPrice: "56000.00",
+      commission: 0,
+      commissionAsset: null,
+    }),
+  );
 
   const { pnlQuote, cycles } = store.realizedSince(0);
   assert.equal(cycles, 2, "two cycles: the partial slice and the final remainder slice");
@@ -287,23 +409,39 @@ test("bug fix: a dust remainder after partial fill is warned about, never placed
   const { engine, store, gateway, events } = build();
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90",
-    lastExecutedPrice: "55000.00", commission: 0, commissionAsset: null,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+      commission: 0,
+      commissionAsset: null,
+    }),
+  );
   const sell = gateway.placed[gateway.placed.length - 1]!;
   const placedBefore = gateway.placed.length;
 
   // Only a dust remainder (0.00001, below the 5 USDT minNotional at 56000) is left.
-  await engine.onExecutionReport(report({
-    clientOrderId: sell.clientOrderId, side: "SELL", status: "CANCELED",
-    executedQty: "0.00017", cummulativeQuoteQty: "9.52",
-    lastExecutedPrice: "56000.00", commission: 0, commissionAsset: null,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: sell.clientOrderId,
+      side: "SELL",
+      status: "CANCELED",
+      executedQty: "0.00017",
+      cummulativeQuoteQty: "9.52",
+      lastExecutedPrice: "56000.00",
+      commission: 0,
+      commissionAsset: null,
+    }),
+  );
 
   assert.equal(gateway.placed.length, placedBefore, "no order placed for dust");
-  assert.ok(events.some((e) => e.includes("dust") && e.includes("stranded")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("dust") && e.includes("stranded")),
+    events.join("|"),
+  );
   store.close();
 });
 
@@ -313,18 +451,29 @@ test("gate red: paired SELL still placed, replacement BUY deferred until green",
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
 
   gate.green = false;
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90", lastExecutedPrice: "55000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.side, "SELL", "risk-reducing pair must be placed even when the gate is red");
 
   const placedBefore = gateway.placed.length;
-  await engine.onExecutionReport(report({
-    clientOrderId: sell.clientOrderId, side: "SELL", status: "FILLED",
-    executedQty: sell.qty, cummulativeQuoteQty: "10.08", lastExecutedPrice: "56000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: sell.clientOrderId,
+      side: "SELL",
+      status: "FILLED",
+      executedQty: sell.qty,
+      cummulativeQuoteQty: "10.08",
+      lastExecutedPrice: "56000.00",
+    }),
+  );
   assert.equal(gateway.placed.length, placedBefore, "no re-arm while red");
 
   gate.green = true;
@@ -345,10 +494,15 @@ test("would-match rejection retries deterministically and logs the reprice", asy
   let sellAttempts = 0;
   gateway.rejectWouldMatch = (p) => p.side === "SELL" && ++sellAttempts === 1;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90", lastExecutedPrice: "55000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.side, "SELL");
@@ -364,10 +518,15 @@ test("no placeable level -> PENDING_PAIR, placed later from a tick", async () =>
   const buy = gateway.placed.find((p) => p.price === "59000.00")!;
 
   await engine.onBookTicker(60050, 60100); // price spiked above the whole grid
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00016", cummulativeQuoteQty: "9.44", lastExecutedPrice: "59000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00016",
+      cummulativeQuoteQty: "9.44",
+      lastExecutedPrice: "59000.00",
+    }),
+  );
 
   assert.equal(store.pendingPairs().length, 1, "sell has no maker-placeable level above the ask");
   assert.ok(gateway.placed.every((p) => p.side === "BUY"));
@@ -386,8 +545,16 @@ test("daily-loss breach on candle close: halt latches, cancel-all fires, placeme
   const { engine, store, gateway, alerts } = build();
   await engine.start(55499, 55501);
   store.recordCycle({
-    generation: 1, level: 1, qty: "0.0002", buyClientOrderId: "b", sellClientOrderId: "s",
-    buyQuote: 35, sellQuote: 9, feeQuote: 0.01, pnlQuote: -26, closedAt: Date.now(),
+    generation: 1,
+    level: 1,
+    qty: "0.0002",
+    buyClientOrderId: "b",
+    sellClientOrderId: "s",
+    buyQuote: 35,
+    sellQuote: 9,
+    feeQuote: 0.01,
+    pnlQuote: -26,
+    closedAt: Date.now(),
   });
 
   await engine.onCandleClose(CANDLE_IN_RANGE);
@@ -417,11 +584,21 @@ test("bug fix: a PENDING_PAIR's cost counts against the capital cap, same as an 
   // Inventory bought (10 quote) but its paired SELL never got placed yet —
   // previously invisible to #committedQuote, so it never constrained new buys.
   store.addPendingPair({
-    originClientOrderId: "ghost_buy", symbol: "BTCUSDT", side: "SELL", level: 3, generation: 1,
-    qty: "0.0002", costBasisQuote: 10, createdAt: Date.now(),
+    originClientOrderId: "ghost_buy",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 3,
+    generation: 1,
+    qty: "0.0002",
+    costBasisQuote: 10,
+    createdAt: Date.now(),
   });
   await engine.start(55499, 55501);
-  assert.equal(gateway.placed.length, 2, "10 already committed by the pending pair leaves room for only 2 more x 10");
+  assert.equal(
+    gateway.placed.length,
+    2,
+    "10 already committed by the pending pair leaves room for only 2 more x 10",
+  );
   store.close();
 });
 
@@ -464,8 +641,14 @@ test("bug fix: a pending pair left over from a DIFFERENT symbol is never retried
   // Simulates the state right after a rotation: an old-symbol pending pair
   // that rotate.ts failed to clean up (or predates this fix) must stay inert.
   store.addPendingPair({
-    originClientOrderId: "old_symbol_ghost", symbol: "ETHUSDT", side: "SELL", level: 3,
-    generation: 1, qty: "5.0", costBasisQuote: 1000, createdAt: Date.now(),
+    originClientOrderId: "old_symbol_ghost",
+    symbol: "ETHUSDT",
+    side: "SELL",
+    level: 3,
+    generation: 1,
+    qty: "5.0",
+    costBasisQuote: 1000,
+    createdAt: Date.now(),
   });
   await engine.start(55499, 55501);
   await engine.onBookTicker(55499, 55501); // drives #retryPendingPairs
@@ -482,10 +665,15 @@ test("cancel after partial fill pairs exactly the filled quantity", async () => 
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId, status: "CANCELED",
-    executedQty: "0.00009", cummulativeQuoteQty: "4.95", lastExecutedPrice: "55000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "CANCELED",
+      executedQty: "0.00009",
+      cummulativeQuoteQty: "4.95",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.side, "SELL");
@@ -501,13 +689,22 @@ test("missed fills from reconciliation run replace-on-fill retroactively", async
 
   // Simulate what reconcile does while we were down: row updated, fill missed.
   store.applyExecution({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90",
+    clientOrderId: buy.clientOrderId,
+    status: "FILLED",
+    executedQty: "0.00018",
+    cummulativeQuoteQty: "9.90",
   });
-  await engine.processMissedFills([{
-    clientOrderId: buy.clientOrderId, side: "BUY", level: 5, generation: 1,
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90", finalStatus: "FILLED",
-  }]);
+  await engine.processMissedFills([
+    {
+      clientOrderId: buy.clientOrderId,
+      side: "BUY",
+      level: 5,
+      generation: 1,
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      finalStatus: "FILLED",
+    },
+  ]);
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.side, "SELL");
@@ -521,8 +718,11 @@ test("duplicate FILLED reports never double-pair or double-count a cycle", async
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
   const fillReport = report({
-    clientOrderId: buy.clientOrderId, status: "FILLED",
-    executedQty: "0.00018", cummulativeQuoteQty: "9.90", lastExecutedPrice: "55000.00",
+    clientOrderId: buy.clientOrderId,
+    status: "FILLED",
+    executedQty: "0.00018",
+    cummulativeQuoteQty: "9.90",
+    lastExecutedPrice: "55000.00",
   });
   await engine.onExecutionReport(fillReport);
   const afterFirst = gateway.placed.length;
@@ -531,8 +731,12 @@ test("duplicate FILLED reports never double-pair or double-count a cycle", async
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   const sellFill = report({
-    clientOrderId: sell.clientOrderId, side: "SELL", status: "FILLED",
-    executedQty: sell.qty, cummulativeQuoteQty: "10.08", lastExecutedPrice: "56000.00",
+    clientOrderId: sell.clientOrderId,
+    side: "SELL",
+    status: "FILLED",
+    executedQty: sell.qty,
+    cummulativeQuoteQty: "10.08",
+    lastExecutedPrice: "56000.00",
   });
   await engine.onExecutionReport(sellFill);
   await engine.onExecutionReport(sellFill);
@@ -544,9 +748,14 @@ test("unknown executionReport is logged and ignored", async () => {
   const { engine, gateway, events, store } = build();
   await engine.start(55499, 55501);
   const placedBefore = gateway.placed.length;
-  await engine.onExecutionReport(report({
-    clientOrderId: "web_manual_1", status: "FILLED", executedQty: "1", cummulativeQuoteQty: "1",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: "web_manual_1",
+      status: "FILLED",
+      executedQty: "1",
+      cummulativeQuoteQty: "1",
+    }),
+  );
   assert.equal(gateway.placed.length, placedBefore);
   assert.ok(events.some((e) => e.includes("unknown order web_manual_1")));
   assert.equal(engine.halted, false);
@@ -566,18 +775,28 @@ test("halt cleanup retries cancel-all through a network outage (the halt's own c
   const alerts: string[] = [];
   const slept: number[] = [];
   const engine = new Engine({
-    config: CONFIG, filters: FILTERS, store, gate: stubGate(), risk: new RiskMonitor(CONFIG, store), gateway,
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate: stubGate(),
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
     alert: (t) => alerts.push(t),
     onEvent: (k, m) => events.push(`${k}: ${m}`),
     haltCancelRetryDelaysMs: [10, 20, 30],
-    sleepFn: async (ms) => { slept.push(ms); },
+    sleepFn: async (ms) => {
+      slept.push(ms);
+    },
   });
   await engine.haltNow("market data stale for 10.9s");
   assert.equal(gateway.cancelAllCalls, 1, "eventually succeeded exactly once");
   assert.deepEqual(slept, [10, 20], "backed off per schedule, stopped after success");
   assert.ok(events.some((e) => e.includes("attempt 1/4 FAILED") && e.includes("retrying")));
   assert.ok(events.some((e) => e.includes("cancel-all issued (5 orders) on attempt 3")));
-  assert.ok(alerts.some((a) => a.includes("recovered")), "owner is told the cleanup landed");
+  assert.ok(
+    alerts.some((a) => a.includes("recovered")),
+    "owner is told the cleanup landed",
+  );
   store.close();
 });
 
@@ -594,7 +813,9 @@ test("a repeated halt awaits the in-flight cancel-all cleanup", async () => {
   assert.equal(repeated, first, "all halt callers share the actual cleanup promise");
 
   let settled = false;
-  void repeated.then(() => { settled = true; });
+  void repeated.then(() => {
+    settled = true;
+  });
   await Promise.resolve();
   assert.equal(settled, false, "repeated halt must not resolve before cancel-all");
   releaseCancel();
@@ -605,11 +826,18 @@ test("a repeated halt awaits the in-flight cancel-all cleanup", async () => {
 test("halt cleanup exhausting all retries alerts loudly with the flatten instruction", async () => {
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
   const gateway = new TestGateway();
-  gateway.cancelAllOpen = async () => { throw new Error("fetch failed"); };
+  gateway.cancelAllOpen = async () => {
+    throw new Error("fetch failed");
+  };
   const events: string[] = [];
   const alerts: string[] = [];
   const engine = new Engine({
-    config: CONFIG, filters: FILTERS, store, gate: stubGate(), risk: new RiskMonitor(CONFIG, store), gateway,
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate: stubGate(),
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
     alert: (t) => alerts.push(t),
     onEvent: (k, m) => events.push(`${k}: ${m}`),
     haltCancelRetryDelaysMs: [1, 1],
@@ -636,7 +864,12 @@ test("bug fix: an engine error awaits halt cleanup — the call does not resolve
     });
   const events: string[] = [];
   const engine = new Engine({
-    config: CONFIG, filters: FILTERS, store, gate: stubGate(), risk: new RiskMonitor(CONFIG, store), gateway,
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate: stubGate(),
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
     alert: () => {},
     onEvent: (k, m) => events.push(`${k}: ${m}`),
   });
@@ -647,7 +880,11 @@ test("bug fix: an engine error awaits halt cleanup — the call does not resolve
   });
   await new Promise((r) => setTimeout(r, 5)); // let the queue reach the throw and start cancel-all
   assert.ok(cancelStarted, "halt cleanup must have started");
-  assert.equal(resolved, false, "must NOT resolve while cancel-all is still in flight (previously fire-and-forget)");
+  assert.equal(
+    resolved,
+    false,
+    "must NOT resolve while cancel-all is still in flight (previously fire-and-forget)",
+  );
   cancelResolve!();
   await p;
   assert.equal(resolved, true);

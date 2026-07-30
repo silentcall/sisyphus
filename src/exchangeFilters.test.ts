@@ -18,9 +18,19 @@ const BTCUSDT_INFO = {
   baseAsset: "BTC",
   quoteAsset: "USDT",
   filters: [
-    { filterType: "PRICE_FILTER", minPrice: "0.01000000", maxPrice: "1000000.00000000", tickSize: "0.01000000" },
+    {
+      filterType: "PRICE_FILTER",
+      minPrice: "0.01000000",
+      maxPrice: "1000000.00000000",
+      tickSize: "0.01000000",
+    },
     { filterType: "LOT_SIZE", minQty: "0.00001000", maxQty: "9000.00000000", stepSize: "0.00001000" },
-    { filterType: "NOTIONAL", minNotional: "5.00000000", applyMinToMarket: true, maxNotional: "9000000.00000000" },
+    {
+      filterType: "NOTIONAL",
+      minNotional: "5.00000000",
+      applyMinToMarket: true,
+      maxNotional: "9000000.00000000",
+    },
   ],
 };
 
@@ -48,8 +58,10 @@ test("legacy MIN_NOTIONAL filter type is accepted", () => {
 
 test("missing filters are named in the error", () => {
   const info = { ...BTCUSDT_INFO, filters: [BTCUSDT_INFO.filters[0]] };
-  assert.throws(() => parseSymbolFilters(info), (e: unknown) =>
-    e instanceof FilterError && e.message.includes("LOT_SIZE"));
+  assert.throws(
+    () => parseSymbolFilters(info),
+    (e: unknown) => e instanceof FilterError && e.message.includes("LOT_SIZE"),
+  );
 });
 
 test("decimalsOf reads significant decimals from filter strings", () => {
@@ -84,15 +96,20 @@ test("qtyForQuote: 10 USDT at 60000 buys 0.00016 BTC (notional 9.6)", () => {
 
 test("qtyForQuote: rounding down through minNotional is rejected with an actionable error", () => {
   // 5 USDT at 60000 -> raw 0.0000833, floors to 0.00008 -> notional 4.8 < 5.
-  assert.throws(() => qtyForQuote(5, 60000, F), (e: unknown) =>
-    e instanceof FilterError &&
-    e.message.includes("minNotional") &&
-    e.message.includes("increase quotePerOrder"));
+  assert.throws(
+    () => qtyForQuote(5, 60000, F),
+    (e: unknown) =>
+      e instanceof FilterError &&
+      e.message.includes("minNotional") &&
+      e.message.includes("increase quotePerOrder"),
+  );
 });
 
 test("qtyForQuote: quantity flooring to zero hits the minQty error", () => {
-  assert.throws(() => qtyForQuote(0.5, 60000, F), (e: unknown) =>
-    e instanceof FilterError && e.message.includes("minQty"));
+  assert.throws(
+    () => qtyForQuote(0.5, 60000, F),
+    (e: unknown) => e instanceof FilterError && e.message.includes("minQty"),
+  );
 });
 
 test("validateOrder: clean order has no violations", () => {

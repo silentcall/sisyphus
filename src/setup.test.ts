@@ -18,15 +18,20 @@ test("suggestBounds scales with price magnitude", () => {
   assert.equal((btc.upper - btc.lower) % 500, 0, "BTC-scale prices round to 500s");
   const small = suggestBounds(2.51);
   assert.ok(small.lower < 2.51 && small.upper > 2.51);
-  assert.ok(Math.abs(small.lower / 0.05 - Math.round(small.lower / 0.05)) < 1e-9, "small prices round to 0.05s");
+  assert.ok(
+    Math.abs(small.lower / 0.05 - Math.round(small.lower / 0.05)) < 1e-9,
+    "small prices round to 0.05s",
+  );
   assert.throws(() => suggestBounds(0));
   assert.throws(() => suggestBounds(NaN));
 });
 
 test("renderEnv writes exactly the four expected variables", () => {
   const env = renderEnv({
-    apiKey: "KEY123", apiSecret: "SEC456",
-    telegramBotToken: "12:tok", telegramChatId: "777",
+    apiKey: "KEY123",
+    apiSecret: "SEC456",
+    telegramBotToken: "12:tok",
+    telegramChatId: "777",
   });
   assert.ok(env.split("\n")[0]!.startsWith("#"), "leads with the never-commit warning");
   assert.ok(env.includes("BINANCE_API_KEY=KEY123"));
@@ -69,7 +74,7 @@ function scriptedIO(opts: {
     ask: async (question, def) => {
       for (const [needle, answer] of Object.entries(opts.answers ?? {})) {
         // "" means the user pressed Enter: the default applies, like realAsk.
-        if (question.includes(needle)) return answer === "" ? def ?? "" : answer;
+        if (question.includes(needle)) return answer === "" ? (def ?? "") : answer;
       }
       return def ?? "";
     },
@@ -172,20 +177,23 @@ test("a base-only symbol like 'btc' is caught AT ITS PROMPT and the USDT pair su
   const io = scriptedIO({
     // First answer is "btc"; the re-ask ("full pair" prompt) takes its default,
     // which must now be the suggested BTCUSDT.
-    answers: { "Symbol (full pair)": "", "Symbol": "btc" },
+    answers: { "Symbol (full pair)": "", Symbol: "btc" },
     secrets: ["k", "s"],
     mid: 64265,
   });
   const result = await runSetup(io);
   assert.equal(result.status, "written");
-  assert.ok(io.output.some((l) => l.includes('"BTC" is only a base asset')), io.output.join("|"));
+  assert.ok(
+    io.output.some((l) => l.includes('"BTC" is only a base asset')),
+    io.output.join("|"),
+  );
   const config = JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>;
   assert.equal(config["symbol"], "BTCUSDT");
 });
 
 test("a hopeless symbol aborts after 5 attempts instead of looping or refusing at the end", async () => {
   const io = scriptedIO({
-    answers: { "Symbol (full pair)": "b!", "Symbol": "b!" },
+    answers: { "Symbol (full pair)": "b!", Symbol: "b!" },
     mid: 64265,
   });
   const result = await runSetup(io);
@@ -200,8 +208,12 @@ test("rewrite preserves hand-added keys the wizard does not ask about", async ()
     existingFiles: [".env"],
     files: {
       "gridbot.config.json": JSON.stringify({
-        symbol: "LINKUSDT", lowerBound: 8.131, upperBound: 8.845,
-        pauseBuysOnRangeExit: true, autopilotEnabled: true, staleDataHaltSec: 30,
+        symbol: "LINKUSDT",
+        lowerBound: 8.131,
+        upperBound: 8.845,
+        pauseBuysOnRangeExit: true,
+        autopilotEnabled: true,
+        staleDataHaltSec: 30,
       }),
     },
   });
@@ -212,7 +224,10 @@ test("rewrite preserves hand-added keys the wizard does not ask about", async ()
   assert.equal(config["autopilotEnabled"], true, "unasked keys survive the rewrite");
   assert.equal(config["pauseBuysOnRangeExit"], true);
   assert.equal(config["staleDataHaltSec"], 30);
-  assert.ok(io.output.some((l) => l.includes("kept existing keys")), io.output.join("|"));
+  assert.ok(
+    io.output.some((l) => l.includes("kept existing keys")),
+    io.output.join("|"),
+  );
   assert.doesNotThrow(() => buildConfig(config), "merged config must start the bot");
 });
 
@@ -225,7 +240,10 @@ test("changing the symbol with bot state present warns and aborts unless confirm
   });
   const r1 = await runSetup(declined);
   assert.equal(r1.status, "aborted", "default answer must refuse the config-only pair switch");
-  assert.ok(declined.output.some((l) => l.includes("npm run rotate -- --to BTCUSDT")), declined.output.join("|"));
+  assert.ok(
+    declined.output.some((l) => l.includes("npm run rotate -- --to BTCUSDT")),
+    declined.output.join("|"),
+  );
   assert.equal(declined.written.size, 0);
 
   const confirmed = scriptedIO({
@@ -241,7 +259,7 @@ test("changing the symbol with bot state present warns and aborts unless confirm
 
 test("same symbol with bot state present does not warn", async () => {
   const io = scriptedIO({
-    answers: { "Symbol": "LINKUSDT", "Grid lower bound": "61000", "Grid upper bound": "67500" },
+    answers: { Symbol: "LINKUSDT", "Grid lower bound": "61000", "Grid upper bound": "67500" },
     secrets: ["k", "s"],
     mid: 64265,
     files: { "gridbot.config.json": JSON.stringify({ symbol: "LINKUSDT" }) },
@@ -260,7 +278,10 @@ test("a corrupt existing config file is warned about, not fatal", async () => {
   });
   const result = await runSetup(io);
   assert.equal(result.status, "written");
-  assert.ok(io.output.some((l) => l.includes("not valid JSON")), io.output.join("|"));
+  assert.ok(
+    io.output.some((l) => l.includes("not valid JSON")),
+    io.output.join("|"),
+  );
 });
 
 test("price feed failure falls back to manual bounds", async () => {

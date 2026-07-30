@@ -79,7 +79,10 @@ export function roundPriceToTick(price: number | string, filters: Pick<SymbolFil
   return fromUnits(((vU + sU / 2n) / sU) * sU, decimalsOf(filters.tickSize));
 }
 
-function findFilter(filters: readonly Record<string, unknown>[], type: string): Record<string, unknown> | undefined {
+function findFilter(
+  filters: readonly Record<string, unknown>[],
+  type: string,
+): Record<string, unknown> | undefined {
   return filters.find((f) => f["filterType"] === type);
 }
 
@@ -172,14 +175,18 @@ export function validateOrder(f: SymbolFilters, priceStr: string, qtyStr: string
   const minQtyU = toUnits(f.minQty);
   const maxQtyU = toUnits(f.maxQty);
 
-  if (tickU > 0n && pU % tickU !== 0n) violations.push(`price ${priceStr} not aligned to tickSize ${f.tickSize}`);
+  if (tickU > 0n && pU % tickU !== 0n)
+    violations.push(`price ${priceStr} not aligned to tickSize ${f.tickSize}`);
   if (minPriceU > 0n && pU < minPriceU) violations.push(`price ${priceStr} below minPrice ${f.minPrice}`);
   if (maxPriceU > 0n && pU > maxPriceU) violations.push(`price ${priceStr} above maxPrice ${f.maxPrice}`);
-  if (stepU > 0n && qU % stepU !== 0n) violations.push(`quantity ${qtyStr} not aligned to stepSize ${f.stepSize}`);
+  if (stepU > 0n && qU % stepU !== 0n)
+    violations.push(`quantity ${qtyStr} not aligned to stepSize ${f.stepSize}`);
   if (qU < minQtyU) violations.push(`quantity ${qtyStr} below minQty ${f.minQty}`);
   if (maxQtyU > 0n && qU > maxQtyU) violations.push(`quantity ${qtyStr} above maxQty ${f.maxQty}`);
   if (Number(priceStr) * Number(qtyStr) < f.minNotional) {
-    violations.push(`notional ${(Number(priceStr) * Number(qtyStr)).toFixed(2)} below minNotional ${f.minNotional}`);
+    violations.push(
+      `notional ${(Number(priceStr) * Number(qtyStr)).toFixed(2)} below minNotional ${f.minNotional}`,
+    );
   }
   return violations;
 }

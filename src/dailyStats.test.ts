@@ -11,8 +11,10 @@ const D = Date.UTC(2026, 6, 18);
  *  h2 dips to a low of 99 while inventory is held. */
 function dayKlines(): DayKline[] {
   const closes = [
-    ...Array<number>(6).fill(100), ...Array<number>(6).fill(103),
-    ...Array<number>(6).fill(100), ...Array<number>(6).fill(110),
+    ...Array<number>(6).fill(100),
+    ...Array<number>(6).fill(103),
+    ...Array<number>(6).fill(100),
+    ...Array<number>(6).fill(110),
   ];
   return closes.map((c, h) => ({
     openTime: D + h * H,
@@ -60,7 +62,10 @@ test("computeDailyStats: full synthetic day, every metric", () => {
   assert.equal(stats.inventoryPctTW, 5, "100 cost held 12 of 24 klines on 1000 capital");
   assert.equal(stats.inventoryDrawdownQuote, -1, "h2 low of 99 against cost 100");
 
-  const z = zigzagReversals(dayKlines().map((k) => k.close), 0.02);
+  const z = zigzagReversals(
+    dayKlines().map((k) => k.close),
+    0.02,
+  );
   assert.ok(z > 0, "the synthetic day oscillates: reversals must be offered");
   assert.equal(stats.zigzagReversals, z, "Z computed on the day's closes at OUR step");
   assert.equal(stats.captureRatio, 2 / z);
@@ -68,12 +73,22 @@ test("computeDailyStats: full synthetic day, every metric", () => {
 
 test("computeDailyStats: dead-quiet day -> zero reversals, null capture, not 0/0 = NaN", () => {
   const flat: DayKline[] = Array.from({ length: 10 }, (_, h) => ({
-    openTime: D + h * H, high: 100, low: 100, close: 100,
+    openTime: D + h * H,
+    high: 100,
+    low: 100,
+    close: 100,
   }));
   const stats = computeDailyStats({
-    dayStartMs: D, dayEndMs: D + 24 * H,
-    cycles: [], fills: [], gateTransitions: [], klines: flat,
-    stepFraction: 0.02, lowerBound: 95, upperBound: 105, totalQuoteCapital: 1000,
+    dayStartMs: D,
+    dayEndMs: D + 24 * H,
+    cycles: [],
+    fills: [],
+    gateTransitions: [],
+    klines: flat,
+    stepFraction: 0.02,
+    lowerBound: 95,
+    upperBound: 105,
+    totalQuoteCapital: 1000,
   });
   assert.equal(stats.zigzagReversals, 0);
   assert.equal(stats.captureRatio, null, "no reversals offered: capture is undefined, not zero");
@@ -85,12 +100,22 @@ test("computeDailyStats: dead-quiet day -> zero reversals, null capture, not 0/0
 test("computeDailyStats: overnight inventory carried into the day counts from kline 0", () => {
   const yesterdayBuy: DayFill[] = [{ ts: D - 5 * H, side: "BUY", qtyBase: 2, quote: 200 }];
   const flat: DayKline[] = Array.from({ length: 4 }, (_, h) => ({
-    openTime: D + h * H, high: 100, low: 98, close: 100,
+    openTime: D + h * H,
+    high: 100,
+    low: 98,
+    close: 100,
   }));
   const stats = computeDailyStats({
-    dayStartMs: D, dayEndMs: D + 24 * H,
-    cycles: [], fills: yesterdayBuy, gateTransitions: [], klines: flat,
-    stepFraction: 0.02, lowerBound: 95, upperBound: 105, totalQuoteCapital: 1000,
+    dayStartMs: D,
+    dayEndMs: D + 24 * H,
+    cycles: [],
+    fills: yesterdayBuy,
+    gateTransitions: [],
+    klines: flat,
+    stepFraction: 0.02,
+    lowerBound: 95,
+    upperBound: 105,
+    totalQuoteCapital: 1000,
   });
   assert.equal(stats.inventoryPctTW, 20, "200 cost held through all 4 klines on 1000 capital");
   assert.equal(stats.inventoryDrawdownQuote, 2 * 98 - 200, "marked against the day's low");

@@ -4,7 +4,13 @@
 
 import { pathToFileURL } from "node:url";
 
-import { loadConfigFile, loadCredentials, configFingerprint, ConfigError, type GridBotConfig } from "./config.js";
+import {
+  loadConfigFile,
+  loadCredentials,
+  configFingerprint,
+  ConfigError,
+  type GridBotConfig,
+} from "./config.js";
 import { BinanceRest, BinanceApiError, signQuery } from "./binanceRest.js";
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
@@ -14,7 +20,14 @@ import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.
 import { Engine, WouldMatchRejection, type OrderGateway } from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
-import { startDashboard, levelRows, fillRows, KillSwitchArmer, type DashboardModel, type DashboardHandle } from "./ui.js";
+import {
+  startDashboard,
+  levelRows,
+  fillRows,
+  KillSwitchArmer,
+  type DashboardModel,
+  type DashboardHandle,
+} from "./ui.js";
 import { FileLogger } from "./logger.js";
 import { performScan } from "./scan.js";
 import { AutopilotScheduler } from "./autopilot.js";
@@ -161,8 +174,10 @@ export class ShadowGateway implements OrderGateway {
     const price = Number(p.price);
     // Simulate the exchange's LIMIT_MAKER rejection against the live book.
     if (this.#lastBid > 0 && this.#lastAsk > 0) {
-      if (p.side === "BUY" && price >= this.#lastAsk) throw new WouldMatchRejection("shadow: would match ask");
-      if (p.side === "SELL" && price <= this.#lastBid) throw new WouldMatchRejection("shadow: would match bid");
+      if (p.side === "BUY" && price >= this.#lastAsk)
+        throw new WouldMatchRejection("shadow: would match ask");
+      if (p.side === "SELL" && price <= this.#lastBid)
+        throw new WouldMatchRejection("shadow: would match bid");
     }
     const order: ShadowOrder = {
       clientOrderId: p.clientOrderId,
@@ -259,7 +274,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (!config.shadowMode && config.feePctPerSide > 0.00075) {
     log(
       `FEE NOTE: feePctPerSide ${config.feePctPerSide} — the BNB discount (0.00075) is not configured. ` +
-      `At 4x spacing, fees are ~25% of gross per cycle (Section 13.1).`,
+        `At 4x spacing, fees are ~25% of gross per cycle (Section 13.1).`,
     );
   }
 
@@ -367,10 +382,12 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     // Shadow orders don't survive restarts; discard leftovers from a prior run.
     const leftovers = store.openOrders();
     for (const row of leftovers) store.closeOrder(row.clientOrderId, "EXPIRED");
-    if (leftovers.length > 0) onEvent("shadow", `discarded ${leftovers.length} stale shadow order(s) from a previous run`);
+    if (leftovers.length > 0)
+      onEvent("shadow", `discarded ${leftovers.length} stale shadow order(s) from a previous run`);
   } else {
     view = {
-      openOrders: async () => (await rest.signed("GET", "/api/v3/openOrders", { symbol: config.symbol })) as ExchangeOrder[],
+      openOrders: async () =>
+        (await rest.signed("GET", "/api/v3/openOrders", { symbol: config.symbol })) as ExchangeOrder[],
       queryOrder: async (clientOrderId) => {
         try {
           return (await rest.signed("GET", "/api/v3/order", {
@@ -387,7 +404,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     console.log(formatReconcileReport(report));
     logger.line("reconcile", formatReconcileReport(report));
     if (!report.ok) {
-      await alerts.send(`[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`);
+      await alerts.send(
+        `[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`,
+      );
       throw new Error("reconciliation found unrepairable mismatches — refusing to trade (see report above)");
     }
     if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
@@ -403,7 +422,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       const report = await reconcile(store, view);
       logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
       if (!report.ok) {
-        onEvent("reconcile", `post-reconnect reconciliation failed — halting:\n${formatReconcileReport(report)}`);
+        onEvent(
+          "reconcile",
+          `post-reconnect reconciliation failed — halting:\n${formatReconcileReport(report)}`,
+        );
         await engine.haltNow("post-reconnect reconciliation found unrepairable mismatches");
         return;
       }
@@ -516,7 +538,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     onEvent("shutdown", reason);
     stopAll();
     store.close();
-    console.log(`\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`);
+    console.log(
+      `\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`,
+    );
     process.exit(0);
   };
 
@@ -620,7 +644,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           createdAt: Date.now(),
         };
         const verb = req.kind === "rerange" ? "re-ranging" : `rotating to ${req.toSymbol}`;
-        void alerts.send(`[${mode} ${config.symbol}] AUTOPILOT: ${verb} [${req.lowerBound}, ${req.upperBound}]`);
+        void alerts.send(
+          `[${mode} ${config.symbol}] AUTOPILOT: ${verb} [${req.lowerBound}, ${req.upperBound}]`,
+        );
         onEvent("autopilot", `stopping engine for ${req.kind} ${config.symbol} -> ${req.toSymbol}`);
         stopAll();
         resolve({ plan, store });
@@ -641,7 +667,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 async function runStageBRotation(plan: RotationPlan, store: GridStore, logger: FileLogger): Promise<void> {
   const config = loadConfigFile(); // still the OLD symbol; rotation reconfigures it
   const creds = loadCredentials({ telegramEnabled: config.telegramEnabled });
-  const rest = new BinanceRest({ apiKey: creds.apiKey, apiSecret: creds.apiSecret, useTestnet: config.useTestnet });
+  const rest = new BinanceRest({
+    apiKey: creds.apiKey,
+    apiSecret: creds.apiSecret,
+    useTestnet: config.useTestnet,
+  });
   const alerts = new TelegramAlerts({
     enabled: config.telegramEnabled,
     botToken: creds.telegramBotToken,
@@ -656,12 +686,14 @@ async function runStageBRotation(plan: RotationPlan, store: GridStore, logger: F
 
   try {
     await executeRotation(makeRotateDeps({ rest, store, out, heartbeatFresh: () => false }), plan);
-    await alerts.send(`AUTOPILOT: rotation ${plan.fromSymbol} -> ${plan.toSymbol} complete — restarting on the new pair`);
+    await alerts.send(
+      `AUTOPILOT: rotation ${plan.fromSymbol} -> ${plan.toSymbol} complete — restarting on the new pair`,
+    );
   } catch (e) {
     const msg = e instanceof RotationStop ? e.message : (e as Error).message;
     await alerts.send(
       `AUTOPILOT: rotation ${plan.fromSymbol} -> ${plan.toSymbol} STOPPED: ${msg} — ` +
-      `the bot is DOWN until a human resumes with npm run rotate`,
+        `the bot is DOWN until a human resumes with npm run rotate`,
     );
     throw e;
   } finally {
@@ -690,8 +722,7 @@ async function main(): Promise<void> {
   }
 }
 
-const runDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (runDirectly) {
   main().catch((e: unknown) => {

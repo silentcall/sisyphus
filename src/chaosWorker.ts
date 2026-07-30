@@ -37,7 +37,10 @@ class SimExchange {
   constructor(path: string) {
     this.#path = path;
     if (existsSync(path)) {
-      const data = JSON.parse(readFileSync(path, "utf8")) as { orders: Record<string, ExchangeOrder>; nextId: number };
+      const data = JSON.parse(readFileSync(path, "utf8")) as {
+        orders: Record<string, ExchangeOrder>;
+        nextId: number;
+      };
       this.#orders = data.orders;
       this.#nextId = data.nextId;
     }
@@ -97,7 +100,8 @@ function priceForLevel(level: number): string {
 
 async function main(): Promise<void> {
   const [dbPath, exchangePath, seedArg, iterArg] = process.argv.slice(2);
-  if (!dbPath || !exchangePath) throw new Error("usage: chaosWorker <dbPath> <exchangePath> <seed> <iterations>");
+  if (!dbPath || !exchangePath)
+    throw new Error("usage: chaosWorker <dbPath> <exchangePath> <seed> <iterations>");
   const rnd = lcg(Number(seedArg ?? 1));
   const iterations = Number(iterArg ?? 300);
 

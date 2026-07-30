@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 
-import { MarketStream, UserDataStream, type WsLike, type ExecutionReport, type MarketStreamOptions } from "./binanceWs.js";
+import {
+  MarketStream,
+  UserDataStream,
+  type WsLike,
+  type ExecutionReport,
+  type MarketStreamOptions,
+} from "./binanceWs.js";
 import type { Candle } from "./regime.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -109,7 +115,11 @@ test("market stream: only CLOSED klines become candles", async () => {
   sockets[0]!.emit("message", klineMsg(true));
   assert.equal(candles.length, 1);
   assert.deepEqual(candles[0], {
-    openTime: 1750000000000, open: 60100, high: 60200, low: 60050, close: 60123.45,
+    openTime: 1750000000000,
+    open: 60100,
+    high: 60200,
+    low: 60050,
+    close: 60123.45,
   });
   stream.stop();
 });
@@ -119,10 +129,13 @@ test("market stream: bookTicker parses bid/ask", async () => {
   const { stream, books } = marketStream({}, factory);
   stream.start();
   await sleep(5);
-  sockets[0]!.emit("message", JSON.stringify({
-    stream: "btcusdt@bookTicker",
-    data: { u: 1, s: "BTCUSDT", b: "59997.00", B: "1", a: "60003.00", A: "2" },
-  }));
+  sockets[0]!.emit(
+    "message",
+    JSON.stringify({
+      stream: "btcusdt@bookTicker",
+      data: { u: 1, s: "BTCUSDT", b: "59997.00", B: "1", a: "60003.00", A: "2" },
+    }),
+  );
   assert.deepEqual(books, [[59997, 60003]]);
   stream.stop();
 });
@@ -188,10 +201,13 @@ test("reconnects with backoff after a drop", async () => {
   await sleep(30);
   assert.equal(sockets.length, 2, "a new socket must be created after backoff");
 
-  sockets[1]!.emit("message", JSON.stringify({
-    stream: "btcusdt@bookTicker",
-    data: { b: "1.00", a: "2.00" },
-  }));
+  sockets[1]!.emit(
+    "message",
+    JSON.stringify({
+      stream: "btcusdt@bookTicker",
+      data: { b: "1.00", a: "2.00" },
+    }),
+  );
   assert.equal(books.length, 1, "new connection is live");
   stream.stop();
 });
@@ -263,7 +279,10 @@ test("user stream: connects to the ws-api and sends a signed signature subscript
   assert.equal(req.params["signature"], `sig(${signedPayloads[0]!.length})`);
 
   replyToSubscribe(sockets[0]!);
-  assert.ok(events.some((e) => e.includes("subscribed (subscriptionId 0)")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("subscribed (subscriptionId 0)")),
+    events.join("|"),
+  );
   stream.stop();
 });
 
@@ -274,15 +293,28 @@ test("user stream: wrapped executionReport events are normalized", async () => {
   await sleep(10);
   replyToSubscribe(sockets[0]!);
 
-  sockets[0]!.emit("message", JSON.stringify({
-    subscriptionId: 0,
-    event: {
-      e: "executionReport", E: 1750000000123, s: "BTCUSDT",
-      c: "g1_B_L3_abc", C: "", S: "BUY", i: 42, X: "FILLED",
-      z: "0.00016", Z: "8.48", l: "0.00008", L: "53000.00",
-      n: "0.00636", N: "USDT",
-    },
-  }));
+  sockets[0]!.emit(
+    "message",
+    JSON.stringify({
+      subscriptionId: 0,
+      event: {
+        e: "executionReport",
+        E: 1750000000123,
+        s: "BTCUSDT",
+        c: "g1_B_L3_abc",
+        C: "",
+        S: "BUY",
+        i: 42,
+        X: "FILLED",
+        z: "0.00016",
+        Z: "8.48",
+        l: "0.00008",
+        L: "53000.00",
+        n: "0.00636",
+        N: "USDT",
+      },
+    }),
+  );
   assert.equal(reports.length, 1);
   const r = reports[0]!;
   assert.equal(r.clientOrderId, "g1_B_L3_abc");
@@ -299,14 +331,27 @@ test("user stream: CANCELED reports carry the ORIGINAL clientOrderId (field C)",
   stream.start();
   await sleep(10);
   replyToSubscribe(sockets[0]!);
-  sockets[0]!.emit("message", JSON.stringify({
-    subscriptionId: 0,
-    event: {
-      e: "executionReport", E: 1, s: "BTCUSDT",
-      c: "cancel_req_9", C: "g1_S_L4_orig", S: "SELL", i: 43, X: "CANCELED",
-      z: "0", Z: "0", l: "0", L: "0", n: "0",
-    },
-  }));
+  sockets[0]!.emit(
+    "message",
+    JSON.stringify({
+      subscriptionId: 0,
+      event: {
+        e: "executionReport",
+        E: 1,
+        s: "BTCUSDT",
+        c: "cancel_req_9",
+        C: "g1_S_L4_orig",
+        S: "SELL",
+        i: 43,
+        X: "CANCELED",
+        z: "0",
+        Z: "0",
+        l: "0",
+        L: "0",
+        n: "0",
+      },
+    }),
+  );
   assert.equal(reports[0]!.clientOrderId, "g1_S_L4_orig");
   stream.stop();
 });
@@ -316,7 +361,11 @@ test("user stream: a rejected subscription is FATAL (halt), not a retry loop", a
   const { stream, fatals } = userStream(factory);
   stream.start();
   await sleep(10);
-  replyToSubscribe(sockets[0]!, { status: 401, result: undefined, error: { code: -2014, msg: "API-key format invalid." } });
+  replyToSubscribe(sockets[0]!, {
+    status: 401,
+    result: undefined,
+    error: { code: -2014, msg: "API-key format invalid." },
+  });
   assert.equal(fatals.length, 1);
   assert.ok(fatals[0]!.includes("-2014"), fatals[0]);
   assert.ok(fatals[0]!.includes("API-key format invalid"));
@@ -346,15 +395,27 @@ test("bug fix: onSubscribed fires on the FIRST connection and again on every rec
   stream.start();
   await sleep(10);
   replyToSubscribe(sockets[0]!);
-  assert.equal(subscribed.length, 1, "the host must be told about the FIRST subscription, not just reconnects");
+  assert.equal(
+    subscribed.length,
+    1,
+    "the host must be told about the FIRST subscription, not just reconnects",
+  );
   assert.equal(disconnected.length, 0);
 
   sockets[0]!.emit("close");
-  assert.equal(disconnected.length, 1, "the gap begins the instant the socket closes, not after reconnect completes");
+  assert.equal(
+    disconnected.length,
+    1,
+    "the gap begins the instant the socket closes, not after reconnect completes",
+  );
   await sleep(30);
   assert.equal(sockets.length, 2, "reconnected");
   replyToSubscribe(sockets[1]!);
-  assert.equal(subscribed.length, 2, "the host must reconcile again on EVERY reconnect, not just the first connection");
+  assert.equal(
+    subscribed.length,
+    2,
+    "the host must reconcile again on EVERY reconnect, not just the first connection",
+  );
   stream.stop();
 });
 
@@ -412,7 +473,10 @@ test("non-executionReport frames are ignored", async () => {
   stream.start();
   await sleep(10);
   replyToSubscribe(sockets[0]!);
-  sockets[0]!.emit("message", JSON.stringify({ subscriptionId: 0, event: { e: "outboundAccountPosition", B: [] } }));
+  sockets[0]!.emit(
+    "message",
+    JSON.stringify({ subscriptionId: 0, event: { e: "outboundAccountPosition", B: [] } }),
+  );
   sockets[0]!.emit("message", JSON.stringify({ id: "someone-else", status: 200 }));
   sockets[0]!.emit("message", "not json at all");
   assert.equal(reports.length, 0);

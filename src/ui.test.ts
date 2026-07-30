@@ -35,19 +35,28 @@ test("range bar places the marker proportionally and clamps outside the range", 
 
 function openOrder(level: number, side: "BUY" | "SELL", status: OrderRow["status"]): OrderRow {
   return {
-    clientOrderId: `g1_${side === "BUY" ? "B" : "S"}_L${level}_x`, exchangeOrderId: 1,
-    symbol: "BTCUSDT", side, generation: 1, level, price: "0", origQty: "0",
-    executedQty: "0", cummulativeQuoteQty: "0", status, pairClientOrderId: null,
-    feeQuote: 0, feeBase: 0, createdAt: 0, updatedAt: 0,
+    clientOrderId: `g1_${side === "BUY" ? "B" : "S"}_L${level}_x`,
+    exchangeOrderId: 1,
+    symbol: "BTCUSDT",
+    side,
+    generation: 1,
+    level,
+    price: "0",
+    origQty: "0",
+    executedQty: "0",
+    cummulativeQuoteQty: "0",
+    status,
+    pairClientOrderId: null,
+    feeQuote: 0,
+    feeBase: 0,
+    createdAt: 0,
+    updatedAt: 0,
   };
 }
 
 test("levelRows: top level first, resting order side/status attached, gaps explicit", () => {
   const prices = ["50000.00", "51000.00", "52000.00"];
-  const rows = levelRows(prices, [
-    openOrder(0, "BUY", "NEW"),
-    openOrder(2, "SELL", "PARTIALLY_FILLED"),
-  ]);
+  const rows = levelRows(prices, [openOrder(0, "BUY", "NEW"), openOrder(2, "SELL", "PARTIALLY_FILLED")]);
   assert.deepEqual(rows, [
     { index: 2, price: "52000.00", side: "SELL", status: "PARTIALLY_FILLED" },
     { index: 1, price: "51000.00", side: null, status: null },
@@ -58,11 +67,14 @@ test("levelRows: top level first, resting order side/status attached, gaps expli
 test("fillRows: average price from cumulative quote, partial flagged, zero qty guarded", () => {
   const filled: OrderRow = {
     ...openOrder(5, "BUY", "FILLED"),
-    executedQty: "0.00015000", cummulativeQuoteQty: "9.60000000", updatedAt: 1234,
+    executedQty: "0.00015000",
+    cummulativeQuoteQty: "9.60000000",
+    updatedAt: 1234,
   };
   const partial: OrderRow = {
     ...openOrder(6, "SELL", "PARTIALLY_FILLED"),
-    executedQty: "0.00010000", cummulativeQuoteQty: "6.50000000",
+    executedQty: "0.00010000",
+    cummulativeQuoteQty: "6.50000000",
   };
   const rows = fillRows([filled, partial]);
   assert.equal(rows[0]!.avgPrice, "64000.00");

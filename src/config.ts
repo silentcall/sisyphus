@@ -137,7 +137,19 @@ export const CONFIG_DEFAULTS: Readonly<ConfigDefaults> = Object.freeze({
   scanIntervalHours: 6,
   universeTop: 40,
   minQuoteVolume24h: 20_000_000,
-  excludedBases: Object.freeze(["USDC", "TUSD", "FDUSD", "USDP", "EUR", "AEUR", "WBTC", "WBETH", "BNSOL", "PAXG", "XAUT"]) as readonly string[],
+  excludedBases: Object.freeze([
+    "USDC",
+    "TUSD",
+    "FDUSD",
+    "USDP",
+    "EUR",
+    "AEUR",
+    "WBTC",
+    "WBETH",
+    "BNSOL",
+    "PAXG",
+    "XAUT",
+  ]) as readonly string[],
   unhealthyOutOfRangePct: 33,
   starvationCyclesPerDay: 0.5,
   unhealthyGateRedPct: 50,
@@ -163,8 +175,10 @@ const KNOWN_KEYS: ReadonlySet<string> = new Set([
 export class ConfigError extends Error {
   readonly errors: readonly string[];
   constructor(errors: readonly string[]) {
-    super(`invalid configuration (${errors.length} error${errors.length === 1 ? "" : "s"}):\n` +
-      errors.map((e) => `  - ${e}`).join("\n"));
+    super(
+      `invalid configuration (${errors.length} error${errors.length === 1 ? "" : "s"}):\n` +
+        errors.map((e) => `  - ${e}`).join("\n"),
+    );
     this.name = "ConfigError";
     this.errors = errors;
   }
@@ -202,12 +216,17 @@ export function buildConfig(raw: unknown): GridBotConfig {
     }
     return v;
   };
-  const num = (key: keyof GridBotConfig, opts: { min?: number; max?: number; integer?: boolean; required?: boolean } = {}): number => {
+  const num = (
+    key: keyof GridBotConfig,
+    opts: { min?: number; max?: number; integer?: boolean; required?: boolean } = {},
+  ): number => {
     const v = merged[key];
     if (v === undefined) {
-      errors.push(opts.required
-        ? `${key} is required — set it near the current market price at deploy time`
-        : `${key} is required`);
+      errors.push(
+        opts.required
+          ? `${key} is required — set it near the current market price at deploy time`
+          : `${key} is required`,
+      );
       return NaN;
     }
     if (!isFiniteNumber(v)) {
@@ -228,8 +247,13 @@ export function buildConfig(raw: unknown): GridBotConfig {
 
   const excludedBasesRaw = merged["excludedBases"];
   let excludedBases: readonly string[] = [];
-  if (!Array.isArray(excludedBasesRaw) || excludedBasesRaw.some((b) => typeof b !== "string" || b.trim() === "")) {
-    errors.push(`excludedBases must be an array of non-empty strings, got ${JSON.stringify(excludedBasesRaw)}`);
+  if (
+    !Array.isArray(excludedBasesRaw) ||
+    excludedBasesRaw.some((b) => typeof b !== "string" || b.trim() === "")
+  ) {
+    errors.push(
+      `excludedBases must be an array of non-empty strings, got ${JSON.stringify(excludedBasesRaw)}`,
+    );
   } else {
     excludedBases = Object.freeze([...(excludedBasesRaw as string[])]);
   }
@@ -262,14 +286,18 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const feeOverridesRaw = merged["feeOverridesBySymbol"];
   let feeOverridesBySymbol: Readonly<Record<string, number>> = Object.freeze({});
   if (typeof feeOverridesRaw !== "object" || feeOverridesRaw === null || Array.isArray(feeOverridesRaw)) {
-    errors.push(`feeOverridesBySymbol must be an object of { SYMBOL: feeFraction }, got ${JSON.stringify(feeOverridesRaw)}`);
+    errors.push(
+      `feeOverridesBySymbol must be an object of { SYMBOL: feeFraction }, got ${JSON.stringify(feeOverridesRaw)}`,
+    );
   } else {
     const entries = Object.entries(feeOverridesRaw as Record<string, unknown>);
     const bad = entries.find(
       ([sym, fee]) => !/^[A-Z0-9]{5,20}$/.test(sym) || !isFiniteNumber(fee) || fee < 0 || fee > 0.05,
     );
     if (bad) {
-      errors.push(`feeOverridesBySymbol entry ${JSON.stringify(bad)} invalid: symbol must be uppercase, fee a fraction in [0, 0.05]`);
+      errors.push(
+        `feeOverridesBySymbol entry ${JSON.stringify(bad)} invalid: symbol must be uppercase, fee a fraction in [0, 0.05]`,
+      );
     } else {
       feeOverridesBySymbol = Object.freeze(Object.fromEntries(entries as [string, number][]));
     }
@@ -319,7 +347,7 @@ export function buildConfig(raw: unknown): GridBotConfig {
     if (committed > totalQuoteCapital) {
       errors.push(
         `capital cap exceeded: numGrids (${numGrids}) x quotePerOrder (${quotePerOrder}) = ` +
-        `${committed} is more than totalQuoteCapital (${totalQuoteCapital})`,
+          `${committed} is more than totalQuoteCapital (${totalQuoteCapital})`,
       );
     }
   }
@@ -328,9 +356,13 @@ export function buildConfig(raw: unknown): GridBotConfig {
   // Evaluated at the TOP of the range where the step is the smallest percentage:
   // if the worst level passes, every level passes.
   if (
-    isFiniteNumber(lowerBound) && isFiniteNumber(upperBound) && upperBound > lowerBound &&
-    isFiniteNumber(numGrids) && numGrids >= 2 &&
-    isFiniteNumber(feePctPerSide) && isFiniteNumber(minSpacingFeeMultiple)
+    isFiniteNumber(lowerBound) &&
+    isFiniteNumber(upperBound) &&
+    upperBound > lowerBound &&
+    isFiniteNumber(numGrids) &&
+    numGrids >= 2 &&
+    isFiniteNumber(feePctPerSide) &&
+    isFiniteNumber(minSpacingFeeMultiple)
   ) {
     const stepQuote = (upperBound - lowerBound) / numGrids;
     const stepPctWorst = (stepQuote / upperBound) * 100;
@@ -342,10 +374,10 @@ export function buildConfig(raw: unknown): GridBotConfig {
     if (stepPctWorst < requiredPct) {
       errors.push(
         `fee-aware spacing violated: grid step is ${stepPctWorst.toFixed(4)}% at the top of the range, ` +
-        `but must be >= ${requiredPct.toFixed(4)}% ` +
-        `(max of minSpacingFeeMultiple ${minSpacingFeeMultiple} x round-trip fee ${roundTripFeePct.toFixed(4)}% ` +
-        `and minStepAbsPct ${isFiniteNumber(minStepAbsPct) ? minStepAbsPct : "?"}%). ` +
-        `Widen the range, reduce numGrids, or lower fees (BNB discount: feePctPerSide 0.00075).`,
+          `but must be >= ${requiredPct.toFixed(4)}% ` +
+          `(max of minSpacingFeeMultiple ${minSpacingFeeMultiple} x round-trip fee ${roundTripFeePct.toFixed(4)}% ` +
+          `and minStepAbsPct ${isFiniteNumber(minStepAbsPct) ? minStepAbsPct : "?"}%). ` +
+          `Widen the range, reduce numGrids, or lower fees (BNB discount: feePctPerSide 0.00075).`,
       );
     }
   }
@@ -356,24 +388,58 @@ export function buildConfig(raw: unknown): GridBotConfig {
   if (autopilotEnabled === true && pauseBuysOnRangeExit !== true) {
     errors.push(
       "autopilotEnabled requires pauseBuysOnRangeExit: true — " +
-      "in hard-halt mode a range exit halts the bot and Stage B can never act (Section 11.10)",
+        "in hard-halt mode a range exit halts the bot and Stage B can never act (Section 11.10)",
     );
   }
 
   if (errors.length > 0) throw new ConfigError(errors);
 
   return Object.freeze({
-    useTestnet, shadowMode, symbol, lowerBound, upperBound, numGrids,
-    quotePerOrder, totalQuoteCapital, feePctPerSide, minSpacingFeeMultiple,
-    minStepAbsPct, feeOverridesBySymbol, quoteAsset,
-    volWindowMin, volBaselineMin, volRatioMax, spikeCandlePct, spikeCooldownMin,
-    spreadMaxRatio, emaPeriod, emaSlopeMaxPct, pauseBuysOnRangeExit, maxDailyLossQuote,
-    maxUnrealizedLossQuote, staleDataHaltSec, telegramEnabled,
-    autopilotEnabled, scanIntervalHours, universeTop, minQuoteVolume24h, excludedBases,
-    unhealthyOutOfRangePct, starvationCyclesPerDay, unhealthyGateRedPct, nearHaltUnrealizedPct,
-    unhealthyPersistHours, minScoreImprovement, dwellDays, maxRotationsPer30d,
-    maxRotateInventoryQuote, escalateAfterHours, bankThresholdQuote,
-    rerangeDwellHours, maxRerangesPer30d, rerangeMaxUnrealizedPct,
+    useTestnet,
+    shadowMode,
+    symbol,
+    lowerBound,
+    upperBound,
+    numGrids,
+    quotePerOrder,
+    totalQuoteCapital,
+    feePctPerSide,
+    minSpacingFeeMultiple,
+    minStepAbsPct,
+    feeOverridesBySymbol,
+    quoteAsset,
+    volWindowMin,
+    volBaselineMin,
+    volRatioMax,
+    spikeCandlePct,
+    spikeCooldownMin,
+    spreadMaxRatio,
+    emaPeriod,
+    emaSlopeMaxPct,
+    pauseBuysOnRangeExit,
+    maxDailyLossQuote,
+    maxUnrealizedLossQuote,
+    staleDataHaltSec,
+    telegramEnabled,
+    autopilotEnabled,
+    scanIntervalHours,
+    universeTop,
+    minQuoteVolume24h,
+    excludedBases,
+    unhealthyOutOfRangePct,
+    starvationCyclesPerDay,
+    unhealthyGateRedPct,
+    nearHaltUnrealizedPct,
+    unhealthyPersistHours,
+    minScoreImprovement,
+    dwellDays,
+    maxRotationsPer30d,
+    maxRotateInventoryQuote,
+    escalateAfterHours,
+    bankThresholdQuote,
+    rerangeDwellHours,
+    maxRerangesPer30d,
+    rerangeMaxUnrealizedPct,
   });
 }
 
@@ -385,7 +451,7 @@ export function loadConfigFile(path = "gridbot.config.json"): GridBotConfig {
   } catch {
     throw new ConfigError([
       `config file not found: ${path} — copy gridbot.config.example.json to gridbot.config.json ` +
-      `and set lowerBound/upperBound near the current market price`,
+        `and set lowerBound/upperBound near the current market price`,
     ]);
   }
   let parsed: unknown;

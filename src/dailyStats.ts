@@ -100,7 +100,10 @@ function inventoryTimeline(fills: readonly DayFill[]): { ts: number; base: numbe
   return points;
 }
 
-function heldAt(points: readonly { ts: number; base: number; costQuote: number }[], ts: number): { base: number; costQuote: number } {
+function heldAt(
+  points: readonly { ts: number; base: number; costQuote: number }[],
+  ts: number,
+): { base: number; costQuote: number } {
   let held = { base: 0, costQuote: 0 };
   for (const p of points) {
     if (p.ts > ts) break;

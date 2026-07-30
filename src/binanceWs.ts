@@ -495,7 +495,7 @@ export class UserDataStream extends ReconnectingStream {
         // A rejected subscription means trading blind on fills: halt, don't loop.
         this.ro.onFatal(
           `user data stream subscription rejected (status ${String(msg["status"])}): ` +
-          `${error?.code ?? "?"} ${error?.msg ?? "unknown error"} — check API key/permissions`,
+            `${error?.code ?? "?"} ${error?.msg ?? "unknown error"} — check API key/permissions`,
         );
       }
       return;

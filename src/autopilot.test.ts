@@ -81,21 +81,21 @@ test("anti-churn: 18h-unhealthy / 6h-healthy flapping NEVER satisfies R1, over 3
 
 test("R3 dwell and R4 budget block with clock control", () => {
   const now = PASSING.nowMs;
-  assert.deepEqual(
-    failing(evaluateRotationRules({ ...PASSING, lastRotationAtMs: now - 4.9 * DAY }, CFG)),
-    ["R3 dwell"],
-  );
-  assert.deepEqual(
-    failing(evaluateRotationRules({ ...PASSING, lastRotationAtMs: now - 5 * DAY }, CFG)),
-    [],
-  );
+  assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, lastRotationAtMs: now - 4.9 * DAY }, CFG)), [
+    "R3 dwell",
+  ]);
+  assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, lastRotationAtMs: now - 5 * DAY }, CFG)), []);
   assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, rotations30d: 2 }, CFG)), ["R4 budget"]);
 });
 
 test("R5 inventory and R6 halt/pending block", () => {
-  assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, inventoryCostQuote: 5.01 }, CFG)), ["R5 inventory"]);
+  assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, inventoryCostQuote: 5.01 }, CFG)), [
+    "R5 inventory",
+  ]);
   assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, haltedNow: true }, CFG)), ["R6 sane state"]);
-  assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, pendingPairCount: 1 }, CFG)), ["R6 sane state"]);
+  assert.deepEqual(failing(evaluateRotationRules({ ...PASSING, pendingPairCount: 1 }, CFG)), [
+    "R6 sane state",
+  ]);
 });
 
 // ---------------------------------------------------------------------------
@@ -133,24 +133,48 @@ test("RERANGE: all rules pass on a drifted range in a calm market", () => {
 });
 
 test("RERANGE: each rule blocks independently", () => {
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, outOfRangePct24h: 20 }, RR_CFG)), ["RR1 out-of-range"]);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, trendSlopePctPerHour: 1.5 }, RR_CFG)), ["RR2 trend green"]);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, trendSlopePctPerHour: -1.5 }, RR_CFG)), ["RR2 trend green"], "downtrends block too");
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, outOfRangePct24h: 20 }, RR_CFG)), [
+    "RR1 out-of-range",
+  ]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, trendSlopePctPerHour: 1.5 }, RR_CFG)), [
+    "RR2 trend green",
+  ]);
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, trendSlopePctPerHour: -1.5 }, RR_CFG)),
+    ["RR2 trend green"],
+    "downtrends block too",
+  );
   assert.deepEqual(
     rrFailing(evaluateRerangeRules({ ...RR_PASSING, lastRerangeAtMs: RR_PASSING.nowMs - 47 * HOUR }, RR_CFG)),
     ["RR3 dwell"],
   );
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, lastRerangeAtMs: RR_PASSING.nowMs - 48 * HOUR }, RR_CFG)), []);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, reranges30d: 4 }, RR_CFG)), ["RR4 budget"]);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, inventoryCostQuote: 5.01 }, RR_CFG)), ["RR5 inventory"]);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, haltedNow: true }, RR_CFG)), ["RR6 not near halt"]);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, pendingPairCount: 1 }, RR_CFG)), ["RR6 not near halt"]);
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, lastRerangeAtMs: RR_PASSING.nowMs - 48 * HOUR }, RR_CFG)),
+    [],
+  );
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, reranges30d: 4 }, RR_CFG)), [
+    "RR4 budget",
+  ]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, inventoryCostQuote: 5.01 }, RR_CFG)), [
+    "RR5 inventory",
+  ]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, haltedNow: true }, RR_CFG)), [
+    "RR6 not near halt",
+  ]);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, pendingPairCount: 1 }, RR_CFG)), [
+    "RR6 not near halt",
+  ]);
 });
 
 test("RERANGE: near-halt unrealized loss blocks — a drifted range with heavy inventory is a trend symptom", () => {
   // 40% of maxUnrealizedLossQuote 30 = -12. At or beyond blocks; above passes.
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -12 }, RR_CFG)), ["RR6 not near halt"]);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -11.99 }, RR_CFG)), []);
+  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -12 }, RR_CFG)), [
+    "RR6 not near halt",
+  ]);
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -11.99 }, RR_CFG)),
+    [],
+  );
   const blocked = evaluateRerangeRules({ ...RR_PASSING, unrealizedPnlQuote: -20 }, RR_CFG);
   assert.ok(blocked.find((r) => r.name === "RR6 not near halt")!.detail.includes("TREND symptom"));
 });
@@ -206,12 +230,18 @@ function scheduler(nextOutcome: () => ScanOutcome | Promise<ScanOutcome>, nowFn:
 }
 
 test("scheduler: all rules pass -> one rotation request with the scan's range and snapshot", async () => {
-  const { s, rotations, events } = scheduler(() => outcome({}), () => PASSING.nowMs);
+  const { s, rotations, events } = scheduler(
+    () => outcome({}),
+    () => PASSING.nowMs,
+  );
   await s.tick();
   assert.deepEqual(rotations, [
     { kind: "rotate", toSymbol: "SOLUSDT", lowerBound: 100, upperBound: 140, scanTs: PASSING.nowMs },
   ]);
-  assert.ok(events.some((e) => e.includes("ROTATE to SOLUSDT")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("ROTATE to SOLUSDT")),
+    events.join("|"),
+  );
 });
 
 test("scheduler: every stay is logged with its snapshot id and blockers", async () => {
@@ -241,7 +271,10 @@ test("scheduler (13.3): rotation says stay but the rerange checklist passes -> R
   assert.deepEqual(rotations, [
     { kind: "rerange", toSymbol: "LINKUSDT", lowerBound: 90, upperBound: 120, scanTs: PASSING.nowMs },
   ]);
-  assert.ok(events.some((e) => e.includes("RERANGE LINKUSDT")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("RERANGE LINKUSDT")),
+    events.join("|"),
+  );
 });
 
 test("scheduler (13.3): rotation beats rerange when BOTH pass — a better pair beats a better range", async () => {
@@ -271,7 +304,10 @@ test("scheduler (13.3): a blocked rerange stays put and logs the blockers", asyn
   );
   await s.tick();
   assert.equal(rotations.length, 0, "never re-range into a trend");
-  assert.ok(events.some((e) => e.includes("stay on LINKUSDT")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("stay on LINKUSDT")),
+    events.join("|"),
+  );
 });
 
 test("scheduler: escalation alerts once per 24h while R1 held >= 72h but blocked", async () => {
@@ -314,7 +350,10 @@ test("firstScanDelayMs: honors persisted scans so restarts never push scans fore
 });
 
 test("scheduler: statusLine shows the next scan and the last decision", async () => {
-  const { s } = scheduler(() => outcome({ inputs: { unhealthy: false, streakMs: 0 } }), () => PASSING.nowMs);
+  const { s } = scheduler(
+    () => outcome({ inputs: { unhealthy: false, streakMs: 0 } }),
+    () => PASSING.nowMs,
+  );
   assert.equal(s.statusLine(), null, "no line before start()");
   await s.tick();
   const line = s.statusLine();
@@ -345,7 +384,10 @@ test("scheduler: start() runs an overdue first scan immediately, then keeps the 
     await new Promise((r) => setTimeout(r, 2));
   }
   assert.ok(Date.now() - t0 < 3_000, "an overdue scan fires immediately, not one 7.2s interval later");
-  assert.ok(events.some((e) => e.includes("first scan")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("first scan")),
+    events.join("|"),
+  );
 });
 
 test("scheduler: a failed scan is logged and the engine keeps running", async () => {
@@ -355,5 +397,8 @@ test("scheduler: a failed scan is logged and the engine keeps running", async ()
   );
   await s.tick();
   assert.equal(rotations.length, 0);
-  assert.ok(events.some((e) => e.includes("scan failed: HTTP 451")), events.join("|"));
+  assert.ok(
+    events.some((e) => e.includes("scan failed: HTTP 451")),
+    events.join("|"),
+  );
 });

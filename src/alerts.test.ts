@@ -30,7 +30,11 @@ test("HTTP failure returns false and the event never contains the token", async 
   const { fetchFn } = mockFetch(403);
   const events: string[] = [];
   const alerts = new TelegramAlerts({
-    enabled: true, botToken: TOKEN, chatId: "777", fetchFn, onEvent: (m) => events.push(m),
+    enabled: true,
+    botToken: TOKEN,
+    chatId: "777",
+    fetchFn,
+    onEvent: (m) => events.push(m),
   });
   assert.equal(await alerts.send("x"), false);
   assert.equal(events.length, 1);
@@ -42,7 +46,11 @@ test("network failure is swallowed — never throws, never crashes the engine", 
   const { fetchFn } = mockFetch("throw");
   const events: string[] = [];
   const alerts = new TelegramAlerts({
-    enabled: true, botToken: TOKEN, chatId: "777", fetchFn, onEvent: (m) => events.push(m),
+    enabled: true,
+    botToken: TOKEN,
+    chatId: "777",
+    fetchFn,
+    onEvent: (m) => events.push(m),
   });
   assert.equal(await alerts.send("x"), false);
   assert.ok(!events[0]!.includes(TOKEN));
@@ -58,8 +66,15 @@ test("retry: network outage during the alert is survived — delivered when it r
   const events: string[] = [];
   const slept: number[] = [];
   const alerts = new TelegramAlerts({
-    enabled: true, botToken: TOKEN, chatId: "777", fetchFn, onEvent: (m) => events.push(m),
-    retryDelaysMs: [10, 20, 30], sleepFn: async (ms) => { slept.push(ms); },
+    enabled: true,
+    botToken: TOKEN,
+    chatId: "777",
+    fetchFn,
+    onEvent: (m) => events.push(m),
+    retryDelaysMs: [10, 20, 30],
+    sleepFn: async (ms) => {
+      slept.push(ms);
+    },
   });
   assert.equal(await alerts.send("HARD HALT: stale data"), true);
   assert.equal(attempt, 3);
@@ -70,8 +85,12 @@ test("retry: network outage during the alert is survived — delivered when it r
 test("retry: permanent HTTP errors (bad token/chat) are never retried", async () => {
   const { fetchFn, calls } = mockFetch(403);
   const alerts = new TelegramAlerts({
-    enabled: true, botToken: TOKEN, chatId: "777", fetchFn,
-    retryDelaysMs: [10, 10], sleepFn: async () => {},
+    enabled: true,
+    botToken: TOKEN,
+    chatId: "777",
+    fetchFn,
+    retryDelaysMs: [10, 10],
+    sleepFn: async () => {},
   });
   assert.equal(await alerts.send("x"), false);
   assert.equal(calls.length, 1, "403 is permanent — one attempt only");
@@ -80,8 +99,12 @@ test("retry: permanent HTTP errors (bad token/chat) are never retried", async ()
 test("retry: exhausting the schedule returns false without throwing", async () => {
   const { fetchFn } = mockFetch("throw");
   const alerts = new TelegramAlerts({
-    enabled: true, botToken: TOKEN, chatId: "777", fetchFn,
-    retryDelaysMs: [1, 1], sleepFn: async () => {},
+    enabled: true,
+    botToken: TOKEN,
+    chatId: "777",
+    fetchFn,
+    retryDelaysMs: [1, 1],
+    sleepFn: async () => {},
   });
   assert.equal(await alerts.send("x"), false);
 });

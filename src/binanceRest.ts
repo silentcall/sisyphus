@@ -29,7 +29,9 @@ export class BinanceApiError extends Error {
   readonly binanceCode: number | null;
   readonly path: string;
   constructor(status: number, binanceCode: number | null, detail: string, path: string) {
-    super(`Binance HTTP ${status}${binanceCode !== null ? ` (code ${binanceCode})` : ""} on ${path}: ${detail}`);
+    super(
+      `Binance HTTP ${status}${binanceCode !== null ? ` (code ${binanceCode})` : ""} on ${path}: ${detail}`,
+    );
     this.name = "BinanceApiError";
     this.status = status;
     this.binanceCode = binanceCode;
@@ -119,7 +121,12 @@ export class BinanceRest {
     return this.publicGet("/api/v3/klines", { symbol, interval, limit, endTime });
   }
 
-  async #request(method: string, path: string, params: RequestParams | undefined, auth: AuthLevel): Promise<unknown> {
+  async #request(
+    method: string,
+    path: string,
+    params: RequestParams | undefined,
+    auth: AuthLevel,
+  ): Promise<unknown> {
     if (this.#banned) {
       throw new BinanceHaltError(
         "refusing request: this client saw HTTP 418 (IP auto-ban) earlier; manual restart required",
@@ -142,7 +149,8 @@ export class BinanceRest {
       if (auth !== "none") headers["X-MBX-APIKEY"] = this.#apiKey;
 
       const retryTransient = async (detail: string): Promise<"retry"> => {
-        if (attempt === this.#maxAttempts) throw new BinanceApiError(0, null, `${detail}; gave up after ${attempt} attempts`, path);
+        if (attempt === this.#maxAttempts)
+          throw new BinanceApiError(0, null, `${detail}; gave up after ${attempt} attempts`, path);
         await this.#sleepFn(this.#backoffBaseMs * 2 ** (attempt - 1) * (0.5 + this.#randomFn() * 0.5));
         return "retry";
       };
@@ -198,7 +206,10 @@ export class BinanceRest {
       }
 
       if (!res.ok) {
-        const rec = (typeof body === "object" && body !== null ? body : {}) as { code?: unknown; msg?: unknown };
+        const rec = (typeof body === "object" && body !== null ? body : {}) as {
+          code?: unknown;
+          msg?: unknown;
+        };
         const code = typeof rec.code === "number" ? rec.code : null;
         const detail = typeof rec.msg === "string" ? rec.msg : text.slice(0, 200);
         // -1021: local clock outside recvWindow of server time. #nowFn() is

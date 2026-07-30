@@ -10,7 +10,11 @@
  * banked high-water mark produce a negative excess and bank nothing — the
  * ledger is monotonic, banked money never flows back into trading.
  */
-export function bankableAmount(lifetimeNetQuote: number, bankedQuote: number, thresholdQuote: number): number {
+export function bankableAmount(
+  lifetimeNetQuote: number,
+  bankedQuote: number,
+  thresholdQuote: number,
+): number {
   const excess = lifetimeNetQuote - bankedQuote;
   // 1e-9 tolerance: PnL sums carry float noise and the threshold must not be
   // missed by a nano-cent (23.4 - 13.4 = 9.999999999999998).

@@ -1,7 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { outOfRangePct, gateRedPct, evaluateHealth, emaSlopePctPerHour, type HealthInputs } from "./health.js";
+import {
+  outOfRangePct,
+  gateRedPct,
+  evaluateHealth,
+  emaSlopePctPerHour,
+  type HealthInputs,
+} from "./health.js";
 
 const HOUR = 3_600_000;
 
@@ -40,7 +46,11 @@ test("emaSlopePctPerHour (13.3): flat market ~0, steady trend exceeds the gate t
   const down = emaSlopePctPerHour(trend.slice().reverse(), 200);
   assert.ok(down < -0.8, `downtrend slope ${down} must be symmetric`);
 
-  assert.equal(emaSlopePctPerHour(trend.slice(0, 100), 200), 0, "shorter than emaPeriod+60: no verdict, returns 0");
+  assert.equal(
+    emaSlopePctPerHour(trend.slice(0, 100), 200),
+    0,
+    "shorter than emaPeriod+60: no verdict, returns 0",
+  );
 });
 
 test("outOfRangePct counts closes strictly outside the bounds", () => {
@@ -53,7 +63,17 @@ test("gateRedPct integrates red time from transitions, seeding from before the w
   const w0 = 0;
   const now = 24 * HOUR;
   // red from before the window until hour 6, then green.
-  assert.equal(gateRedPct([{ ts: -HOUR, red: true }, { ts: 6 * HOUR, red: false }], w0, now), 25);
+  assert.equal(
+    gateRedPct(
+      [
+        { ts: -HOUR, red: true },
+        { ts: 6 * HOUR, red: false },
+      ],
+      w0,
+      now,
+    ),
+    25,
+  );
   // no transitions -> unknown initial state counts green.
   assert.equal(gateRedPct([], w0, now), 0);
   // red for the last 6h, still red now.
@@ -62,8 +82,10 @@ test("gateRedPct integrates red time from transitions, seeding from before the w
   assert.equal(
     gateRedPct(
       [
-        { ts: 0, red: true }, { ts: HOUR, red: false },
-        { ts: 2 * HOUR, red: true }, { ts: 3 * HOUR, red: false },
+        { ts: 0, red: true },
+        { ts: HOUR, red: false },
+        { ts: 2 * HOUR, red: true },
+        { ts: 3 * HOUR, red: false },
       ],
       w0,
       now,
@@ -129,5 +151,8 @@ test("multiple rules can fire together, each with its own line", () => {
     cfg,
   );
   assert.equal(v.reasons.length, 3);
-  assert.deepEqual(v.reasons.map((r) => r.slice(0, 2)), ["H1", "H2", "H3"]);
+  assert.deepEqual(
+    v.reasons.map((r) => r.slice(0, 2)),
+    ["H1", "H2", "H3"],
+  );
 });

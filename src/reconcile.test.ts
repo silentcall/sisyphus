@@ -15,8 +15,7 @@ function freshStore(): GridStore {
 function fixtureExchange(orders: ExchangeOrder[]): ExchangeView {
   const byId = new Map(orders.map((o) => [o.clientOrderId, o]));
   return {
-    openOrders: async () =>
-      orders.filter((o) => o.status === "NEW" || o.status === "PARTIALLY_FILLED"),
+    openOrders: async () => orders.filter((o) => o.status === "NEW" || o.status === "PARTIALLY_FILLED"),
     queryOrder: async (id) => byId.get(id) ?? null,
   };
 }
@@ -46,9 +45,10 @@ const BASE = {
 
 test("adopts exchange orders matching our scheme that the DB never saw", async () => {
   const store = freshStore();
-  const report = await reconcile(store, fixtureExchange([
-    exchangeOrder({ clientOrderId: "g1_B_L3_lost1", orderId: 55 }),
-  ]));
+  const report = await reconcile(
+    store,
+    fixtureExchange([exchangeOrder({ clientOrderId: "g1_B_L3_lost1", orderId: 55 })]),
+  );
   assert.equal(report.ok, true);
   assert.deepEqual(report.adopted, ["g1_B_L3_lost1"]);
   const row = store.getOrder("g1_B_L3_lost1");
@@ -61,9 +61,10 @@ test("adopts exchange orders matching our scheme that the DB never saw", async (
 
 test("foreign clientOrderIds are ignored, never adopted", async () => {
   const store = freshStore();
-  const report = await reconcile(store, fixtureExchange([
-    exchangeOrder({ clientOrderId: "web_manual_trade_1" }),
-  ]));
+  const report = await reconcile(
+    store,
+    fixtureExchange([exchangeOrder({ clientOrderId: "web_manual_trade_1" })]),
+  );
   assert.equal(report.ok, true);
   assert.deepEqual(report.ignoredForeign, ["web_manual_trade_1"]);
   assert.equal(store.getOrder("web_manual_trade_1"), undefined);
@@ -84,9 +85,10 @@ test("PENDING_NEW with no exchange record closes as never-placed", async () => {
 test("PENDING_NEW that DID reach the exchange is synced, not closed", async () => {
   const store = freshStore();
   store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_crash2" });
-  const report = await reconcile(store, fixtureExchange([
-    exchangeOrder({ clientOrderId: "g1_B_L3_crash2", orderId: 77 }),
-  ]));
+  const report = await reconcile(
+    store,
+    fixtureExchange([exchangeOrder({ clientOrderId: "g1_B_L3_crash2", orderId: 77 })]),
+  );
   assert.equal(report.ok, true);
   assert.deepEqual(report.synced, ["g1_B_L3_crash2"]);
   const row = store.getOrder("g1_B_L3_crash2")!;
@@ -99,12 +101,18 @@ test("fill missed while down is reported for retroactive replace-on-fill", async
   const store = freshStore();
   store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_fill1" });
   store.ackOrder("g1_B_L3_fill1", 88);
-  const report = await reconcile(store, fixtureExchange([
-    exchangeOrder({
-      clientOrderId: "g1_B_L3_fill1", orderId: 88,
-      status: "FILLED", executedQty: "0.00016", cummulativeQuoteQty: "8.48",
-    }),
-  ]));
+  const report = await reconcile(
+    store,
+    fixtureExchange([
+      exchangeOrder({
+        clientOrderId: "g1_B_L3_fill1",
+        orderId: 88,
+        status: "FILLED",
+        executedQty: "0.00016",
+        cummulativeQuoteQty: "8.48",
+      }),
+    ]),
+  );
   assert.equal(report.ok, true);
   assert.equal(report.missedFills.length, 1);
   const miss = report.missedFills[0]!;
@@ -119,12 +127,18 @@ test("cancel-after-partial-fill reports the actually-filled quantity for pairing
   const store = freshStore();
   store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_part1" });
   store.ackOrder("g1_B_L3_part1", 89);
-  const report = await reconcile(store, fixtureExchange([
-    exchangeOrder({
-      clientOrderId: "g1_B_L3_part1", orderId: 89,
-      status: "CANCELED", executedQty: "0.00008", cummulativeQuoteQty: "4.24",
-    }),
-  ]));
+  const report = await reconcile(
+    store,
+    fixtureExchange([
+      exchangeOrder({
+        clientOrderId: "g1_B_L3_part1",
+        orderId: 89,
+        status: "CANCELED",
+        executedQty: "0.00008",
+        cummulativeQuoteQty: "4.24",
+      }),
+    ]),
+  );
   assert.equal(report.ok, true);
   assert.equal(report.missedFills.length, 1);
   assert.equal(report.missedFills[0]!.executedQty, "0.00008");
@@ -148,9 +162,10 @@ test("locally-terminal order shown open on the exchange -> unresolved, halt", as
   store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_dead1" });
   store.ackOrder("g1_B_L3_dead1", 91);
   store.closeOrder("g1_B_L3_dead1", "CANCELED");
-  const report = await reconcile(store, fixtureExchange([
-    exchangeOrder({ clientOrderId: "g1_B_L3_dead1", orderId: 91, status: "NEW" }),
-  ]));
+  const report = await reconcile(
+    store,
+    fixtureExchange([exchangeOrder({ clientOrderId: "g1_B_L3_dead1", orderId: 91, status: "NEW" })]),
+  );
   assert.equal(report.ok, false);
   assert.ok(report.unresolved[0]!.includes("terminal"));
   store.close();
@@ -160,12 +175,18 @@ test("open-order drift (status/qty) is synced from the exchange", async () => {
   const store = freshStore();
   store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_drift1" });
   store.ackOrder("g1_B_L3_drift1", 92);
-  const report = await reconcile(store, fixtureExchange([
-    exchangeOrder({
-      clientOrderId: "g1_B_L3_drift1", orderId: 92,
-      status: "PARTIALLY_FILLED", executedQty: "0.00008", cummulativeQuoteQty: "4.24",
-    }),
-  ]));
+  const report = await reconcile(
+    store,
+    fixtureExchange([
+      exchangeOrder({
+        clientOrderId: "g1_B_L3_drift1",
+        orderId: 92,
+        status: "PARTIALLY_FILLED",
+        executedQty: "0.00008",
+        cummulativeQuoteQty: "4.24",
+      }),
+    ]),
+  );
   assert.equal(report.ok, true);
   assert.deepEqual(report.synced, ["g1_B_L3_drift1"]);
   const row = store.getOrder("g1_B_L3_drift1")!;

@@ -110,7 +110,11 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   io.out("GridBot setup — answers in [brackets] are defaults, Enter accepts them.\n");
 
   // --- environment / mode ---
-  const useTestnet = await askBool(io, "Use the Binance Spot TESTNET (strongly recommended until validation passes)", true);
+  const useTestnet = await askBool(
+    io,
+    "Use the Binance Spot TESTNET (strongly recommended until validation passes)",
+    true,
+  );
   if (!useTestnet) {
     io.out("\n  LIVE trading uses real money. The spec's validation gates (BUILD_SPEC.md");
     io.out("  Section 9) require testnet + shadow phases to pass FIRST.");
@@ -120,7 +124,11 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
       return { status: "aborted", reason: "live trading not confirmed" };
     }
   }
-  const shadowMode = await askBool(io, "Shadow mode (full engine on live data, but NO orders are placed)", false);
+  const shadowMode = await askBool(
+    io,
+    "Shadow mode (full engine on live data, but NO orders are placed)",
+    false,
+  );
 
   // Existing config: its unasked keys are preserved on rewrite, and its symbol
   // guards against the config-only "pair switch" that startup would refuse.
@@ -155,7 +163,9 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   try {
     const mid = await io.fetchMid(symbol, useTestnet);
     suggested = suggestBounds(mid);
-    io.out(`\ncurrent ${symbol} price: ${mid.toFixed(2)} — suggested range ±5%: [${suggested.lower}, ${suggested.upper}]`);
+    io.out(
+      `\ncurrent ${symbol} price: ${mid.toFixed(2)} — suggested range ±5%: [${suggested.lower}, ${suggested.upper}]`,
+    );
   } catch {
     io.out("\n(could not fetch the current price — enter bounds manually)");
   }
@@ -185,8 +195,16 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   // staleDataHaltSec, ...) are carried over from the existing file, never
   // silently dropped by a rewrite.
   const asked = {
-    useTestnet, shadowMode, symbol, lowerBound, upperBound,
-    numGrids, quotePerOrder, totalQuoteCapital, feePctPerSide, telegramEnabled,
+    useTestnet,
+    shadowMode,
+    symbol,
+    lowerBound,
+    upperBound,
+    numGrids,
+    quotePerOrder,
+    totalQuoteCapital,
+    feePctPerSide,
+    telegramEnabled,
   };
   const carried = Object.keys(existing).filter((k) => !(k in asked));
   const rawConfig: Record<string, unknown> = { ...existing, ...asked };
@@ -209,9 +227,11 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   }
   let env: EnvValues | null = null;
   if (writeEnv) {
-    io.out(shadowMode
-      ? "\nShadow mode places no orders — dummy values are fine here."
-      : `\n${useTestnet ? "Testnet keys: https://testnet.binance.vision" : "LIVE keys: spot-only, withdrawals DISABLED, IP-whitelisted (see README)"}`);
+    io.out(
+      shadowMode
+        ? "\nShadow mode places no orders — dummy values are fine here."
+        : `\n${useTestnet ? "Testnet keys: https://testnet.binance.vision" : "LIVE keys: spot-only, withdrawals DISABLED, IP-whitelisted (see README)"}`,
+    );
     const apiKey = await io.askSecret("Binance API key (input hidden): ");
     const apiSecret = await io.askSecret("Binance API secret (input hidden): ");
     if (!apiKey || !apiSecret) {
@@ -228,9 +248,13 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   if (env) io.writeFile(".env", renderEnv(env), 0o600);
 
   const mode = shadowMode ? "SHADOW" : useTestnet ? "TESTNET" : "LIVE";
-  io.out(`\nwritten: gridbot.config.json (fingerprint ${fingerprint})${env ? " and .env (0600, secrets hidden)" : ""}`);
+  io.out(
+    `\nwritten: gridbot.config.json (fingerprint ${fingerprint})${env ? " and .env (0600, secrets hidden)" : ""}`,
+  );
   if (carried.length > 0) io.out(`kept existing keys the wizard doesn't ask about: ${carried.join(", ")}`);
-  io.out(`mode ${mode} · ${symbol} · range [${lowerBound}, ${upperBound}] · ${numGrids} grids x ${quotePerOrder} USDT · cap ${totalQuoteCapital}`);
+  io.out(
+    `mode ${mode} · ${symbol} · range [${lowerBound}, ${upperBound}] · ${numGrids} grids x ${quotePerOrder} USDT · cap ${totalQuoteCapital}`,
+  );
   io.out("\nstart the bot with: npm start");
   return { status: "written", fingerprint, envWritten: env !== null };
 }
@@ -301,8 +325,7 @@ async function main(): Promise<void> {
   process.exit(result.status === "written" ? 0 : 1);
 }
 
-const runDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (runDirectly) {
   main().catch((e: unknown) => {

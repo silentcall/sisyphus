@@ -155,7 +155,7 @@ export class RegimeGate {
         if (Math.abs(slopePctPerHour) > cfg.emaSlopeMaxPct) {
           reasons.push(
             `trend: EMA(${cfg.emaPeriod}) slope ${slopePctPerHour >= 0 ? "+" : ""}${slopePctPerHour.toFixed(2)}%/h ` +
-            `exceeds ±${cfg.emaSlopeMaxPct}%/h`,
+              `exceeds ±${cfg.emaSlopeMaxPct}%/h`,
           );
         }
       }

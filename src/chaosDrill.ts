@@ -29,7 +29,12 @@ import { GridStore } from "./state.js";
 import { FileLogger } from "./logger.js";
 
 export type KillWindow = "mid-order" | "mid-reconcile" | "mid-rotation" | "mid-rerange";
-export const ALL_WINDOWS: readonly KillWindow[] = ["mid-order", "mid-reconcile", "mid-rotation", "mid-rerange"];
+export const ALL_WINDOWS: readonly KillWindow[] = [
+  "mid-order",
+  "mid-reconcile",
+  "mid-rotation",
+  "mid-rerange",
+];
 
 /** Stdout markers the drill keys off — each is a line the bot/rotate CLI
  *  already prints; the drill adds no instrumentation to production code. */
@@ -53,7 +58,8 @@ export const MARKERS = {
 /** null = safe to drill; otherwise the reason to refuse. */
 export function drillRefusal(config: Pick<GridBotConfig, "useTestnet" | "shadowMode">): string | null {
   if (!config.useTestnet) return "chaos drills run ONLY against testnet — useTestnet is false";
-  if (config.shadowMode) return "shadowMode places no real orders — there is nothing to reconcile; drill on testnet instead";
+  if (config.shadowMode)
+    return "shadowMode places no real orders — there is nothing to reconcile; drill on testnet instead";
   return null;
 }
 
@@ -90,7 +96,8 @@ export interface DrillResult {
   detail: string;
 }
 
-type WaitOutcome = { kind: "matched"; line: string } | { kind: "exited"; code: number | null } | { kind: "timeout" };
+type WaitOutcome =
+  { kind: "matched"; line: string } | { kind: "exited"; code: number | null } | { kind: "timeout" };
 
 /** Resolves on the first line matching re, or process exit, or timeout. */
 export function waitForLine(proc: DrillProc, re: RegExp, timeoutMs: number): Promise<WaitOutcome> {
@@ -114,7 +121,11 @@ export function waitForLine(proc: DrillProc, re: RegExp, timeoutMs: number): Pro
 
 /** Restart the bot after a kill and assert its own startup reconcile passes.
  *  Green = the headless-ready marker; the bot is then stopped gracefully. */
-async function assertCleanRestart(deps: DrillDeps, window: KillWindow, killDetail: string): Promise<DrillResult> {
+async function assertCleanRestart(
+  deps: DrillDeps,
+  window: KillWindow,
+  killDetail: string,
+): Promise<DrillResult> {
   const bot = deps.spawnBot();
   const refused: string[] = [];
   bot.onLine((line) => {
@@ -124,7 +135,11 @@ async function assertCleanRestart(deps: DrillDeps, window: KillWindow, killDetai
   if (outcome.kind === "matched") {
     bot.kill("SIGTERM");
     await bot.exited;
-    return { window, green: true, detail: `${killDetail}; restart reconciled clean and reached running state` };
+    return {
+      window,
+      green: true,
+      detail: `${killDetail}; restart reconciled clean and reached running state`,
+    };
   }
   bot.kill("SIGKILL");
   await bot.exited;
@@ -142,7 +157,10 @@ async function botWindowDrill(deps: DrillDeps, window: KillWindow, marker: RegEx
   if (outcome.kind !== "matched") {
     bot.kill("SIGKILL");
     await bot.exited;
-    const why = outcome.kind === "exited" ? `bot exited (code ${outcome.code}) before the window` : `window not reached within ${deps.markerTimeoutMs}ms (gate red?)`;
+    const why =
+      outcome.kind === "exited"
+        ? `bot exited (code ${outcome.code}) before the window`
+        : `window not reached within ${deps.markerTimeoutMs}ms (gate red?)`;
     return { window, green: false, detail: why };
   }
   await deps.sleep(deps.random() * 150); // vary the exact kill point inside the window
@@ -156,7 +174,8 @@ async function botWindowDrill(deps: DrillDeps, window: KillWindow, marker: RegEx
 async function rotateWindowDrill(deps: DrillDeps, window: KillWindow, marker: RegExp): Promise<DrillResult> {
   const scan = deps.spawnScan();
   const scanCode = await scan.exited;
-  if (scanCode !== 0) return { window, green: false, detail: `scan failed (code ${scanCode}) — re-range has no fresh target` };
+  if (scanCode !== 0)
+    return { window, green: false, detail: `scan failed (code ${scanCode}) — re-range has no fresh target` };
 
   // rotate refuses on a fresh heartbeat; the bot we stopped wrote one <90s ago.
   while (deps.heartbeatAgeMs() < 95_000) {
@@ -169,7 +188,10 @@ async function rotateWindowDrill(deps: DrillDeps, window: KillWindow, marker: Re
   if (outcome.kind !== "matched") {
     rotate.kill("SIGKILL");
     await rotate.exited;
-    const why = outcome.kind === "exited" ? `rotate exited (code ${outcome.code}) before the window` : `window not reached within ${deps.markerTimeoutMs}ms`;
+    const why =
+      outcome.kind === "exited"
+        ? `rotate exited (code ${outcome.code}) before the window`
+        : `window not reached within ${deps.markerTimeoutMs}ms`;
     return { window, green: false, detail: why };
   }
   await deps.sleep(deps.random() * 100);
@@ -207,7 +229,11 @@ export async function runDrill(window: KillWindow, deps: DrillDeps): Promise<Dri
 }
 
 /** Run the window list `count` times; every result becomes an events row. */
-export async function runDrillSeries(windows: readonly KillWindow[], count: number, deps: DrillDeps): Promise<DrillResult[]> {
+export async function runDrillSeries(
+  windows: readonly KillWindow[],
+  count: number,
+  deps: DrillDeps,
+): Promise<DrillResult[]> {
   const results: DrillResult[] = [];
   const total = windows.length * count;
   for (let pass = 0; pass < count; pass++) {
@@ -283,7 +309,12 @@ async function main(): Promise<void> {
     spawnBot: () => realProc(process.execPath, ["--env-file-if-exists=.env", "dist/index.js"]),
     spawnScan: () => realProc(process.execPath, ["--env-file-if-exists=.env", "dist/scan.js"]),
     // The confirm prompt wants the target symbol; a re-range keeps the incumbent.
-    spawnRotate: (a) => realProc(process.execPath, ["--env-file-if-exists=.env", "dist/rotate.js", ...a], loadConfigFile().symbol),
+    spawnRotate: (a) =>
+      realProc(
+        process.execPath,
+        ["--env-file-if-exists=.env", "dist/rotate.js", ...a],
+        loadConfigFile().symbol,
+      ),
     rotationPending: () => Boolean(store.getMeta("rotationState")),
     heartbeatAgeMs,
     addEvent: (m) => store.addEvent("chaos", m),

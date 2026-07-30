@@ -60,7 +60,9 @@ export function parseMatrix(text: string): LabVariant[] {
   return raw.map((entry, idx) => {
     const e = entry as { label?: unknown; overrides?: unknown };
     if (typeof e.label !== "string" || !/^[a-z0-9-]{1,24}$/.test(e.label)) {
-      throw new Error(`matrix entry ${idx}: label must be kebab-case [a-z0-9-], max 24 chars (it names the DB file)`);
+      throw new Error(
+        `matrix entry ${idx}: label must be kebab-case [a-z0-9-], max 24 chars (it names the DB file)`,
+      );
     }
     if (seen.has(e.label)) throw new Error(`duplicate label "${e.label}"`);
     seen.add(e.label);
@@ -86,9 +88,7 @@ export function variantConfig(baseRaw: Record<string, unknown>, v: LabVariant): 
 }
 
 export function shadowDbPath(label: string, useTestnet: boolean): string {
-  return useTestnet
-    ? `gridbot.shadow.${label}.db`
-    : `gridbot.shadow.${label}.live.db`;
+  return useTestnet ? `gridbot.shadow.${label}.db` : `gridbot.shadow.${label}.live.db`;
 }
 
 // ---------------------------------------------------------------------------
@@ -131,7 +131,7 @@ export function createInstances(opts: {
         store.close();
         throw new Error(
           `variant "${v.label}": existing DB was recorded under useTestnet=${String(previousUseTestnet)}, ` +
-          `this run resolves to useTestnet=${config.useTestnet} — pick a different label or remove the DB file`,
+            `this run resolves to useTestnet=${config.useTestnet} — pick a different label or remove the DB file`,
         );
       }
     }
@@ -235,7 +235,9 @@ export async function runLab(matrixPath: string, opts: RunLabOptions = {}): Prom
   const baseCfg = buildConfig({ ...effectiveRaw, shadowMode: true, autopilotEnabled: false });
 
   if (opts.liveData) {
-    console.log("[lab] LIVE MARKET DATA (mainnet prices) — fills are still 100% simulated, no real orders will ever be placed");
+    console.log(
+      "[lab] LIVE MARKET DATA (mainnet prices) — fills are still 100% simulated, no real orders will ever be placed",
+    );
   }
 
   const rest = new BinanceRest({ apiKey: "", apiSecret: "", useTestnet: baseCfg.useTestnet });
@@ -254,7 +256,10 @@ export async function runLab(matrixPath: string, opts: RunLabOptions = {}): Prom
   };
 
   const instances = createInstances({
-    variants, baseRaw: effectiveRaw, filters, seedCandles,
+    variants,
+    baseRaw: effectiveRaw,
+    filters,
+    seedCandles,
     onEvent: (label, kind, message) => logger.line(`lab:${label}`, `${kind}: ${message}`),
   });
   for (const i of instances) await i.engine.start(Number(book.bidPrice), Number(book.askPrice));
@@ -279,13 +284,17 @@ export async function runLab(matrixPath: string, opts: RunLabOptions = {}): Prom
     onEvent: (m) => logger.line("lab:ws", m),
   });
   market.start();
-  out(`running ${instances.length} shadow variant(s) on ${baseCfg.symbol}: ${instances.map((i) => i.label).join(", ")}`);
+  out(
+    `running ${instances.length} shadow variant(s) on ${baseCfg.symbol}: ${instances.map((i) => i.label).join(", ")}`,
+  );
   out("Ctrl+C stops the lab; npm run lab -- --report compares variants");
 
   const status = setInterval(() => {
     for (const i of instances) {
       const all = i.store.realizedSince(0);
-      out(`${i.label}: cycles ${all.cycles} net ${all.pnlQuote.toFixed(4)} | resting ${i.gateway.openCount}${i.engine.halted ? " | HALTED" : ""}`);
+      out(
+        `${i.label}: cycles ${all.cycles} net ${all.pnlQuote.toFixed(4)} | resting ${i.gateway.openCount}${i.engine.halted ? " | HALTED" : ""}`,
+      );
     }
   }, 60_000);
   status.unref();
@@ -303,7 +312,12 @@ export interface LabReportOptions {
   directory?: string;
   nowMs?: number;
   restFactory?: (useTestnet: boolean) => BinanceRest;
-  fetchKlines?: (rest: BinanceRest, symbol: string, dayStartMs: number, dayEndMs: number) => Promise<DayKline[]>;
+  fetchKlines?: (
+    rest: BinanceRest,
+    symbol: string,
+    dayStartMs: number,
+    dayEndMs: number,
+  ) => Promise<DayKline[]>;
   log?: (message: string) => void;
 }
 
@@ -325,15 +339,17 @@ export async function labReport(opts: LabReportOptions = {}): Promise<void> {
     return c;
   };
   const cache = new Map<string, Promise<DayKline[]>>();
-  const cachedKlines = (useTestnet: boolean) => (symbol: string, s: number, e: number): Promise<DayKline[]> => {
-    const key = `${useTestnet}:${symbol}:${s}:${e}`;
-    let hit = cache.get(key);
-    if (!hit) {
-      hit = (opts.fetchKlines ?? fetchDayKlines)(restFor(useTestnet), symbol, s, e);
-      cache.set(key, hit);
-    }
-    return hit;
-  };
+  const cachedKlines =
+    (useTestnet: boolean) =>
+    (symbol: string, s: number, e: number): Promise<DayKline[]> => {
+      const key = `${useTestnet}:${symbol}:${s}:${e}`;
+      let hit = cache.get(key);
+      if (!hit) {
+        hit = (opts.fetchKlines ?? fetchDayKlines)(restFor(useTestnet), symbol, s, e);
+        cache.set(key, hit);
+      }
+      return hit;
+    };
 
   log("=== lab comparison (shadow fills are optimistic — compare variants, never project income) ===");
   for (const f of files) {
@@ -362,7 +378,7 @@ export async function labReport(opts: LabReportOptions = {}): Promise<void> {
         const cap = r.stats.captureRatio === null ? "-" : r.stats.captureRatio.toFixed(2);
         log(
           `  ${r.day}: cycles ${r.stats.cycles}, net ${r.stats.netQuote >= 0 ? "+" : ""}${r.stats.netQuote.toFixed(4)}, ` +
-          `capture ${cap} (${r.stats.zigzagReversals} offered)`,
+            `capture ${cap} (${r.stats.zigzagReversals} offered)`,
         );
       }
     } finally {
@@ -371,19 +387,29 @@ export async function labReport(opts: LabReportOptions = {}): Promise<void> {
   }
   log(
     "\nDecision rule (12.2): adopt a variant only after it beats the incumbent's net PnL over >= 14 days" +
-    " AND >= 30 completed cycles; adoption is a manual config change.",
+      " AND >= 30 completed cycles; adoption is a manual config change.",
   );
 }
 
 /** Same chunked fetch report.ts uses (kept here to avoid exporting internals). */
-async function fetchDayKlines(rest: BinanceRest, symbol: string, dayStartMs: number, dayEndMs: number): Promise<DayKline[]> {
+async function fetchDayKlines(
+  rest: BinanceRest,
+  symbol: string,
+  dayStartMs: number,
+  dayEndMs: number,
+): Promise<DayKline[]> {
   const out: DayKline[] = [];
-  for (let cursor = dayStartMs; cursor < dayEndMs; ) {
+  for (let cursor = dayStartMs; cursor < dayEndMs;) {
     const raw = (await rest.publicGet("/api/v3/klines", {
-      symbol, interval: "1m", startTime: cursor, endTime: dayEndMs - 1, limit: 1000,
+      symbol,
+      interval: "1m",
+      startTime: cursor,
+      endTime: dayEndMs - 1,
+      limit: 1000,
     })) as [number, string, string, string, string][];
     if (!Array.isArray(raw) || raw.length === 0) break;
-    for (const k of raw) out.push({ openTime: k[0], high: Number(k[2]), low: Number(k[3]), close: Number(k[4]) });
+    for (const k of raw)
+      out.push({ openTime: k[0], high: Number(k[2]), low: Number(k[3]), close: Number(k[4]) });
     cursor = raw[raw.length - 1]![0] + 60_000;
     if (raw.length < 1000) break;
   }
@@ -414,8 +440,7 @@ async function main(): Promise<void> {
   await runLab(args.matrixPath, { liveData: args.liveData });
 }
 
-const runDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (runDirectly) {
   main().catch((e: unknown) => {
     console.error(`lab failed: ${(e as Error).message}`);

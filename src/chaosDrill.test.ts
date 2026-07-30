@@ -2,8 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  runDrill, runDrillSeries, drillRefusal, waitForLine, MARKERS, ALL_WINDOWS,
-  type DrillDeps, type DrillProc, type KillWindow,
+  runDrill,
+  runDrillSeries,
+  drillRefusal,
+  waitForLine,
+  MARKERS,
+  ALL_WINDOWS,
+  type DrillDeps,
+  type DrillProc,
+  type KillWindow,
 } from "./chaosDrill.js";
 
 // ---------------------------------------------------------------------------
@@ -112,7 +119,8 @@ function harness(opts: {
   return { deps, events, bots, scans, rotates };
 }
 
-const READY = "[gridbot] no TTY — running headless (dashboard off, events logged); Ctrl+C for graceful shutdown";
+const READY =
+  "[gridbot] no TTY — running headless (dashboard off, events logged); Ctrl+C for graceful shutdown";
 const ORDER = "[gridbot] order: BUY 0.5 @ 12.34 (L4) placed as g1B04-abc";
 const MARGIN = "[gridbot] price 12.50 inside [10, 15] with margin";
 const FLATTENED = "flattened LINKUSDT: 6 order(s) canceled";
@@ -154,10 +162,7 @@ test("waitForLine: match beats exit; exit and timeout are distinguished", async 
 
 test("mid-order green: SIGKILL at the order line, restart reaches ready and is SIGTERMed", async () => {
   const h = harness({
-    bots: [
-      () => scripted([MARGIN, READY, ORDER], "stay"),
-      () => scripted([MARGIN, READY], "stay"),
-    ],
+    bots: [() => scripted([MARGIN, READY, ORDER], "stay"), () => scripted([MARGIN, READY], "stay")],
   });
   const r = await runDrill("mid-order", h.deps);
   assert.equal(r.green, true, r.detail);
@@ -170,7 +175,10 @@ test("mid-reconcile red: restart refuses to start", async () => {
   const h = harness({
     bots: [
       () => scripted([MARGIN], "stay"),
-      () => scripted(["[gridbot] REFUSING TO START:", "reconciliation found unrepairable mismatches"], { exit: 1 }),
+      () =>
+        scripted(["[gridbot] REFUSING TO START:", "reconciliation found unrepairable mismatches"], {
+          exit: 1,
+        }),
     ],
   });
   const r = await runDrill("mid-reconcile", h.deps);
@@ -208,7 +216,8 @@ function rotateHarness(opts: {
 test("mid-rerange green: kill at reconfigure, resume completes, restart clean", async () => {
   const h = rotateHarness({
     rotate: () => scripted([FLATTENED, RECONFIGURED], "stay"),
-    resume: () => scripted(["resuming rotation LINKUSDT -> LINKUSDT from state RECONFIGURED", COMPLETE], { exit: 0 }),
+    resume: () =>
+      scripted(["resuming rotation LINKUSDT -> LINKUSDT from state RECONFIGURED", COMPLETE], { exit: 0 }),
     pendingAfterKill: true,
   });
   const r = await runDrill("mid-rerange", h.deps);
@@ -268,13 +277,17 @@ test("mid-rerange red: scan failure aborts before touching the machine", async (
 test("runDrillSeries: one events row per drill, verdicts recorded, order preserved", async () => {
   const h = harness({
     bots: [
-      () => scripted([ORDER], "stay"), () => scripted([READY], "stay"), // mid-order green
+      () => scripted([ORDER], "stay"),
+      () => scripted([READY], "stay"), // mid-order green
       () => scripted([READY], "stay"), // mid-reconcile: MARGIN never printed -> red
     ],
   });
   const windows: KillWindow[] = ["mid-order", "mid-reconcile"];
   const results = await runDrillSeries(windows, 1, h.deps);
-  assert.deepEqual(results.map((r) => r.green), [true, false]);
+  assert.deepEqual(
+    results.map((r) => r.green),
+    [true, false],
+  );
   assert.equal(h.events.length, 2);
   assert.match(h.events[0]!, /^\[drill 1\/2\] mid-order GREEN: /);
   assert.match(h.events[1]!, /^\[drill 2\/2\] mid-reconcile RED: /);
