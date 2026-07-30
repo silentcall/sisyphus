@@ -230,7 +230,7 @@ test("network error: gives up after 5 attempts, same as 429", async () => {
 
 test("-1021 (clock skew): retried like a transient error, using a fresh timestamp", async () => {
   const timestamps: number[] = [];
-  let now = 1499827319559;
+  const now = 1499827319559;
   const { client, calls } = makeMixedClient(
     [res(400, { code: -1021, msg: "Timestamp for this request was 1000ms ahead of the server time." }), res(200, { ok: true })],
     { nowFn: () => { timestamps.push(now); return now; } },

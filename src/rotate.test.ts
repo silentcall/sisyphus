@@ -70,8 +70,8 @@ test("chaos: a crash at EVERY step resumes without repeating completed steps", a
     const store = freshStore();
     const boom = new Error(`kill at ${failAt}`);
     const failing = fakeDeps(store, {
-      cancelAllOpen: async (s) => { if (failAt === "cancel") throw boom; return 1; },
-      reconcileOldSymbol: async (s) => { if (failAt === "reconcile") throw boom; return cleanReport(); },
+      cancelAllOpen: async (_s) => { if (failAt === "cancel") throw boom; return 1; },
+      reconcileOldSymbol: async (_s) => { if (failAt === "reconcile") throw boom; return cleanReport(); },
       writeConfigPatch: () => { if (failAt === "config") throw boom; },
     });
     await assert.rejects(executeRotation(failing, plan()), boom, `must throw at ${failAt}`);

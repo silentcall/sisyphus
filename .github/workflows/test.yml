@@ -17,4 +17,10 @@ jobs:
           cache: "npm"
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
       - run: npm test
+      # Advisory: a new advisory in a transitive dev dependency should be
+      # visible, but must not block a build of the trading bot itself.
+      - run: npm run audit
+        continue-on-error: true

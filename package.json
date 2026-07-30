@@ -29,6 +29,9 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "lab": "npm run build && node dist/lab.js",
     "backtest": "npm run build && node dist/backtest.js",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "audit": "npm audit",
     "rotate": "npm run build && node --env-file-if-exists=.env dist/rotate.js",
     "chaos-drill": "npm run build && node --env-file-if-exists=.env dist/chaosDrill.js"
@@ -40,11 +43,15 @@
     "ws": "8.21.0"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@types/better-sqlite3": "7.6.13",
     "@types/node": "24.13.3",
     "@types/react": "18.3.31",
     "@types/ws": "8.18.1",
-    "typescript": "5.9.3"
+    "eslint": "10.8.0",
+    "prettier": "3.9.6",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.65.0"
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true
