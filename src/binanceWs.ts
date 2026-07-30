@@ -29,6 +29,8 @@ export interface WsLike {
   send(data: string): void;
   /** WebSocket ping frame (liveness probe); real `ws` sockets have this. */
   ping?(): void;
+  /** Connection state (0 CONNECTING, 1 OPEN, 2 CLOSING, 3 CLOSED); real `ws` sockets have this. */
+  readyState?: number;
   close(): void;
   /** Immediate teardown without a close handshake; real `ws` sockets have this. */
   terminate?(): void;
@@ -102,9 +104,10 @@ abstract class ReconnectingStream {
     this.#ws?.send(data);
   }
 
-  /** Send a WebSocket ping frame (liveness probe; no-op when unsupported). */
+  /** Send a WebSocket ping frame (liveness probe; no-op when unsupported or
+   *  the socket isn't OPEN yet — `ws` throws if you ping mid-handshake). */
   protected pingFrame(): void {
-    this.#ws?.ping?.();
+    if (this.#ws?.readyState === WebSocket.OPEN) this.#ws.ping?.();
   }
 
   /** Called on any WebSocket control frame (server ping / pong reply). */

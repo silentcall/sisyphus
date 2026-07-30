@@ -22,6 +22,8 @@ class FakeWs extends EventEmitter implements WsLike {
   closedByClient = false;
   sent: string[] = [];
   pings = 0;
+  /** Mirrors real `ws` readyState (0 CONNECTING, 1 OPEN, 2 CLOSING, 3 CLOSED). */
+  readyState = 0;
   /** When true, liveness probes are answered like a live-but-quiet connection. */
   autoPong = false;
   override on(event: string, listener: (...args: unknown[]) => void): this {
@@ -37,6 +39,7 @@ class FakeWs extends EventEmitter implements WsLike {
   close(): void {
     if (this.closedByClient) return;
     this.closedByClient = true;
+    this.readyState = 3;
     queueMicrotask(() => this.emit("close"));
   }
 }
@@ -50,8 +53,13 @@ function fakeFactory(behavior: "open" | "die") {
     sockets.push(ws);
     urls.push(url);
     queueMicrotask(() => {
-      if (behavior === "open") ws.emit("open");
-      else ws.emit("close");
+      if (behavior === "open") {
+        ws.readyState = 1;
+        ws.emit("open");
+      } else {
+        ws.readyState = 3;
+        ws.emit("close");
+      }
     });
     return ws;
   };

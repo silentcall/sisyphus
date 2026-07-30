@@ -1033,3 +1033,214 @@ profit projection without its disclaimer attached in the same output; no
 auto-fetched account balance in this build (20.2's manual-input default
 stands until separately approved); no change to scanner scoring, eligibility
 floors, or range-derivation math — 20.1 is presentation only.
+
+---
+
+# Web control UI (Section 21, added 2026-07-26)
+
+## 21.0 Intent and explicit amendment to Section 7
+
+This section authorizes, by explicit operator request (2026-07-26), a
+narrow amendment to Section 7's "no inbound network surface" rule and to
+Section 5's "no runtime mutation of live-trading flags" rule. Nothing else
+in Section 7 changes: keys stay spot-only/no-withdraw/IP-whitelisted,
+credentials stay env-only, the dependency count stays capped — this section
+adds exactly one new inbound surface (a control HTTP server) and nothing
+else. Any future work broadening this beyond what's specified below needs
+the same explicit sign-off.
+
+## 21.1 Scope
+
+Reachable from the public internet. Single shared token auth. Full control:
+view live status/grid/PnL (mirrors ui.tsx), edit config (range, step,
+numGrids, quotePerOrder, capital, risk thresholds), start/stop/kill-switch
+the engine, trigger a rotation. This is materially higher risk than
+anything else in this spec — the control plane for capital now has a
+public attack surface. Treat every subsection below as a hard requirement,
+not a nice-to-have.
+
+## 21.2 Architecture — stay inside the 4-dependency lock
+
+- Server: Node's built-in `node:http`/`node:https` only — no
+  Express/Fastify/etc. Runs in-process alongside index.ts's engine loop,
+  calling the same functions ui.tsx's kill-switch and rotate.ts already
+  call — no new IPC layer, no duplicate state.
+- Frontend: a single static HTML/CSS/vanilla-JS page (no React, no
+  bundler, no build step) served by the same process. Keeps the runtime
+  dependency count at exactly four.
+- TLS: terminated by a reverse proxy (Caddy or nginx) in front of the Node
+  process, documented as an infra/README step, not new Node code or a new
+  npm dependency. The Node server binds to localhost only; the reverse
+  proxy is the only thing exposed publicly. Never hand-roll TLS/cert
+  handling in-process.
+
+## 21.3 Auth
+
+- Single shared token via env var (`WEB_CONTROL_TOKEN`), never logged,
+  never in DB, operator-generated (README: `openssl rand -hex 32`,
+  document minimum entropy).
+- Constant-time comparison (`crypto.timingSafeEqual`) — never `===` on
+  secrets.
+- On success, issue a random session id (`crypto.randomBytes`), stored
+  server-side (reuse state.ts's existing SQLite DB — no new dependency),
+  set as an HttpOnly, Secure, SameSite=Strict cookie. Short TTL (e.g. 12h),
+  sliding on activity.
+- Rate limit + lockout on failed auth attempts (in-memory counter per IP;
+  e.g. 5 attempts / 15 min lockout) — brute force against a public,
+  single-shared-token endpoint is the single biggest new risk here.
+- Every control action (config write, start/stop, kill, rotate) requires a
+  valid session AND is logged to the existing events table AND fires a
+  Telegram alert ("web UI: config changed — range X→Y", "web UI: kill
+  switch fired") — the operator must always learn a control action
+  happened, even one they didn't trigger.
+- CSRF: SameSite=Strict cookie plus a custom header check
+  (`X-Requested-With`) on all state-changing requests — no form-based POST
+  a third-party site could trigger blind.
+- **New-session alert**: every successful login fires a Telegram alert with
+  source IP and timestamp ("web UI: login from 203.0.113.7"). A stolen
+  token is only caught if the operator finds out someone used it — this is
+  the tripwire.
+
+## 21.3a Defense in depth (beyond auth) — required, not optional
+
+Auth alone is not enough for a public endpoint that can move money. Every
+item below is a hard requirement for step 42/43, not a later hardening
+pass:
+
+- **Security headers** on every response: `Content-Security-Policy`
+  (`default-src 'self'`, no inline script/style from remote origins —
+  static page is same-origin only), `X-Frame-Options: DENY` (control panel
+  must never be iframe-able — clickjacking on a kill-switch button is a
+  real attack), `X-Content-Type-Options: nosniff`,
+  `Strict-Transport-Security` (defense in depth even though TLS terminates
+  at the proxy), `Referrer-Policy: no-referrer`.
+- **No CORS**: same-origin only, no `Access-Control-Allow-Origin` header
+  ever set — nothing outside the served page may call these endpoints,
+  credentialed or not.
+- **Output encoding**: any dynamic value the static page renders (symbol,
+  PnL figures, alert text) is text-content-inserted (`textContent`, never
+  `innerHTML`) — no reflected-XSS path even though inputs are
+  operator-only.
+- **Static file serving hardened against path traversal**: resolve
+  requested paths against a fixed allowlist / `path.resolve` + prefix
+  check, never pass the raw request path to `fs.readFile`.
+- **Request size limits and timeouts**: reject oversized bodies before
+  parsing; socket/header timeouts on the raw `http` server — an
+  unauthenticated slow-request or oversized-payload flood shouldn't be
+  able to wedge the same process running the trading engine.
+- **Action-level rate limiting**, separate from login rate limiting: even
+  a valid session is capped on control-action frequency (e.g. config
+  writes, kill triggers) — limits blast radius if a session cookie itself
+  leaks, not just the token.
+- **Explicit confirm-twice on destructive actions** in the UI itself,
+  mirroring ui.tsx's kill-switch (`k` then `k` again within 3s): kill
+  switch and any capital/range change require a second explicit
+  confirmation click server-side validates, not just a JS `confirm()`
+  dialog that a scripted request could skip.
+- **Process isolation**: the bot process runs as a non-root, dedicated
+  system user; the systemd unit from step 36 sets `NoNewPrivileges=true`,
+  `ProtectSystem=strict`, `ProtectHome=true`, and a writable-path
+  allowlist limited to the DB/log/backup directories.
+- **Network-level lockdown**: firewall (ufw/iptables) permits the reverse
+  proxy's public port only; the Node process's own port is bound to
+  localhost and unreachable directly from outside, so the app-level auth
+  is never the *only* control — the proxy is also the first rate-limiting
+  and TLS layer (Caddy/nginx `limit_req`/`fail2ban` as a second, independent
+  brute-force defense outside the Node process).
+- **Generic error responses**: 4xx/5xx bodies never include stack traces,
+  file paths, or internal state — detailed errors go to `gridbot.log`
+  only, matching the existing "never log secrets, never leak internals"
+  posture from Section 7.
+
+## 21.4 Write paths — reuse, don't reimplement
+
+No new validation logic. Every write endpoint calls straight into
+existing, already-tested code:
+- Config edits → the atomic write-temp-then-rename helper (step 31),
+  through config.ts's existing validation — the endpoint returns the
+  validation error, never guesses.
+- Start/stop/kill → the same functions flatten.ts and ui.tsx's `k`
+  kill-switch already call.
+- Rotation → rotate.ts's existing procedure, unchanged.
+Grid-shape edits (range/step/numGrids) are **staged, not applied live** —
+mid-cycle mutation of these is unsafe by construction, so the UI writes
+the config and clearly states a restart is required, same as today's
+config-at-startup-only model (Section 5). Kill-switch/stop are already
+designed to be safe at any point and apply immediately.
+
+## 21.5 What this does NOT change
+
+Section 2 (locked strategy) untouched — the UI can move parameters, not
+add logic. Section 3 (regime gate / hard halts) untouched — the web UI
+cannot disable or override Layer-1/Layer-2 checks, only view their state
+and use the same kill-switch every other interface uses. No new
+market-data or signal input (Section 7's data-trust rule stands). No
+multi-user auth, no role separation — single shared token, single
+operator, matching the rest of the project's single-operator design.
+
+## 21.6 Testing requirements (extends Section 8)
+
+- Auth: reject wrong/missing token, reject expired/tampered session
+  cookie, lockout triggers after N failed attempts and clears after
+  cooldown; login fires the new-session Telegram alert.
+- CSRF: state-changing request without the custom header is rejected.
+- Security headers present on every response (assert CSP, X-Frame-Options,
+  X-Content-Type-Options, HSTS, Referrer-Policy); no
+  `Access-Control-Allow-Origin` ever set.
+- Path traversal: request for `../../.env` or similar via the static file
+  route is rejected, not served.
+- Oversized/slow request handling: body-size cap and timeout actually
+  terminate the connection rather than hang the process.
+- Action-rate-limit: rapid repeated control actions on one valid session
+  are throttled.
+- Destructive-action confirm: kill-switch and capital/range changes reject
+  a single-click request lacking the second confirmation step, server-side
+  (not just UI-level).
+- Every write endpoint round-tripped through the same validation tests as
+  its underlying function (config.ts, rotate.ts, flatten.ts) — proven not
+  to bypass existing validation.
+- Config edit for range/step/numGrids is staged not applied live, and a
+  restart is required — regression test against "changed mid-cycle."
+- Error responses: assert 4xx/5xx bodies never contain stack traces, file
+  paths, or secrets.
+
+## 21.7 Build order (extends Section 10/11.15/15/19/20)
+
+41. `webAuth.ts`: token check, session store (SQLite table reuse), rate
+    limit/lockout, CSRF header check, new-session Telegram alert + tests
+    (21.3).
+42. `webServer.ts`: `node:http` server with security headers, no-CORS
+    policy, hardened static asset serving (path-traversal-safe), body-size
+    and connection timeouts, read-only status/grid/PnL endpoints wired to
+    existing state (21.1-21.2, 21.3a).
+43. Write endpoints: config edit (staged), start/stop/kill, rotate trigger
+    — each a thin wrapper over existing functions per 21.4, plus
+    action-level rate limiting and server-side double-confirm on
+    destructive actions (21.3a), + tests.
+44. Static control page (HTML/CSS/vanilla JS) consuming 42-43's endpoints;
+    text-content-only rendering (no `innerHTML`); mobile-responsive layout
+    mirroring ui.tsx's panels; explicit two-step confirm UI for
+    kill-switch/capital/range changes.
+45. systemd hardening (`NoNewPrivileges`, `ProtectSystem=strict`,
+    `ProtectHome`, dedicated non-root user, writable-path allowlist) —
+    extends step 36's unit file.
+46. README: reverse-proxy TLS + rate-limit setup (Caddy/nginx
+    `limit_req`/fail2ban), firewall rule (public port = proxy only, Node
+    port localhost-only), token generation, and an explicit warning about
+    the risk profile of exposing bot control to the public internet.
+
+Sequencing: 41 before 42. 42 before 43. 44 depends on 43's endpoints
+existing. 45 can land any time after step 36 exists. 46 last, once the
+whole surface is real and needs documenting. Independent of Section
+19/20's build order, but given the risk profile, land after 19's go-live
+blockers (30/31/34/36) — the atomic-config-write helper (31) is a direct
+dependency of 21.4, and step 45 extends step 36's unit file.
+
+## 21.8 Non-goals
+
+No multi-user/role-based access. No mobile native app — the static page is
+responsive web, not a packaged app. No OAuth/SSO/passkeys (new
+dependency). No API for third parties — operator-only remote control, not
+a public API. No relaxation of Section 7's key-security rules (spot-only,
+no-withdraw, IP-whitelist) — the web UI is a new way to reach the bot's
+own controls, not a new way to reach Binance.
