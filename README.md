@@ -114,6 +114,8 @@ npm run backtest   # replay historical 1m klines through the same variants
                    # (-- --days 30); ranks parameters incl. trend periods
 npm run backup     # snapshot gridbot.db to backups/ and prune old snapshots
                    # (run it from cron, not by hand — see Backup and restore)
+npm run digest     # weekly KPI digest to Telegram (cron; -- --force to
+                   # re-send inside the same week)
 npm test           # unit tests + chaos suite
 ```
 
@@ -224,6 +226,32 @@ The gap between the snapshot and the failure is real: cycles completed after
 the last backup are not in the restored ledger. Reconciliation recovers the
 _order_ state from the exchange; it cannot recover PnL history that only ever
 existed in the lost file. That is the argument for a daily cadence.
+
+## Weekly KPI digest
+
+`npm run digest` sends one Telegram message a week with the five KPIs that
+actually gate decisions (BUILD_SPEC.md 18.3): capture ratio, net yield per 30
+days on deployed capital, drawdown-budget utilization, reconcile faults (must
+be zero), and halt count by cause. Nothing new is measured — it aggregates the
+`daily_stats` rows `npm run report` already persists, plus the event log.
+
+It reads the database and makes one outbound Telegram call; it places no
+orders and touches no config. Schedule it next to the backup:
+
+```sh
+# Mondays 08:05 — the week's numbers, before the week's decisions
+5 8 * * 1 cd /path/to/sisyphus && /usr/bin/npm run digest >> digest.log 2>&1
+```
+
+A once-a-week guard lives in the database, so a cron that fires twice sends
+once; `npm run digest -- --force` overrides it. If `npm run report` has not
+run recently there are no daily rows to aggregate, and the digest says so
+rather than sending an empty message.
+
+Read it for the split, not the total: infra halts argue for ops work, risk
+halts argue the regime filter is earning its keep, and a capture ratio of
+`n/a` means the market offered no reversals at your step — a different
+finding from catching none of the ones it did.
 
 ## Security posture
 

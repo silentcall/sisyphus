@@ -30,6 +30,7 @@
     "lab": "npm run build && node dist/lab.js",
     "backtest": "npm run build && node dist/backtest.js",
     "backup": "npm run build && node dist/backup.js",
+    "digest": "npm run build && node --env-file-if-exists=.env dist/weeklyDigest.js",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

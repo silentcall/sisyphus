@@ -656,6 +656,15 @@ export class GridStore {
       .all(kind, limit) as EventRow[];
   }
 
+  /** Events of one kind within a time window, oldest first (19.4's digest
+   *  counts halts and reconcile faults over a fixed week — a LIMIT-based
+   *  query would silently drop the oldest ones in a noisy week). */
+  eventsBetween(kind: string, fromMs: number, toMs: number): EventRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM events WHERE kind = ? AND ts >= ? AND ts < ? ORDER BY ts`)
+      .all(kind, fromMs, toMs) as EventRow[];
+  }
+
   /** When the current grid generation placed its first order (pair tenure). */
   firstOrderTsForGeneration(generation: number): number | null {
     const r = this.#db
