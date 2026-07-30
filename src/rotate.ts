@@ -12,11 +12,11 @@
 // guarded); BUY fills become inventory that joins the maker-only disposal or
 // stop the machine resumably when disposal wasn't authorized.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 
-import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
+import { loadConfigFile, loadCredentials, writeFileAtomic, type GridBotConfig } from "./config.js";
 import { BinanceRest, BinanceApiError } from "./binanceRest.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { floorToStep } from "./exchangeFilters.js";
@@ -514,7 +514,7 @@ export function makeRotateDeps(opts: {
       cfg["symbol"] = p.symbol;
       cfg["lowerBound"] = p.lowerBound;
       cfg["upperBound"] = p.upperBound;
-      writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
+      writeFileAtomic(path, JSON.stringify(cfg, null, 2) + "\n");
     },
     out,
   };

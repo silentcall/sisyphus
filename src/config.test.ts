@@ -1,10 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   buildConfig,
   configFingerprint,
   loadCredentials,
+  writeFileAtomic,
   ConfigError,
   CONFIG_DEFAULTS,
 } from "./config.js";
@@ -182,4 +187,64 @@ test("defaults object matches the spec Section 5 values", () => {
   assert.equal(CONFIG_DEFAULTS.maxDailyLossQuote, 25);
   assert.equal(CONFIG_DEFAULTS.staleDataHaltSec, 10);
   assert.equal(CONFIG_DEFAULTS.useTestnet, true, "useTestnet must default to true — spec Section 5");
+});
+
+// ---- atomic config writes (19.2, step 31) ----
+
+test("writeFileAtomic writes content, honours mode, and leaves no temp file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gridbot-cfg-"));
+  const path = join(dir, "gridbot.config.json");
+
+  writeFileAtomic(path, '{"a":1}\n', 0o600);
+  assert.equal(readFileSync(path, "utf8"), '{"a":1}\n');
+  assert.equal(statSync(path).mode & 0o777, 0o600, "mode is applied before the rename, never after");
+
+  writeFileAtomic(path, '{"a":2}\n');
+  assert.equal(readFileSync(path, "utf8"), '{"a":2}\n', "overwrite replaces the whole file");
+  assert.deepEqual(readdirSync(dir), ["gridbot.config.json"], "no .tmp debris left behind");
+});
+
+test("writeFileAtomic leaves the existing file untouched when the write fails", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gridbot-cfg-"));
+  const path = join(dir, "gridbot.config.json");
+  writeFileAtomic(path, '{"good":true}\n');
+
+  // A directory where the target lives, but a target path that cannot be
+  // renamed onto: renaming a file over a *directory* fails.
+  const blocked = join(dir, "blocked");
+  mkdirSync(blocked);
+  assert.throws(() => writeFileAtomic(blocked, "whatever"));
+
+  assert.equal(readFileSync(path, "utf8"), '{"good":true}\n', "the real config is untouched");
+  assert.deepEqual(readdirSync(dir).sort(), ["blocked", "gridbot.config.json"], "temp file cleaned up");
+});
+
+test("crash recovery: a config killed mid-rewrite is always complete and parseable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gridbot-cfg-"));
+  const path = join(dir, "gridbot.config.json");
+  const oldText = JSON.stringify({ symbol: "OLDUSDT", lowerBound: 1, upperBound: 2 }, null, 2) + "\n";
+  const newText = JSON.stringify({ symbol: "NEWUSDT", lowerBound: 3, upperBound: 4 }, null, 2) + "\n";
+  writeFileAtomic(path, oldText);
+
+  const configUrl = new URL("./config.js", import.meta.url).href;
+  // The child rewrites the config in a tight loop; we SIGKILL it at an
+  // arbitrary moment. Whatever instant it dies, a reader must still find a
+  // whole config — that is the property in-place writeFileSync cannot offer.
+  for (let round = 0; round < 12; round++) {
+    const child = spawn(process.execPath, [
+      "-e",
+      `import(${JSON.stringify(configUrl)}).then(({ writeFileAtomic }) => {
+         const path = ${JSON.stringify(path)};
+         const texts = [${JSON.stringify(oldText)}, ${JSON.stringify(newText)}];
+         for (let i = 0; ; i++) writeFileAtomic(path, texts[i % 2]);
+       });`,
+    ]);
+    await new Promise((r) => setTimeout(r, 20 + round * 5));
+    child.kill("SIGKILL");
+    await new Promise((r) => child.once("exit", r));
+
+    const text = readFileSync(path, "utf8");
+    assert.ok(text === oldText || text === newText, `torn config after kill: ${JSON.stringify(text)}`);
+    JSON.parse(text); // parseable, i.e. startup would not refuse it
+  }
 });

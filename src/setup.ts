@@ -10,11 +10,11 @@
 // The flow lives in runSetup(io) with all I/O injected, so tests drive the
 // whole wizard without a terminal; main() wires real readline/fs/REST.
 
-import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-import { buildConfig, configFingerprint, ConfigError } from "./config.js";
+import { buildConfig, configFingerprint, ConfigError, writeFileAtomic } from "./config.js";
 import { BinanceRest } from "./binanceRest.js";
 
 // ---------------------------------------------------------------------------
@@ -295,10 +295,7 @@ async function main(): Promise<void> {
     },
     fileExists: existsSync,
     readFile: (path) => readFileSync(path, "utf8"),
-    writeFile: (path, content, mode) => {
-      writeFileSync(path, content);
-      if (mode !== undefined) chmodSync(path, mode);
-    },
+    writeFile: (path, content, mode) => writeFileAtomic(path, content, mode),
   };
   const result = await runSetup(io);
   process.exit(result.status === "written" ? 0 : 1);

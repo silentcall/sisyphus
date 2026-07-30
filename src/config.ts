@@ -1,8 +1,18 @@
 // Typed configuration: defaults, validation, fingerprint (BUILD_SPEC.md Section 5).
 // Config is read once at startup and frozen. No runtime mutation of live-trading flags.
 
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  fchmodSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 export interface GridBotConfig {
   /** Trade against testnet.binance.vision. Live requires explicitly flipping this. */
@@ -385,6 +395,54 @@ export function loadConfigFile(path = "gridbot.config.json"): GridBotConfig {
     throw new ConfigError([`config file ${path} is not valid JSON: ${(e as Error).message}`]);
   }
   return buildConfig(parsed);
+}
+
+/**
+ * Write a config file atomically (19.2): full content to a temp file in the
+ * SAME directory, fsync it, then rename over the target. rename(2) within a
+ * filesystem is atomic, so a crash at any instant leaves either the old file
+ * or the new one — never a half-written config the next startup would refuse
+ * to parse. In-place `writeFileSync` truncates first and has exactly that
+ * window; setup.ts and rotate.ts both used to.
+ *
+ * `mode` is applied to the temp file before the rename, so the target is never
+ * momentarily world-readable.
+ */
+export function writeFileAtomic(path: string, content: string, mode?: number): void {
+  const dir = dirname(path);
+  // Same directory: rename across filesystems is not atomic (and may fail).
+  const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  let fd: number | undefined;
+  try {
+    fd = openSync(tmp, "wx", mode ?? 0o666);
+    // open(2)'s mode is masked by umask; .env at 0600 has to be exact.
+    if (mode !== undefined) fchmodSync(fd, mode);
+    writeFileSync(fd, content);
+    fsyncSync(fd); // durable before the rename, else the rename can outlive the data
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmp, path);
+  } catch (e) {
+    if (fd !== undefined) closeSync(fd);
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // best effort: the temp file may never have been created
+    }
+    throw e;
+  }
+  // fsync the directory so the rename itself survives a power cut. Not
+  // supported everywhere (Windows); a failure here is not a write failure.
+  try {
+    const dirFd = openSync(dir, "r");
+    try {
+      fsyncSync(dirFd);
+    } finally {
+      closeSync(dirFd);
+    }
+  } catch {
+    // platform doesn't allow it — the data itself is already durable
+  }
 }
 
 /**
