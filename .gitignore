@@ -9,6 +9,7 @@ lab.config.json
 *.db
 *.db-wal
 *.db-shm
+backups/
 
 # Build output and dependencies
 dist/

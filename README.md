@@ -112,6 +112,8 @@ npm run lab        # shadow lab: N parameter variants trading the same live
                    # stream in parallel, one DB per variant (see below)
 npm run backtest   # replay historical 1m klines through the same variants
                    # (-- --days 30); ranks parameters incl. trend periods
+npm run backup     # snapshot gridbot.db to backups/ and prune old snapshots
+                   # (run it from cron, not by hand — see Backup and restore)
 npm test           # unit tests + chaos suite
 ```
 
@@ -170,6 +172,58 @@ variants; valid for comparing them, weak for projecting income.
 any dummy values for the Binance env vars — shadow mode runs the full engine
 against live market data and only stubs the final order call, simulating fills
 (with fees) when price crosses a level.
+
+## Backup and restore
+
+`gridbot.db` is the only record of what the bot has done: every order, every
+completed cycle, banked profit, the rotation state machine's position. The
+exchange knows about resting orders; it does not know your PnL history. Losing
+this file loses that.
+
+`npm run backup` takes a snapshot through SQLite's online backup API, so it is
+safe to run while the bot is trading — the copy is a consistent point in time,
+not a half-written file. Each snapshot is verified (integrity check plus a read
+of the tables a restore depends on) before old ones are pruned; a snapshot that
+fails verification is deleted and nothing else is touched.
+
+Snapshots land in `backups/` as `gridbot-YYYYMMDD-HHMMSS.db` (UTC). Retention
+keeps **14 daily + 4 weekly** — the weeklies are chosen from snapshots older
+than the oldest kept daily, so history reaches back about six weeks. Files the
+tool did not write are never deleted.
+
+**Schedule it from cron, not from the bot.** A backup that fails or fills the
+disk must not be able to take the trading process down with it:
+
+```sh
+crontab -e
+# 03:17 daily — off the hour, so it doesn't collide with everything else
+17 3 * * * cd /path/to/sisyphus && /usr/bin/npm run backup >> backup.log 2>&1
+```
+
+**Restore runbook** (rehearse this once before you trade real money — an
+unrehearsed restore is a guess):
+
+1. **Stop the bot.** `q` in the dashboard, or stop the service. Confirm no
+   process is running: `pgrep -af "dist/index.js"`. Restoring under a live
+   process corrupts both copies.
+2. **Keep what's there.** `mv gridbot.db gridbot.db.before-restore` — never
+   overwrite the current state, however broken it looks; it may hold rows the
+   snapshot predates.
+3. **Copy the snapshot into place.** `cp backups/gridbot-20260731-031700.db
+gridbot.db`. Also remove any stale `gridbot.db-wal` / `gridbot.db-shm`
+   left behind by the old file — they belong to the database you just moved.
+4. **Verify before trading.** `npm run report` — it should print the cycle and
+   PnL history up to the snapshot's timestamp. If it errors, stop: restore a
+   different snapshot rather than starting on a database you cannot read.
+5. **Restart.** `npm run bot`. Startup reconciles the restored database against
+   the exchange, so any orders placed after the snapshot are detected and
+   adopted or reported. A mismatch it cannot repair mechanically prints a diff
+   and refuses to trade — that refusal is the system working.
+
+The gap between the snapshot and the failure is real: cycles completed after
+the last backup are not in the restored ledger. Reconciliation recovers the
+_order_ state from the exchange; it cannot recover PnL history that only ever
+existed in the lost file. That is the argument for a daily cadence.
 
 ## Security posture
 

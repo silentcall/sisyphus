@@ -29,6 +29,7 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "lab": "npm run build && node dist/lab.js",
     "backtest": "npm run build && node dist/backtest.js",
+    "backup": "npm run build && node dist/backup.js",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
