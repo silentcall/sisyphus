@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
 
-import { GridStore } from "./state.js";
+import { GridStore, DEFAULT_BUSY_TIMEOUT_MS } from "./state.js";
 
 function freshStore(): GridStore {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-state-"));
@@ -25,6 +26,60 @@ test("WAL journal mode is active on a file-backed store", () => {
   const store = freshStore();
   assert.equal(store.journalMode, "wal");
   store.close();
+});
+
+test("busy_timeout is set on the connection (19.2)", () => {
+  const store = freshStore();
+  assert.equal(store.busyTimeoutMs, DEFAULT_BUSY_TIMEOUT_MS);
+  const impatient = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-state-")), "t.db"), 0);
+  assert.equal(impatient.busyTimeoutMs, 0);
+  store.close();
+  impatient.close();
+});
+
+/** Spawns the lock worker and resolves once it holds the write lock. */
+async function holdWriteLock(dbPath: string, holdMs: number): Promise<Worker> {
+  const worker = new Worker(new URL("./dbLockWorker.js", import.meta.url), {
+    workerData: { dbPath, holdMs },
+  });
+  await new Promise<void>((resolve, reject) => {
+    worker.once("message", (m) => (m === "locked" ? resolve() : reject(new Error(`unexpected ${String(m)}`))));
+    worker.once("error", reject);
+  });
+  return worker;
+}
+
+test("a contended write backs off and succeeds instead of failing on SQLITE_BUSY", async () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "gridbot-state-")), "contended.db");
+  const store = new GridStore(dbPath); // 5 s wait; schema created before the lock exists
+  const worker = await holdWriteLock(dbPath, 200);
+
+  // Synchronous and therefore genuinely blocked: better-sqlite3 sleeps inside
+  // SQLite until the other thread commits, then completes the write.
+  const started = Date.now();
+  store.setMeta("written-under-contention", "yes");
+  const waited = Date.now() - started;
+
+  assert.equal(store.getMeta("written-under-contention"), "yes");
+  assert.ok(waited >= 100, `expected the write to wait for the lock, took ${waited} ms`);
+  store.close();
+  await worker.terminate();
+});
+
+test("without the pragma the same contended write fails immediately", async () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "gridbot-state-")), "impatient.db");
+  const store = new GridStore(dbPath, 0);
+  const worker = await holdWriteLock(dbPath, 2000);
+
+  const started = Date.now();
+  assert.throws(
+    () => store.setMeta("written-under-contention", "yes"),
+    /SQLITE_BUSY|database is locked/,
+    "a zero busy_timeout should surface the lock as an error",
+  );
+  assert.ok(Date.now() - started < 200, "it should fail instantly, not wait");
+  store.close();
+  await worker.terminate();
 });
 
 test("write-ahead lifecycle: PENDING_NEW -> NEW -> PARTIALLY_FILLED -> FILLED", () => {

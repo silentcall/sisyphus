@@ -185,11 +185,23 @@ CREATE TABLE IF NOT EXISTS daily_stats (
 );
 `;
 
+/**
+ * Default lock wait (19.2). `report`, `scan` and `lab --report` open their own
+ * handle on the same file while the engine is writing; without this pragma
+ * SQLite fails a contended write instantly with SQLITE_BUSY. Five seconds is
+ * far longer than any write this bot makes (all sub-millisecond), so a wait
+ * that actually expires means something is wedged, not merely busy.
+ */
+export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+
 export class GridStore {
   readonly #db: Database.Database;
 
-  constructor(path: string) {
+  constructor(path: string, busyTimeoutMs: number = DEFAULT_BUSY_TIMEOUT_MS) {
     this.#db = new Database(path);
+    // Before the schema exec below: creating tables is itself a write that can
+    // hit a lock held by an already-running process.
+    this.#db.pragma(`busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`);
     this.#db.pragma("journal_mode = WAL");
     this.#db.pragma("synchronous = FULL");
     this.#db.exec(SCHEMA);
@@ -212,6 +224,12 @@ export class GridStore {
   get journalMode(): string {
     const r = this.#db.pragma("journal_mode") as { journal_mode: string }[];
     return r[0]?.journal_mode ?? "unknown";
+  }
+
+  /** Configured lock wait in ms, read back from the connection (19.2). */
+  get busyTimeoutMs(): number {
+    const r = this.#db.pragma("busy_timeout") as { timeout: number }[];
+    return r[0]?.timeout ?? 0;
   }
 
   /** Run several writes atomically (better-sqlite3 transactions are synchronous). */
