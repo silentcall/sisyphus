@@ -29,6 +29,7 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "lab": "npm run build && node dist/lab.js",
     "backtest": "npm run build && node dist/backtest.js",
+    "advise": "npm run build && node --env-file-if-exists=.env dist/advise.js",
     "backup": "npm run build && node dist/backup.js",
     "digest": "npm run build && node --env-file-if-exists=.env dist/weeklyDigest.js",
     "lint": "eslint .",

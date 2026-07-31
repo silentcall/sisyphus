@@ -112,6 +112,8 @@ npm run lab        # shadow lab: N parameter variants trading the same live
                    # stream in parallel, one DB per variant (see below)
 npm run backtest   # replay historical 1m klines through the same variants
                    # (-- --days 30); ranks parameters incl. trend periods
+npm run advise     # pair + position-size recommendation with historical
+                   # evidence (-- --balance 1000 --riskPct 12); see below
 npm run backup     # snapshot gridbot.db to backups/ and prune old snapshots
                    # (run it from cron, not by hand — see Backup and restore)
 npm run digest     # weekly KPI digest to Telegram (cron; -- --force to
@@ -174,6 +176,46 @@ variants; valid for comparing them, weak for projecting income.
 any dummy values for the Binance env vars — shadow mode runs the full engine
 against live market data and only stubs the final order call, simulating fills
 (with fees) when price crosses a level.
+
+## Sizing advice (`npm run advise`)
+
+```bash
+npm run advise -- --balance 1000 --riskPct 12          # 30-day evidence, top pair
+npm run advise -- --balance 1000 --riskPct 12 --gate G2 --days 14 --top 2
+npm run advise -- --balance 1000 --riskPct 12 --no-backtest   # skip the replay
+```
+
+Four sections: the ranked eligible pairs, why the rest were rejected, a
+suggested size, and what that configuration would have done over the last N
+days. It applies nothing — you type the numbers into `gridbot.config.json`
+yourself, and use `npm run rotate` if the symbol changes.
+
+`--balance` is what you type in, not what the exchange says. Reading the real
+balance needs a signed account call this build deliberately does not make.
+
+Sizing is `totalQuoteCapital = balance × riskPct/100` and `quotePerOrder =
+totalQuoteCapital / numGrids` (`--numGrids` overrides the config's). Two checks
+run against it, both advisory:
+
+- **The 1.5× minNotional floor**, the same one startup enforces. Below it you
+  get the grid count this capital does fund and the balance that would fund the
+  count you asked for.
+- **Section 14's capital ceiling** for the gate you name with `--gate`
+  (G1 0, G2 120, G3 500, G4 2000). Exceeding it warns and still prints the
+  sizing — promotion is your decision, this only stops it happening by
+  accident. Omit `--gate` and the check is skipped.
+
+The evidence section replays the _recommended_ configuration — suggested size,
+scanner-derived range — through `backtest.ts`, and ends with one projected
+30-day figure. **That number is `(net / days) × 30` on optimistic backtest
+fills.** It is printed only alongside its disclaimer, deliberately and
+permanently: a change that prints it alone is a bug to revert, not to iterate
+on. Windows shorter than 7 days get no projection at all.
+
+An advisory run does not write scan snapshots — advice must not become evidence
+in the autopilot's rotation history — and deletes its replay databases when it
+finishes. It is safe to run while the bot trades. The replay takes about half a
+minute per candidate per fortnight of history.
 
 ## Backup and restore
 

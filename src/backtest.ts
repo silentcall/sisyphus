@@ -18,11 +18,11 @@ import { pathToFileURL } from "node:url";
 
 import { buildConfig } from "./config.js";
 import { BinanceRest } from "./binanceRest.js";
-import { parseSymbolFilters } from "./exchangeFilters.js";
+import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { createInstances, parseMatrix, type LabInstance, type LabVariant } from "./lab.js";
 import { buildDailyStats, type LedgerConfig } from "./report.js";
 import type { Candle } from "./regime.js";
-import type { DayKline } from "./dailyStats.js";
+import type { DailyStats, DayKline } from "./dailyStats.js";
 
 const MIN_MS = 60_000;
 const DAY_MS = 24 * 60 * MIN_MS;
@@ -67,7 +67,7 @@ export async function replay(
   }
 }
 
-async function fetchHistory(
+export async function fetchHistory(
   rest: BinanceRest,
   symbol: string,
   startMs: number,
@@ -98,6 +98,114 @@ async function fetchHistory(
   return out;
 }
 
+export interface BacktestRun {
+  label: string;
+  symbol: string;
+  config: LedgerConfig;
+  rows: { day: string; generation: number; stats: DailyStats }[];
+  cycles: number;
+  netQuote: number;
+  halted: boolean;
+  haltReason: string | null;
+}
+
+/**
+ * Fetch history, replay every variant through it, and return the same
+ * daily_stats rows the printed comparison is built from. Extracted from main()
+ * unchanged so `npm run advise` (20.3/20.4) reuses this machinery rather than
+ * copying it; the CLI below is now a caller like any other.
+ */
+export async function runBacktest(opts: {
+  variants: readonly LabVariant[];
+  baseRaw: Record<string, unknown>;
+  filters: SymbolFilters;
+  symbol: string;
+  days: number;
+  rest: BinanceRest;
+  log?: (s: string) => void;
+  /** Keeps the per-variant artifact DBs after the run (default: removed). */
+  keepDbs?: boolean;
+}): Promise<BacktestRun[]> {
+  const log = opts.log ?? (() => {});
+  const endMs = Date.now();
+  const startMs = endMs - opts.days * DAY_MS - SEED_CANDLES * MIN_MS;
+  log(`[backtest] fetching ~${opts.days}d of 1m klines for ${opts.symbol}...`);
+  const history = await fetchHistory(opts.rest, opts.symbol, startMs, endMs);
+  if (history.length < SEED_CANDLES + 60) throw new Error(`not enough history: got ${history.length} klines`);
+  const seed = history.slice(0, SEED_CANDLES);
+  const replayKlines = history.slice(SEED_CANDLES);
+  log(`[backtest] ${replayKlines.length} candles to replay (${seed.length} seed the gate)`);
+
+  let virtualNow = seed[seed.length - 1]!.openTime + MIN_MS;
+  const dbPaths: string[] = [];
+  const instances = createInstances({
+    variants: opts.variants,
+    baseRaw: opts.baseRaw,
+    filters: opts.filters,
+    seedCandles: seed.map((k) => ({
+      openTime: k.openTime,
+      open: k.open,
+      high: k.high,
+      low: k.low,
+      close: k.close,
+    })),
+    onEvent: () => {}, // per-variant DBs record everything; stdout stays readable
+    dbPathFor: (label) => {
+      const path = `gridbot.backtest.${label}.db`;
+      rmSync(path, { force: true }); // reproducible artifact: always start clean
+      dbPaths.push(path);
+      return path;
+    },
+    nowFn: () => virtualNow,
+  });
+
+  const first = replayKlines[0]!;
+  for (const i of instances) await i.engine.start(first.open, first.open);
+
+  const t0 = Date.now();
+  await replay(instances, replayKlines, (ms) => {
+    virtualNow = ms;
+  });
+  log(`[backtest] replayed ${replayKlines.length} candles in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+
+  // Same ledger, same comparison, source='backtest' — klines served from memory.
+  const byDay = new Map<string, DayKline[]>();
+  for (const k of replayKlines) {
+    const day = new Date(k.openTime).toISOString().slice(0, 10);
+    let arr = byDay.get(day);
+    if (!arr) byDay.set(day, (arr = []));
+    arr.push(k);
+  }
+
+  const runs: BacktestRun[] = [];
+  for (const i of instances) {
+    const config: LedgerConfig = i.config;
+    const rows = await buildDailyStats(i.store, config, {
+      maxDays: opts.days + 1,
+      nowMs: virtualNow,
+      firstActivityMs: replayKlines[0]!.openTime,
+      source: "backtest",
+      klinesFor: async (_symbol, dayStartMs) =>
+        byDay.get(new Date(dayStartMs).toISOString().slice(0, 10)) ?? [],
+    });
+    const all = i.store.realizedSince(0);
+    runs.push({
+      label: i.label,
+      symbol: config.symbol,
+      config,
+      rows,
+      cycles: all.cycles,
+      netQuote: all.pnlQuote,
+      halted: i.engine.halted,
+      haltReason: i.engine.haltReason ?? null,
+    });
+    i.store.close();
+  }
+  // An advisory run leaves no artifacts behind; `npm run backtest` keeps them.
+  if (opts.keepDbs !== true) for (const p of dbPaths) rmSync(p, { force: true });
+  return runs;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const dIdx = args.indexOf("--days");
@@ -114,74 +222,27 @@ async function main(): Promise<void> {
   const info = (await rest.exchangeInfo(baseCfg.symbol)) as { symbols?: unknown[] };
   const filters = parseSymbolFilters(info.symbols?.[0]);
 
-  const endMs = Date.now();
-  const startMs = endMs - days * DAY_MS - SEED_CANDLES * MIN_MS;
-  console.log(`[backtest] fetching ~${days}d of 1m klines for ${baseCfg.symbol}...`);
-  const history = await fetchHistory(rest, baseCfg.symbol, startMs, endMs);
-  if (history.length < SEED_CANDLES + 60) throw new Error(`not enough history: got ${history.length} klines`);
-  const seed = history.slice(0, SEED_CANDLES);
-  const replayKlines = history.slice(SEED_CANDLES);
-  console.log(`[backtest] ${replayKlines.length} candles to replay (${seed.length} seed the gate)`);
-
-  let virtualNow = seed[seed.length - 1]!.openTime + MIN_MS;
-  const instances = createInstances({
+  const runs = await runBacktest({
     variants,
     baseRaw,
     filters,
-    seedCandles: seed.map((k) => ({
-      openTime: k.openTime,
-      open: k.open,
-      high: k.high,
-      low: k.low,
-      close: k.close,
-    })),
-    onEvent: () => {}, // per-variant DBs record everything; stdout stays readable
-    dbPathFor: (label) => {
-      const path = `gridbot.backtest.${label}.db`;
-      rmSync(path, { force: true }); // reproducible artifact: always start clean
-      return path;
-    },
-    nowFn: () => virtualNow,
+    symbol: baseCfg.symbol,
+    days,
+    rest,
+    log: (s) => console.log(s),
+    keepDbs: true, // `npm run backtest` leaves its artifact DBs for inspection
   });
 
-  const first = replayKlines[0]!;
-  for (const i of instances) await i.engine.start(first.open, first.open);
-
-  const t0 = Date.now();
-  await replay(instances, replayKlines, (ms) => {
-    virtualNow = ms;
-  });
-  console.log(
-    `[backtest] replayed ${replayKlines.length} candles in ${((Date.now() - t0) / 1000).toFixed(1)}s`,
-  );
-
-  // Same ledger, same comparison, source='backtest' — klines served from memory.
-  const byDay = new Map<string, DayKline[]>();
-  for (const k of replayKlines) {
-    const day = new Date(k.openTime).toISOString().slice(0, 10);
-    let arr = byDay.get(day);
-    if (!arr) byDay.set(day, (arr = []));
-    arr.push(k);
-  }
   console.log("\n=== backtest comparison (fills are optimistic — rank parameters, never project income) ===");
-  for (const i of instances) {
-    const lc: LedgerConfig = i.config;
-    const rows = await buildDailyStats(i.store, lc, {
-      maxDays: days + 1,
-      nowMs: virtualNow,
-      firstActivityMs: replayKlines[0]!.openTime,
-      source: "backtest",
-      klinesFor: async (_symbol, dayStartMs) =>
-        byDay.get(new Date(dayStartMs).toISOString().slice(0, 10)) ?? [],
-    });
-    const all = i.store.realizedSince(0);
+  for (const run of runs) {
+    const { rows } = run;
     const captures = rows.map((r) => r.stats.captureRatio).filter((c): c is number => c !== null);
     const meanCapture = captures.length > 0 ? captures.reduce((s, c) => s + c, 0) / captures.length : null;
     const worstDd = Math.min(0, ...rows.map((r) => r.stats.inventoryDrawdownQuote));
     console.log(
-      `\n${i.label}: ${all.cycles} cycle(s), net ${all.pnlQuote >= 0 ? "+" : ""}${all.pnlQuote.toFixed(4)} over ${rows.length} day(s)` +
+      `\n${run.label}: ${run.cycles} cycle(s), net ${run.netQuote >= 0 ? "+" : ""}${run.netQuote.toFixed(4)} over ${rows.length} day(s)` +
         ` | mean capture ${meanCapture === null ? "-" : meanCapture.toFixed(2)} | worst inventory dd ${worstDd.toFixed(2)}` +
-        `${i.engine.halted ? " | ended HALTED: " + (i.engine.haltReason ?? "?") : ""}`,
+        `${run.halted ? " | ended HALTED: " + (run.haltReason ?? "?") : ""}`,
     );
     for (const r of rows) {
       const cap = r.stats.captureRatio === null ? "-" : r.stats.captureRatio.toFixed(2);
@@ -190,7 +251,6 @@ async function main(): Promise<void> {
           `capture ${cap} (${r.stats.zigzagReversals} offered), oor ${r.stats.outOfRangePct.toFixed(0)}%, dd ${r.stats.inventoryDrawdownQuote.toFixed(2)}`,
       );
     }
-    i.store.close();
   }
   console.log(
     "\nRanking guidance (12.3): prefer the variant with the best NET over the full window that also" +

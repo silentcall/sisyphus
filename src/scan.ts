@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 
 import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
 import { BinanceRest, type RequestParams } from "./binanceRest.js";
-import { parseSymbolFilters } from "./exchangeFilters.js";
+import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import {
@@ -44,7 +44,7 @@ import {
 
 const HOUR = 3_600_000;
 
-interface SymbolReport {
+export interface SymbolReport {
   symbol: string;
   eligible: boolean;
   reasons: string[];
@@ -56,6 +56,21 @@ interface SymbolReport {
   sMin: number;
   /** 13.2: measured optimal step for this symbol (drives range derivation). */
   optimal: OptimalStep | null;
+  /** Exchange filters as parsed for this symbol; null when the scan failed.
+   *  20.2's sizing needs the real minNotional, not a re-fetched guess. */
+  filters: SymbolFilters | null;
+}
+
+export interface ScanResult extends ScanOutcome {
+  /** Every scanned symbol, eligible or not — 20.1's report and 20.2's sizing
+   *  both read these rather than re-deriving anything. */
+  reports: SymbolReport[];
+}
+
+export interface ScanOptions {
+  /** false = do not write scan snapshot rows. An advisory run (20.4) must not
+   *  add evidence to the autopilot's R1 unhealthy-streak history. */
+  persist?: boolean;
 }
 
 export interface MarketDataClient {
@@ -148,7 +163,8 @@ export async function performScan(
   store: GridStore,
   out: (s: string) => void,
   rest: MarketDataClient,
-): Promise<ScanOutcome> {
+  opts: ScanOptions = {},
+): Promise<ScanResult> {
   const now = Date.now();
   const sMin = sMinFraction(cfg);
 
@@ -233,6 +249,7 @@ export async function performScan(
               quoteVolume24h: volume.get(symbol) ?? 0,
               sMin: sMinSym,
               optimal,
+              filters,
             });
           } catch (e) {
             reports.push({
@@ -245,6 +262,7 @@ export async function performScan(
               quoteVolume24h: 0,
               sMin: sMinForSymbol(cfg, symbol),
               optimal: null,
+              filters: null,
             });
           }
         }
@@ -281,7 +299,7 @@ export async function performScan(
     if (!health.nearHaltNow && nearHaltSince) store.setMeta("nearHaltSinceMs", "");
 
     // ---- persist the snapshot (11.2: decisions replay from this) -----------
-    for (const r of reports) {
+    for (const r of opts.persist === false ? [] : reports) {
       const isInc = r.symbol === cfg.symbol;
       store.addScanRow({
         ts: now,
@@ -419,6 +437,7 @@ export async function performScan(
       unhealthy: health.unhealthy,
       streakMs,
       rerange,
+      reports,
     };
   }
 }
