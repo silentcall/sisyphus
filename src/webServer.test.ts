@@ -1,0 +1,470 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+import { connect } from "node:net";
+
+import {
+  clientIp,
+  contentTypeFor,
+  createControlServer,
+  errorResponse,
+  parseJsonBody,
+  safeStaticPath,
+  statusPayload,
+  MAX_BODY_BYTES,
+  SECURITY_HEADERS,
+  type WebServerDeps,
+} from "./webServer.js";
+import { CSRF_HEADER, CSRF_HEADER_VALUE, SESSION_COOKIE, WebAuth } from "./webAuth.js";
+import { GridStore } from "./state.js";
+import type { DashboardModel } from "./ui.js";
+import type { IncomingMessage } from "node:http";
+
+const TOKEN = "a".repeat(64);
+const WEB_DIR = join(import.meta.dirname, "..", "web");
+
+function model(over: Partial<DashboardModel> = {}): DashboardModel {
+  return {
+    mode: "TESTNET",
+    symbol: "LINKUSDT",
+    bid: 8.3,
+    ask: 8.301,
+    lowerBound: 8.045,
+    upperBound: 8.673,
+    apiWeight: 12,
+    gate: { green: true, reasons: [] },
+    halted: false,
+    haltReason: null,
+    buysPaused: null,
+    userStreamGap: false,
+    levels: [],
+    perf: {
+      cyclesToday: 2,
+      pnlToday: 1.5,
+      cyclesAll: 40,
+      pnlAll: 22.4,
+      unrealized: -3.2,
+      unrealizedLimit: 30,
+      inventoryBase: 1.2,
+      banked: 10,
+    },
+    fills: [],
+    events: [],
+    killArmed: false,
+    autopilot: null,
+    ...over,
+  };
+}
+
+function deps(over: Partial<WebServerDeps> = {}): WebServerDeps & { store: GridStore } {
+  const store =
+    (over.store as GridStore | undefined) ??
+    new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-")), "test.db"));
+  return {
+    auth: new WebAuth({ store, token: TOKEN, alert: async () => true }),
+    store,
+    status: () => model(),
+    staticDir: WEB_DIR,
+    secureCookies: false,
+    ...over,
+    // Keep the concrete store instance the auth above closed over.
+    ...(over.store ? {} : {}),
+  } as WebServerDeps & { store: GridStore };
+}
+
+/** Start a real server on an ephemeral port and return a fetch bound to it. */
+async function serve(d: WebServerDeps): Promise<{
+  call: (path: string, init?: RequestInit) => Promise<Response>;
+  port: number;
+  close: () => Promise<void>;
+}> {
+  const server = createControlServer(d);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    port,
+    call: (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init),
+    close: () => new Promise<void>((r) => server.close(() => r())),
+  };
+}
+
+const csrf = { [CSRF_HEADER]: CSRF_HEADER_VALUE };
+
+async function loginCookie(call: (p: string, i?: RequestInit) => Promise<Response>): Promise<string> {
+  const res = await call("/api/login", {
+    method: "POST",
+    headers: { ...csrf, "content-type": "application/json" },
+    body: JSON.stringify({ token: TOKEN }),
+  });
+  assert.equal(res.status, 200);
+  const setCookie = res.headers.get("set-cookie") ?? "";
+  return setCookie.split(";")[0]!;
+}
+
+// ---- path traversal (21.6) ----
+
+test("static paths that escape the root are refused, not served", () => {
+  const root = "/srv/sisyphus/web";
+  assert.equal(safeStaticPath(root, "/../../.env"), null);
+  assert.equal(safeStaticPath(root, "/../.env"), null);
+  assert.equal(safeStaticPath(root, "/%2e%2e%2f%2e%2e%2f.env"), null, "encoded traversal");
+  assert.equal(safeStaticPath(root, "/..%2f..%2fetc%2fpasswd"), null);
+  assert.equal(safeStaticPath(root, "/app.js%00.png"), null, "NUL byte");
+  assert.equal(safeStaticPath(root, "/etc/passwd"), null, "not under the root");
+  assert.equal(safeStaticPath(root, "/%ff"), null, "malformed percent-encoding");
+  assert.equal(safeStaticPath("/srv/sisyphus/web", "/../web-evil/app.js"), null, "sibling prefix");
+});
+
+test("only the control page's own asset types are servable", () => {
+  const root = "/srv/sisyphus/web";
+  assert.equal(safeStaticPath(root, "/"), join(root, "index.html"));
+  assert.equal(safeStaticPath(root, "/app.js"), join(root, "app.js"));
+  assert.equal(safeStaticPath(root, "/app.css"), join(root, "app.css"));
+  assert.equal(safeStaticPath(root, "/gridbot.db"), null, "an allowlist, not a blocklist");
+  assert.equal(safeStaticPath(root, "/.env"), null);
+  assert.equal(safeStaticPath(root, "/app.ts"), null, "source is not an asset");
+});
+
+test("a traversal request over the wire returns 404, not a file", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    for (const p of ["/../.env", "/../../package.json", "/..%2f.env"]) {
+      const res = await call(p);
+      assert.equal(res.status, 404, `${p} must not be served`);
+      const body = await res.text();
+      assert.ok(!body.includes("BINANCE"), "no env content ever reaches a client");
+    }
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("content types come from an allowlist", () => {
+  assert.equal(contentTypeFor("/x/app.js"), "text/javascript; charset=utf-8");
+  assert.equal(contentTypeFor("index.HTML"), "text/html; charset=utf-8");
+  assert.equal(contentTypeFor("weird.bin"), "application/octet-stream");
+});
+
+// ---- security headers (21.6) ----
+
+test("every response carries the security headers, errors included", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    for (const [path, expected] of [
+      ["/", 200],
+      ["/api/status", 401],
+      ["/nope.html", 404],
+    ] as const) {
+      const res = await call(path);
+      assert.equal(res.status, expected, path);
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+        assert.equal(res.headers.get(name), value, `${name} missing on ${path}`);
+      }
+      assert.match(res.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+      assert.equal(res.headers.get("x-frame-options"), "DENY");
+    }
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("no CORS header is ever set", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    for (const path of ["/", "/api/status", "/api/login", "/nope"]) {
+      const res = await call(path, { headers: { origin: "https://evil.example" } });
+      assert.equal(res.headers.get("access-control-allow-origin"), null, path);
+      assert.equal(res.headers.get("access-control-allow-credentials"), null, path);
+    }
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+// ---- auth wiring ----
+
+test("read endpoints require a session; login provides one", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    assert.equal((await call("/api/status")).status, 401);
+    const cookie = await loginCookie(call);
+    assert.match(cookie, new RegExp(`^${SESSION_COOKIE}=`));
+    const res = await call("/api/status", { headers: { cookie } });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { symbol: string; perf: { pnlAll: number } };
+    assert.equal(body.symbol, "LINKUSDT");
+    assert.equal(body.perf.pnlAll, 22.4);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("a wrong token is 401 and a locked-out client is 429 with Retry-After", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    for (let i = 0; i < 5; i++) {
+      const res = await call("/api/login", {
+        method: "POST",
+        headers: { ...csrf, "content-type": "application/json" },
+        body: JSON.stringify({ token: "b".repeat(64) }),
+      });
+      assert.equal(res.status, 401);
+      assert.deepEqual(await res.json(), { error: "unauthorized" }, "no detail about why");
+    }
+    const locked = await call("/api/login", {
+      method: "POST",
+      headers: { ...csrf, "content-type": "application/json" },
+      body: JSON.stringify({ token: TOKEN }),
+    });
+    assert.equal(locked.status, 429);
+    assert.ok(Number(locked.headers.get("retry-after")) > 0);
+    assert.equal(locked.headers.get("set-cookie"), null, "a locked-out client gets no session");
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+// ---- CSRF (21.6) ----
+
+test("state-changing requests without the custom header are rejected", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    // Exactly what a cross-site form POST can produce: no custom header.
+    const res = await call("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "token=" + TOKEN,
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.headers.get("set-cookie"), null);
+
+    const cookie = await loginCookie(call);
+    assert.equal((await call("/api/logout", { method: "POST", headers: { cookie } })).status, 403);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("logout invalidates the session server-side", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    assert.equal((await call("/api/status", { headers: { cookie } })).status, 200);
+    const out = await call("/api/logout", { method: "POST", headers: { ...csrf, cookie } });
+    assert.equal(out.status, 200);
+    assert.match(out.headers.get("set-cookie") ?? "", /Max-Age=0/);
+    assert.equal((await call("/api/status", { headers: { cookie } })).status, 401, "cookie is dead");
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+// ---- body limits and timeouts (21.6) ----
+
+test("an oversized body is refused before parsing", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    const huge = JSON.stringify({ token: "x".repeat(MAX_BODY_BYTES * 2) });
+    const res = await call("/api/login", {
+      method: "POST",
+      headers: { ...csrf, "content-type": "application/json" },
+      body: huge,
+    }).catch(() => null);
+    // The connection is destroyed mid-upload, so either a 400 or a transport
+    // error is correct — what must NOT happen is a session being issued.
+    if (res !== null) {
+      assert.ok(res.status >= 400, `expected an error, got ${res.status}`);
+      assert.equal(res.headers.get("set-cookie"), null);
+    }
+    // The process is still healthy and serving.
+    assert.equal((await call("/api/status")).status, 401);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("a slow request is timed out rather than held open forever", async () => {
+  const d = deps();
+  // Shortened so the test does not wait 10s. The check interval matters as
+  // much as the timeout: Node sweeps for expired connections on a timer, and
+  // at its 30s default a 10s headersTimeout would really be up to 40s.
+  const server = createControlServer(d, {
+    headersMs: 300,
+    requestMs: 400,
+    checkIntervalMs: 100,
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const outcome = await new Promise<{ closed: boolean; seen: string }>((resolvePromise) => {
+      let seen = "";
+      const sock = connect(port, "127.0.0.1", () => {
+        // Headers that never finish: the classic slowloris opener.
+        sock.write("POST /api/login HTTP/1.1\r\nHost: localhost\r\n");
+      });
+      // The socket MUST be read. A paused readable withholds 'close' even
+      // after the server has hung up, which looks exactly like a server that
+      // never dropped the connection.
+      sock.on("data", (c: Buffer) => (seen += c.toString()));
+      const timer = setTimeout(() => {
+        sock.destroy();
+        resolvePromise({ closed: false, seen });
+      }, 3000);
+      const done = (closed: boolean): void => {
+        clearTimeout(timer);
+        resolvePromise({ closed, seen });
+      };
+      sock.on("close", () => done(true));
+      sock.on("error", () => done(true));
+    });
+    assert.ok(outcome.closed, "the server must drop a stalled request, not hold the socket");
+    assert.match(outcome.seen, /408 Request Timeout/, "and say why before hanging up");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    d.store.close();
+  }
+});
+
+// ---- error bodies (21.6) ----
+
+test("error responses never leak internals", async () => {
+  const d = deps({
+    status: () => {
+      throw new Error("boom at /home/user/gridbot/src/secret.ts:42");
+    },
+  });
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    const res = await call("/api/status", { headers: { cookie } });
+    assert.equal(res.status, 500);
+    const body = await res.text();
+    assert.equal(body, JSON.stringify({ error: "internal error" }));
+    assert.ok(!body.includes("boom"), "no exception message");
+    assert.ok(!body.includes("/home/"), "no file paths");
+    assert.ok(!body.includes("secret.ts"));
+    // The detail is still recorded where the operator can find it.
+    assert.match(d.store.recentEvents(5)[0]!.message, /request error on \/api\/status/);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("generic error helper carries no detail", () => {
+  const r = errorResponse(404, "not found");
+  assert.equal(r.body, JSON.stringify({ error: "not found" }));
+});
+
+// ---- misc units ----
+
+test("malformed JSON bodies are rejected, not coerced", () => {
+  assert.equal(parseJsonBody(null), null);
+  assert.equal(parseJsonBody("not json"), null);
+  assert.equal(parseJsonBody("[1,2]"), null, "an array is not a request object");
+  assert.equal(parseJsonBody('"string"'), null);
+  assert.deepEqual(parseJsonBody('{"token":"x"}'), { token: "x" });
+});
+
+test("X-Forwarded-For is trusted only from a loopback peer", () => {
+  const make = (peer: string, xff?: string): IncomingMessage =>
+    ({
+      socket: { remoteAddress: peer },
+      headers: xff === undefined ? {} : { "x-forwarded-for": xff },
+    }) as unknown as IncomingMessage;
+
+  assert.equal(clientIp(make("127.0.0.1", "203.0.113.7")), "203.0.113.7", "the proxy's observation");
+  assert.equal(clientIp(make("::1", "203.0.113.7")), "203.0.113.7");
+  assert.equal(
+    clientIp(make("198.51.100.4", "203.0.113.7")),
+    "198.51.100.4",
+    "a direct client must not be able to spoof its own address past the lockout",
+  );
+  assert.equal(
+    clientIp(make("127.0.0.1", "1.1.1.1, 203.0.113.7")),
+    "203.0.113.7",
+    "rightmost entry: the address the trusted proxy actually saw",
+  );
+  assert.equal(clientIp(make("127.0.0.1")), "127.0.0.1");
+  assert.equal(clientIp(make("127.0.0.1", "  ")), "127.0.0.1", "an empty header is not an address");
+});
+
+test("the status payload mirrors the dashboard and carries no secrets", () => {
+  const p = statusPayload(model());
+  assert.equal(p["symbol"], "LINKUSDT");
+  assert.deepEqual(p["gate"], { green: true, reasons: [] });
+  assert.ok(!Object.hasOwn(p, "killArmed"), "a local TTY arming state means nothing over HTTP");
+  const serialized = JSON.stringify(p);
+  assert.ok(!/apiKey|apiSecret|token/i.test(serialized), "no credential-shaped field is ever serialized");
+});
+
+test("the events endpoint clamps its limit instead of trusting the query", async () => {
+  const d = deps();
+  for (let i = 0; i < 5; i++) d.store.addEvent("test", `event ${i}`);
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    for (const q of ["?limit=99999", "?limit=-1", "?limit=abc", ""]) {
+      const res = await call(`/api/events${q}`, { headers: { cookie } });
+      assert.equal(res.status, 200, q);
+      const body = (await res.json()) as { events: unknown[] };
+      assert.ok(body.events.length <= 200 && body.events.length > 0, `limit ${q}`);
+    }
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("unknown API routes and wrong methods are refused", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    assert.equal((await call("/api/nope", { headers: { cookie } })).status, 404);
+    assert.equal((await call("/api/status", { method: "POST", headers: { ...csrf, cookie } })).status, 405);
+    assert.equal((await call("/api/login", { headers: { cookie } })).status, 405);
+    assert.equal((await call("/", { method: "DELETE" })).status, 405);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("the static page is served, and it is the only thing served unauthenticated", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gridbot-webroot-"));
+  writeFileSync(join(dir, "index.html"), "<!doctype html><title>t</title>");
+  writeFileSync(join(dir, "secret.env"), "BINANCE_API_KEY=leak");
+  const d = deps({ staticDir: dir });
+  const { call, close } = await serve(d);
+  try {
+    const index = await call("/");
+    assert.equal(index.status, 200);
+    assert.equal(index.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.match(await index.text(), /<!doctype html>/);
+    const leak = await call("/secret.env");
+    assert.equal(leak.status, 404, "a non-asset extension in the root is still not servable");
+  } finally {
+    await close();
+    d.store.close();
+  }
+});

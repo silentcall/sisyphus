@@ -52,6 +52,14 @@ export default tseslint.config(
     },
   },
   {
+    // The web control page (21.2) is browser code: no bundler, no build step,
+    // served as-is. It runs in a document, not in Node.
+    files: ["web/**/*.js"],
+    languageOptions: {
+      globals: { document: "readonly", window: "readonly", fetch: "readonly", location: "readonly" },
+    },
+  },
+  {
     // Tests assert on deliberately wrong shapes and hand-built fakes.
     files: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     rules: {

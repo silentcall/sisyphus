@@ -1,0 +1,9 @@
+/* Placeholder styles; step 44 (21.7) builds the real control page. */
+:root {
+  color-scheme: dark light;
+}
+body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  padding: 1.5rem;
+}
