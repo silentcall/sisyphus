@@ -25,7 +25,7 @@
     "bot:supervised": "bash scripts/run-forever.sh",
     "flatten": "node --env-file-if-exists=.env dist/flatten.js",
     "report": "npm run build && node dist/report.js",
-    "scan": "npm run build && node dist/scan.js",
+    "scan": "npm run build && node --env-file-if-exists=.env dist/scan.js",
     "test": "npm run build && node --test \"dist/**/*.test.js\"",
     "lab": "npm run build && node dist/lab.js",
     "backtest": "npm run build && node dist/backtest.js",

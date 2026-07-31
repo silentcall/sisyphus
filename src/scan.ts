@@ -30,6 +30,12 @@ import {
   type HealthVerdict,
 } from "./health.js";
 import {
+  capturePctPerDay,
+  configuredStepPctAtTop,
+  formatCandidateTable,
+  formatRejectedSection,
+} from "./scanReport.js";
+import {
   evaluateRotationRules,
   evaluateRerangeRules,
   stageBEventCount,
@@ -354,25 +360,32 @@ export async function performScan(
 
     // ---- output -------------------------------------------------------------
     out(`\n=== candidates (eligible ${candidates.length}, sMin ${(sMin * 100).toFixed(2)}%) ===`);
-    for (const r of candidates.slice(0, 10)) {
-      out(
-        `  ${r.symbol.padEnd(12)} score ${r.score.score.toFixed(1).padStart(6)}` +
-          ` (${r.score.revPerDay.toFixed(1)} rev/day x ${(r.score.liveness * 100).toFixed(0)}% live)` +
-          (r.optimal ? ` s* ${(r.optimal.stepFraction * 100).toFixed(2)}% (${r.optimal.multiple}x)` : "") +
-          (r.range
-            ? ` range ${r.range.lowerBound}-${r.range.upperBound} step ${r.range.stepPctAtTop.toFixed(2)}%`
-            : ""),
-      );
-    }
+    for (const line of formatCandidateTable(candidates)) out(line);
+    // 20.1: rejected pairs used to be invisible, so "no candidates" and "a
+    // floor is misconfigured" looked identical from the output.
+    const rejected = reports.filter((r) => !r.eligible && r.symbol !== cfg.symbol);
+    out(`\n=== rejected (${rejected.length} of ${reports.length} scanned) ===`);
+    for (const line of formatRejectedSection(rejected)) out(line);
     out(`\n=== incumbent ${cfg.symbol} ===`);
     out(
       `  score ${incScore.toFixed(1)} (${(inc?.score.revPerDay ?? 0).toFixed(1)} rev/day x ${((inc?.score.liveness ?? 0) * 100).toFixed(0)}% live)`,
     );
     if (inc?.optimal) {
+      const capture = capturePctPerDay(inc);
       out(
         `  optimal step s* ${(inc.optimal.stepFraction * 100).toFixed(2)}% (${inc.optimal.multiple}x sMin, ` +
-          `${inc.optimal.candidates.find((c) => c.multiple === inc.optimal!.multiple)?.reversals ?? 0} reversals/24h measured)`,
+          `${inc.optimal.candidates.find((c) => c.multiple === inc.optimal!.multiple)?.reversals ?? 0} reversals/24h measured` +
+          (capture === null ? "" : `, capture ${capture.toFixed(2)}%/d`) +
+          `)`,
       );
+      // Configured vs derived: the gap is what a re-range would close.
+      if (inc.range) {
+        const configuredStepPct = configuredStepPctAtTop(cfg);
+        out(
+          `  configured step ${configuredStepPct.toFixed(2)}% at top on [${cfg.lowerBound}, ${cfg.upperBound}]` +
+            ` vs derived ${inc.range.stepPctAtTop.toFixed(2)}% on [${inc.range.lowerBound}, ${inc.range.upperBound}]`,
+        );
+      }
     }
     out(
       health.unhealthy
