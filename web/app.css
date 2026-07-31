@@ -1,9 +1,615 @@
-/* Placeholder styles; step 44 (21.7) builds the real control page. */
+/* Sisyphus control panel (BUILD_SPEC.md 21.7, step 44).
+ *
+ * No remote fonts, no remote anything: the CSP served with this page is
+ * default-src 'self', so every asset here is either local or a system stack.
+ *
+ * Colour carries meaning, not mood. Buys rest BELOW the price and are cool;
+ * sells rest ABOVE and are warm. That maps to the grid's actual geometry
+ * rather than to profit sentiment, and it stays legible to the ~8% of men who
+ * would read a red/green ladder as one colour. Alarm red appears in exactly
+ * one situation — the engine is halted, or is about to be — so its presence
+ * on screen always means the same thing.
+ */
+
 :root {
-  color-scheme: dark light;
+  --void: #12131a;
+  --slab: #191b24;
+  --slab-hi: #1f2230;
+  --line: #2b2e3d;
+  --text: #e8e6e3;
+  --text-dim: #9a9cab;
+  --text-faint: #6a6d7d;
+  --buy: #5b9dd9;
+  --sell: #d98b5b;
+  --alarm: #e05252;
+  --ok: #7fb069;
+
+  /* Monospace is the DISPLAY face here, not the code face: this panel is
+     almost entirely aligned decimals, and it mirrors a terminal dashboard. */
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --rung-gap: 1.5rem;
 }
+
+* {
+  box-sizing: border-box;
+}
+
 body {
-  font-family: system-ui, sans-serif;
   margin: 0;
-  padding: 1.5rem;
+  padding: 0;
+  background: var(--void);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--buy);
+  outline-offset: 2px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---- type ---------------------------------------------------------------- */
+
+.wordmark {
+  font-family: var(--mono);
+  font-size: clamp(1.75rem, 7vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  margin: 0;
+}
+
+.wordmark-sm {
+  font-size: clamp(1.25rem, 5vw, 1.6rem);
+  letter-spacing: -0.03em;
+}
+
+.section-title {
+  font-family: var(--sans);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  margin: 0;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.section-meta {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  margin: 0;
+}
+
+.empty {
+  font-size: 0.85rem;
+  color: var(--text-faint);
+  margin: 0;
+}
+
+/* ---- sign in ------------------------------------------------------------- */
+
+.gate {
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: 4rem 1.25rem 2rem;
+}
+
+.gate-note {
+  font-size: 0.85rem;
+  color: var(--text-faint);
+  margin: 0.25rem 0 2rem;
+}
+
+.login {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.field-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.field-input {
+  font-family: var(--mono);
+  font-size: 1rem;
+  color: var(--text);
+  background: var(--slab);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 0.6rem 0.7rem;
+  width: 100%;
+}
+
+.field-input:focus {
+  border-color: var(--buy);
+}
+
+/* ---- buttons ------------------------------------------------------------- */
+
+.button {
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--slab-hi);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 0.65rem 1rem;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.button:hover:not(:disabled) {
+  background: #262a3a;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button-primary {
+  background: var(--buy);
+  border-color: var(--buy);
+  color: #0d1016;
+}
+
+.button-primary:hover:not(:disabled) {
+  background: #6faae0;
+}
+
+.button-alarm {
+  border-color: var(--alarm);
+  color: var(--alarm);
+}
+
+.button-alarm:hover:not(:disabled) {
+  background: rgba(224, 82, 82, 0.12);
+}
+
+.button-quiet {
+  background: none;
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+/* ---- panel shell --------------------------------------------------------- */
+
+.panel {
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: 1.25rem 1.25rem 4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5rem;
+}
+
+.masthead {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.75rem 1rem;
+  align-items: start;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.masthead-id {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.mode {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--text-faint);
+}
+
+.mode-live {
+  color: var(--alarm);
+}
+
+.masthead-state {
+  grid-column: 1 / -1;
+  order: 3;
+}
+
+.verdict {
+  font-family: var(--mono);
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.verdict-ok {
+  color: var(--ok);
+}
+
+.verdict-warn {
+  color: var(--sell);
+}
+
+.verdict-alarm {
+  color: var(--alarm);
+}
+
+.verdict-detail {
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  margin: 0.15rem 0 0;
+}
+
+/* ---- the ladder (signature) ---------------------------------------------- */
+
+.ladder {
+  position: relative;
+  padding: 0.5rem 0;
+}
+
+.rungs {
+  display: flex;
+  flex-direction: column-reverse; /* lowest price at the bottom, as priced */
+}
+
+.rung {
+  position: relative;
+  display: grid;
+  grid-template-columns: 4.5rem 1fr 4.5rem;
+  align-items: center;
+  gap: 0.5rem;
+  height: var(--rung-gap);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--text-faint);
+}
+
+.rung::before {
+  content: "";
+  grid-column: 2;
+  height: 1px;
+  background: var(--line);
+}
+
+.rung-buy::before {
+  background: linear-gradient(to right, var(--buy), rgba(91, 157, 217, 0.15));
+}
+
+.rung-sell::before {
+  background: linear-gradient(to left, var(--sell), rgba(217, 139, 91, 0.15));
+}
+
+.rung-price {
+  grid-column: 1;
+  text-align: right;
+  color: var(--text-dim);
+}
+
+.rung-order {
+  grid-column: 3;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+}
+
+.rung-buy .rung-order {
+  color: var(--buy);
+}
+
+.rung-sell .rung-order {
+  color: var(--sell);
+}
+
+.rung-pending .rung-order {
+  color: var(--text-faint);
+}
+
+/* The live price: a line laid across the ladder wherever the market sits. */
+.marker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.marker::before {
+  content: "";
+  flex: 1;
+  height: 2px;
+  background: var(--text);
+}
+
+.marker-price {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--void);
+  background: var(--text);
+  padding: 0.05rem 0.4rem;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.marker-out::before {
+  background: var(--alarm);
+}
+
+.marker-out .marker-price {
+  background: var(--alarm);
+  color: #12131a;
+}
+
+/* ---- figures ------------------------------------------------------------- */
+
+.figure-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 1.25rem 1rem;
+  margin: 0.75rem 0 0;
+}
+
+.figure {
+  display: flex;
+  flex-direction: column-reverse; /* value reads first, label explains it */
+  gap: 0.2rem;
+}
+
+.figure-label {
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  margin: 0;
+}
+
+.figure-value {
+  font-family: var(--mono);
+  font-size: 1.35rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.figure-up {
+  color: var(--ok);
+}
+
+.figure-down {
+  color: var(--alarm);
+}
+
+/* ---- row lists ----------------------------------------------------------- */
+
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.row-time {
+  color: var(--text-faint);
+  flex: 0 0 auto;
+}
+
+.row-side {
+  flex: 0 0 2.5rem;
+  font-weight: 700;
+}
+
+.row-buy .row-side {
+  color: var(--buy);
+}
+
+.row-sell .row-side {
+  color: var(--sell);
+}
+
+.row-body {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.row-flag {
+  color: var(--sell);
+}
+
+/* ---- controls ------------------------------------------------------------ */
+
+.controls {
+  border-top: 1px solid var(--line);
+  padding-top: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.config {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.9rem;
+}
+
+.config button {
+  align-self: flex-start;
+}
+
+.control-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.control-note {
+  font-size: 0.8rem;
+  color: var(--text-faint);
+  margin: 0;
+  max-width: 44rem;
+}
+
+/* ---- notices ------------------------------------------------------------- */
+
+.notice {
+  font-size: 0.85rem;
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border-radius: 2px;
+  border-left: 2px solid var(--line);
+  background: var(--slab);
+}
+
+.notice-alarm {
+  border-left-color: var(--alarm);
+  color: var(--alarm);
+}
+
+.notice-ok {
+  border-left-color: var(--ok);
+  color: var(--ok);
+}
+
+/* ---- confirmation -------------------------------------------------------- */
+
+.confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(9, 10, 14, 0.8);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 1rem;
+  z-index: 10;
+}
+
+.confirm {
+  background: var(--slab);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1.25rem;
+  width: 100%;
+  max-width: 32rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.confirm-title {
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.confirm-body {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.confirm-body li {
+  padding-left: 0.9rem;
+  border-left: 2px solid var(--sell);
+  overflow-wrap: anywhere;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+/* ---- wider screens ------------------------------------------------------- */
+
+@media (min-width: 52rem) {
+  :root {
+    --rung-gap: 1.7rem;
+  }
+
+  .panel {
+    padding: 2rem 2rem 5rem;
+  }
+
+  .masthead {
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+  }
+
+  .masthead-state {
+    grid-column: 2;
+    order: 0;
+    text-align: right;
+  }
+
+  .rung {
+    grid-template-columns: 6rem 1fr 6rem;
+    font-size: 0.85rem;
+  }
+
+  .confirm-backdrop {
+    align-items: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
 }

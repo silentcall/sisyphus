@@ -3,17 +3,160 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
     <title>Sisyphus control</title>
+    <!-- No inline style or script anywhere on this page: the CSP served with
+         it is script-src 'self'; style-src 'self', and an inline block would
+         be refused by the browser rather than quietly working. -->
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
-    <!-- Placeholder shell. Step 44 (21.7) builds the real control page:
-         text-content-only rendering, mobile-responsive panels mirroring
-         ui.tsx, and the two-step confirm UI for destructive actions. -->
-    <main id="app">
-      <h1>Sisyphus</h1>
-      <p id="state">loading…</p>
+    <!-- Sign in ------------------------------------------------------------->
+    <section id="gate" class="gate" aria-labelledby="gate-title">
+      <h1 id="gate-title" class="wordmark">Sisyphus</h1>
+      <p class="gate-note">The boulder always rolls back down.</p>
+      <form id="login" class="login" autocomplete="off">
+        <label class="field">
+          <span class="field-label">Control token</span>
+          <input
+            id="token"
+            class="field-input"
+            type="password"
+            name="token"
+            autocomplete="current-password"
+            spellcheck="false"
+            required
+          />
+        </label>
+        <button id="login-submit" class="button button-primary" type="submit">Sign in</button>
+        <p id="login-error" class="notice notice-alarm" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <!-- Control panel -------------------------------------------------------->
+    <main id="panel" class="panel" hidden>
+      <header class="masthead">
+        <div class="masthead-id">
+          <span id="mode" class="mode">…</span>
+          <h1 id="symbol" class="wordmark wordmark-sm">…</h1>
+        </div>
+        <div class="masthead-state">
+          <p id="verdict" class="verdict">Connecting…</p>
+          <p id="verdict-detail" class="verdict-detail"></p>
+        </div>
+        <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
+      </header>
+
+      <!-- The signature element: the grid as an actual ladder. Buys rest
+           below the price, sells above, and the marker sits where the market
+           is. Out of range, it clamps to the edge and says so. -->
+      <section class="ladder-panel" aria-labelledby="ladder-title">
+        <div class="section-head">
+          <h2 id="ladder-title" class="section-title">Grid</h2>
+          <p id="ladder-bounds" class="section-meta"></p>
+        </div>
+        <div id="ladder" class="ladder" role="img" aria-label="Grid levels and current price">
+          <div id="rungs" class="rungs"></div>
+          <div id="marker" class="marker" hidden>
+            <span id="marker-price" class="marker-price"></span>
+          </div>
+        </div>
+        <p id="ladder-empty" class="empty">No levels yet.</p>
+      </section>
+
+      <section class="figures" aria-labelledby="figures-title">
+        <h2 id="figures-title" class="section-title">Result</h2>
+        <dl id="figures" class="figure-list"></dl>
+      </section>
+
+      <section aria-labelledby="fills-title">
+        <div class="section-head">
+          <h2 id="fills-title" class="section-title">Fills</h2>
+        </div>
+        <ol id="fills" class="rows"></ol>
+        <p id="fills-empty" class="empty">Nothing filled yet.</p>
+      </section>
+
+      <section aria-labelledby="events-title">
+        <div class="section-head">
+          <h2 id="events-title" class="section-title">Log</h2>
+        </div>
+        <ol id="events" class="rows"></ol>
+      </section>
+
+      <!-- Controls last: reachable, never the first thing a thumb lands on. -->
+      <section class="controls" aria-labelledby="controls-title">
+        <h2 id="controls-title" class="section-title">Controls</h2>
+
+        <form id="config-form" class="config">
+          <p class="control-note">
+            Changes are written to the config file and take effect at the next restart. The engine keeps
+            running on its current settings until then.
+          </p>
+          <div class="config-grid">
+            <label class="field">
+              <span class="field-label">Lower bound</span>
+              <input class="field-input" type="text" inputmode="decimal" name="lowerBound" />
+            </label>
+            <label class="field">
+              <span class="field-label">Upper bound</span>
+              <input class="field-input" type="text" inputmode="decimal" name="upperBound" />
+            </label>
+            <label class="field">
+              <span class="field-label">Grid levels</span>
+              <input class="field-input" type="text" inputmode="numeric" name="numGrids" />
+            </label>
+            <label class="field">
+              <span class="field-label">Quote per order</span>
+              <input class="field-input" type="text" inputmode="decimal" name="quotePerOrder" />
+            </label>
+            <label class="field">
+              <span class="field-label">Total capital</span>
+              <input class="field-input" type="text" inputmode="decimal" name="totalQuoteCapital" />
+            </label>
+            <label class="field">
+              <span class="field-label">Max daily loss</span>
+              <input class="field-input" type="text" inputmode="decimal" name="maxDailyLossQuote" />
+            </label>
+            <label class="field">
+              <span class="field-label">Max unrealized loss</span>
+              <input class="field-input" type="text" inputmode="decimal" name="maxUnrealizedLossQuote" />
+            </label>
+          </div>
+          <button class="button" type="submit">Stage config changes</button>
+        </form>
+
+        <div class="control-row">
+          <button id="stop" class="button" type="button">Stop the engine</button>
+          <button id="kill" class="button button-alarm" type="button">Halt and cancel all orders</button>
+        </div>
+        <p class="control-note">Stopping leaves resting orders on the exchange. Halting cancels them.</p>
+      </section>
+
+      <p id="panel-error" class="notice notice-alarm" role="alert" hidden></p>
     </main>
+
+    <!-- Confirmation. Every destructive action passes through here, and the
+         text shown is the server's own summary of what it will do — not a
+         restatement this page invented, which could drift from the truth. -->
+    <div id="confirm" class="confirm-backdrop" hidden>
+      <div
+        class="confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+        aria-describedby="confirm-body"
+      >
+        <h2 id="confirm-title" class="confirm-title">Confirm</h2>
+        <ul id="confirm-body" class="confirm-body"></ul>
+        <p id="confirm-error" class="notice notice-alarm" role="alert" hidden></p>
+        <div class="confirm-actions">
+          <button id="confirm-cancel" class="button button-quiet" type="button">Cancel</button>
+          <button id="confirm-go" class="button button-alarm" type="button">Confirm</button>
+        </div>
+      </div>
+    </div>
+
     <script src="/app.js"></script>
   </body>
 </html>

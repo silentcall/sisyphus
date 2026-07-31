@@ -56,7 +56,16 @@ export default tseslint.config(
     // served as-is. It runs in a document, not in Node.
     files: ["web/**/*.js"],
     languageOptions: {
-      globals: { document: "readonly", window: "readonly", fetch: "readonly", location: "readonly" },
+      globals: {
+        document: "readonly",
+        window: "readonly",
+        fetch: "readonly",
+        location: "readonly",
+        setInterval: "readonly",
+        clearInterval: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+      },
     },
   },
   {

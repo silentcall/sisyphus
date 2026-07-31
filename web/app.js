@@ -1,4 +1,463 @@
-// Placeholder client; step 44 (21.7) builds the real control page.
-// Rendering rule for that step, fixed here so it is not forgotten: every
-// dynamic value is inserted with textContent, never innerHTML (21.3a).
-document.getElementById("state").textContent = "control page: step 44";
+// Sisyphus control page (BUILD_SPEC.md 21.7, step 44).
+//
+// Vanilla JS, no framework, no build step — the page is served as written, so
+// what you read here is what runs.
+//
+// TWO RULES, both from 21.3a, both load-bearing:
+//
+//   1. Every dynamic value is inserted with textContent. `innerHTML` does not
+//      appear in this file. Inputs are operator-only today, but a halt reason
+//      or an event message is still text this page did not author, and there
+//      is no version of that worth an XSS path into a page that can move
+//      money. `el()` below is the only DOM constructor, and it only ever sets
+//      textContent.
+//   2. Destructive actions go through the server's two-step confirm. The text
+//      shown in the dialog is the server's own summary of what it will do —
+//      never a restatement written here, which could drift from the truth.
+
+const CSRF = { "X-Requested-With": "sisyphus-web", "Content-Type": "application/json" };
+const POLL_MS = 5000;
+
+const $ = (id) => document.getElementById(id);
+
+/** The only DOM constructor in this file, and it cannot set markup. */
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function clear(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function show(node, on) {
+  node.hidden = !on;
+}
+
+function notice(node, message) {
+  if (message === null) {
+    node.textContent = "";
+    show(node, false);
+    return;
+  }
+  node.textContent = message;
+  show(node, true);
+}
+
+// ---- transport --------------------------------------------------------------
+
+/** Every response shape this page understands: {status, body}. */
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    method: options.method ?? "GET",
+    headers: options.method === "POST" ? CSRF : { "X-Requested-With": "sisyphus-web" },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    credentials: "same-origin",
+  });
+  // A body is not guaranteed: a 204, a dropped connection, or an oversized
+  // request the server destroyed mid-flight all arrive without parseable JSON.
+  let body;
+  try {
+    body = await res.json();
+  } catch {
+    body = {};
+  }
+  return { status: res.status, body };
+}
+
+// ---- formatting -------------------------------------------------------------
+
+const money = (n) => (typeof n === "number" ? (n >= 0 ? "+" : "") + n.toFixed(2) : "—");
+const plain = (n) => (typeof n === "number" ? n.toFixed(2) : "—");
+
+function clock(ms) {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+// ---- rendering --------------------------------------------------------------
+
+/**
+ * The grid, drawn as the ladder it is: levels stacked in price order, resting
+ * orders marked in the margin they sit in, and the live price laid across
+ * wherever the market currently is. Out of range, the marker clamps to the
+ * edge and turns alarm — the ladder should look wrong when the situation is.
+ */
+function renderLadder(status) {
+  const rungs = $("rungs");
+  const marker = $("marker");
+  clear(rungs);
+
+  const levels = Array.isArray(status.levels) ? status.levels : [];
+  show($("ladder-empty"), levels.length === 0);
+  $("ladder-bounds").textContent =
+    levels.length === 0 ? "" : `${plain(status.lowerBound)} – ${plain(status.upperBound)}`;
+
+  if (levels.length === 0) {
+    show(marker, false);
+    return;
+  }
+
+  // levelRows() hands them over top-first; the ladder stacks bottom-up in CSS,
+  // so reversing here puts the lowest price at the bottom where it belongs.
+  const ordered = levels.slice().reverse();
+  for (const level of ordered) {
+    const side = level.side === "BUY" ? "buy" : level.side === "SELL" ? "sell" : null;
+    const pending = level.status === "PENDING_NEW";
+    const rung = el(
+      "div",
+      ["rung", side ? `rung-${side}` : "", pending ? "rung-pending" : ""].filter(Boolean).join(" "),
+    );
+    rung.appendChild(el("span", "rung-price", level.price));
+    rung.appendChild(el("span", "rung-order", side ? (pending ? `${side} …` : side) : ""));
+    rungs.appendChild(rung);
+  }
+
+  const mid = (status.bid + status.ask) / 2;
+  const lower = status.lowerBound;
+  const upper = status.upperBound;
+  if (!(mid > 0) || !(upper > lower)) {
+    show(marker, false);
+    return;
+  }
+  const fraction = (mid - lower) / (upper - lower);
+  const outside = fraction < 0 || fraction > 1;
+  const clamped = Math.min(Math.max(fraction, 0), 1);
+  // Measured from the DOM so the marker lands on the same scale the rungs
+  // were drawn on, whatever the rung height resolved to. The span runs
+  // centre-to-centre, not edge-to-edge: the lowest rung's line sits half a
+  // rung above the box's bottom, and a marker at the lower bound has to meet
+  // it rather than float below it.
+  //
+  // Setting a property through element.style is a CSSOM write. CSP's inline
+  // rules cover <style> blocks and style attributes parsed from markup, not
+  // this — so it works under style-src 'self' with no exception granted.
+  const height = rungs.getBoundingClientRect().height;
+  const rung = height / ordered.length;
+  marker.style.bottom = `${rungs.offsetTop + rung / 2 + clamped * (height - rung)}px`;
+  marker.className = outside ? "marker marker-out" : "marker";
+  $("marker-price").textContent = outside ? `${plain(mid)} out of range` : plain(mid);
+  show(marker, true);
+}
+
+function figure(label, value, tone) {
+  const wrap = el("div", "figure");
+  wrap.appendChild(el("dd", ["figure-value", tone ?? ""].filter(Boolean).join(" "), value));
+  wrap.appendChild(el("dt", "figure-label", label));
+  return wrap;
+}
+
+function renderFigures(status) {
+  const list = $("figures");
+  clear(list);
+  const perf = status.perf ?? {};
+  const tone = (n) => (typeof n !== "number" || n === 0 ? "" : n > 0 ? "figure-up" : "figure-down");
+  list.appendChild(figure("Net today", money(perf.pnlToday), tone(perf.pnlToday)));
+  list.appendChild(figure("Cycles today", perf.cyclesToday ?? "—"));
+  list.appendChild(figure("Net all time", money(perf.pnlAll), tone(perf.pnlAll)));
+  list.appendChild(figure("Cycles all time", perf.cyclesAll ?? "—"));
+  list.appendChild(figure("Unrealized", money(perf.unrealized), tone(perf.unrealized)));
+  list.appendChild(figure("Loss budget", `${plain(perf.unrealizedLimit)}`, "" /* a limit is not a result */));
+  list.appendChild(figure("Inventory", `${perf.inventoryBase ?? "—"}`));
+  list.appendChild(figure("Banked", plain(perf.banked)));
+}
+
+function renderFills(status) {
+  const list = $("fills");
+  clear(list);
+  const fills = Array.isArray(status.fills) ? status.fills : [];
+  show($("fills-empty"), fills.length === 0);
+  for (const fill of fills) {
+    const row = el("li", `row row-${fill.side === "BUY" ? "buy" : "sell"}`);
+    row.appendChild(el("span", "row-time", clock(fill.ts)));
+    row.appendChild(el("span", "row-side", fill.side));
+    row.appendChild(el("span", "row-body", `${fill.qty} @ ${fill.avgPrice} = ${fill.quote}`));
+    if (fill.partial) row.appendChild(el("span", "row-flag", "partial"));
+    list.appendChild(row);
+  }
+}
+
+function renderEvents(events) {
+  const list = $("events");
+  clear(list);
+  for (const event of events) {
+    const row = el("li", "row");
+    row.appendChild(el("span", "row-time", clock(event.ts)));
+    row.appendChild(el("span", "row-side", event.kind));
+    row.appendChild(el("span", "row-body", event.message));
+    list.appendChild(row);
+  }
+}
+
+/**
+ * One line answering the only question that matters at a glance: is the bot
+ * fine? Ordered by severity, because the worst true thing is the one the
+ * operator needs first.
+ */
+function renderVerdict(status) {
+  const verdict = $("verdict");
+  const detail = $("verdict-detail");
+  let text = "Trading";
+  let tone = "verdict-ok";
+  let because = "";
+
+  if (status.halted) {
+    text = "Halted";
+    tone = "verdict-alarm";
+    because = status.haltReason ?? "";
+  } else if (status.userStreamGap) {
+    text = "Blind to fills";
+    tone = "verdict-alarm";
+    because = "The user stream dropped. Reconciliation has not confirmed what was missed.";
+  } else if (status.buysPaused) {
+    text = "Buys paused";
+    tone = "verdict-warn";
+    because = status.buysPaused;
+  } else if (status.gate && status.gate.green === false) {
+    text = "Gate red";
+    tone = "verdict-warn";
+    because = (status.gate.reasons ?? []).join(" · ");
+  }
+
+  verdict.textContent = text;
+  verdict.className = `verdict ${tone}`;
+  detail.textContent = because;
+}
+
+function renderStatus(status) {
+  const mode = $("mode");
+  mode.textContent = status.mode ?? "";
+  mode.className = status.mode === "LIVE" ? "mode mode-live" : "mode";
+  $("symbol").textContent = status.symbol ?? "";
+  renderVerdict(status);
+  renderLadder(status);
+  renderFigures(status);
+  renderFills(status);
+  fillConfigDefaults(status);
+}
+
+/** Seed the config inputs from the running config, but never fight the
+ *  operator: a field they have touched keeps what they typed. */
+const touched = new Set();
+function fillConfigDefaults(status) {
+  const form = $("config-form");
+  const seed = { lowerBound: status.lowerBound, upperBound: status.upperBound };
+  for (const [name, value] of Object.entries(seed)) {
+    const input = form.elements[name];
+    if (input && !touched.has(name) && document.activeElement !== input) {
+      input.value = value === undefined || value === null ? "" : String(value);
+    }
+  }
+}
+
+// ---- the two-step confirm ---------------------------------------------------
+
+let pending = null;
+
+function openConfirm(action, payload, token, summary) {
+  pending = { action, payload, token };
+  const body = $("confirm-body");
+  clear(body);
+  for (const line of summary) body.appendChild(el("li", null, line));
+  notice($("confirm-error"), null);
+  show($("confirm"), true);
+  $("confirm-go").focus();
+}
+
+function closeConfirm() {
+  pending = null;
+  show($("confirm"), false);
+}
+
+/**
+ * Send a control action. The first call is expected to come back 409 with a
+ * confirmation token: that is the design, not an error. Nothing happens until
+ * the operator confirms the summary the server sent back.
+ */
+async function control(action, payload = {}, token) {
+  const { status, body } = await api(`/api/control/${action}`, {
+    method: "POST",
+    body: { payload, confirmToken: token },
+  });
+
+  if (status === 409 && body.confirmToken) {
+    openConfirm(action, payload, body.confirmToken, body.summary ?? ["Confirm this action."]);
+    return null;
+  }
+  if (status === 401) {
+    toGate("Your session ended. Sign in again.");
+    return null;
+  }
+  if (status !== 200) {
+    const detail = Array.isArray(body.errors) ? body.errors.join(" · ") : (body.error ?? "Request failed");
+    return { ok: false, message: detail };
+  }
+  return { ok: true, body };
+}
+
+async function runPending() {
+  if (!pending) return;
+  const { action, payload, token } = pending;
+  $("confirm-go").disabled = true;
+  const result = await control(action, payload, token);
+  $("confirm-go").disabled = false;
+  if (result === null) return; // a fresh token was issued; the dialog is showing it
+  if (!result.ok) {
+    notice($("confirm-error"), result.message);
+    return;
+  }
+  closeConfirm();
+  notice(
+    $("panel-error"),
+    action === "config"
+      ? "Config staged. Restart the bot for it to take effect."
+      : "Done. Watch the log below.",
+  );
+  $("panel-error").className = "notice notice-ok";
+  await refresh();
+}
+
+// ---- config form ------------------------------------------------------------
+
+const NUMERIC_FIELDS = [
+  "lowerBound",
+  "upperBound",
+  "numGrids",
+  "quotePerOrder",
+  "totalQuoteCapital",
+  "maxDailyLossQuote",
+  "maxUnrealizedLossQuote",
+];
+
+/** Only fields the operator actually filled in are sent. Everything else is
+ *  left alone — a blank box means "don't touch this", not "set it to zero". */
+function configPayload() {
+  const form = $("config-form");
+  const payload = {};
+  for (const name of NUMERIC_FIELDS) {
+    const raw = (form.elements[name]?.value ?? "").trim();
+    if (raw === "") continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return { error: `${name} must be a number.` };
+    payload[name] = value;
+  }
+  return { payload };
+}
+
+// ---- polling ----------------------------------------------------------------
+
+let timer = null;
+
+async function refresh() {
+  const status = await api("/api/status");
+  if (status.status === 401) {
+    toGate("Your session ended. Sign in again.");
+    return;
+  }
+  if (status.status !== 200) {
+    notice($("panel-error"), "Cannot reach the bot. Retrying.");
+    $("panel-error").className = "notice notice-alarm";
+    return;
+  }
+  renderStatus(status.body);
+  const events = await api("/api/events?limit=20");
+  if (events.status === 200) renderEvents(events.body.events ?? []);
+}
+
+function toPanel() {
+  show($("gate"), false);
+  show($("panel"), true);
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => {
+    void refresh();
+  }, POLL_MS);
+  void refresh();
+}
+
+function toGate(message) {
+  if (timer) clearInterval(timer);
+  timer = null;
+  closeConfirm();
+  show($("panel"), false);
+  show($("gate"), true);
+  notice($("login-error"), message ?? null);
+  $("token").value = "";
+}
+
+// ---- wiring -----------------------------------------------------------------
+
+$("login").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const button = $("login-submit");
+  button.disabled = true;
+  notice($("login-error"), null);
+  const { status, body } = await api("/api/login", {
+    method: "POST",
+    body: { token: $("token").value },
+  });
+  button.disabled = false;
+  if (status === 200) {
+    $("token").value = "";
+    toPanel();
+    return;
+  }
+  notice(
+    $("login-error"),
+    status === 429
+      ? "Too many attempts from this address. Wait, then try again."
+      : (body.error ?? "That token was not accepted."),
+  );
+});
+
+$("sign-out").addEventListener("click", async () => {
+  await api("/api/logout", { method: "POST", body: {} });
+  toGate(null);
+});
+
+$("config-form").addEventListener("input", (e) => {
+  if (e.target && e.target.name) touched.add(e.target.name);
+});
+
+$("config-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  notice($("panel-error"), null);
+  const { payload, error } = configPayload();
+  if (error) {
+    notice($("panel-error"), error);
+    $("panel-error").className = "notice notice-alarm";
+    return;
+  }
+  const result = await control("config", payload);
+  if (result && !result.ok) {
+    notice($("panel-error"), result.message);
+    $("panel-error").className = "notice notice-alarm";
+  }
+});
+
+$("stop").addEventListener("click", () => {
+  void control("stop");
+});
+
+$("kill").addEventListener("click", () => {
+  void control("kill");
+});
+
+$("confirm-go").addEventListener("click", () => {
+  void runPending();
+});
+
+$("confirm-cancel").addEventListener("click", closeConfirm);
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("confirm").hidden) closeConfirm();
+});
+
+// A session cookie may already be valid from a previous visit; ask before
+// showing the sign-in form, so a returning operator lands straight on status.
+void (async () => {
+  const probe = await api("/api/status");
+  if (probe.status === 200) toPanel();
+})();
