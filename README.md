@@ -227,6 +227,51 @@ the last backup are not in the restored ledger. Reconciliation recovers the
 _order_ state from the exchange; it cannot recover PnL history that only ever
 existed in the lost file. That is the argument for a daily cadence.
 
+## Surviving a reboot
+
+`npm run bot:supervised` restarts the bot after a crash or a hard halt — but
+only while its own shell is alive. Nothing brings it back after a power cut or
+a host reboot, and a bot that is not running is a bot that is not reconciling,
+not alerting, and not watching the orders still resting on the exchange.
+
+**systemd (preferred)** — a template lives at
+[`scripts/sisyphus.service`](scripts/sisyphus.service). Edit the three marked
+placeholders (user, working directory, npm path), then:
+
+```sh
+sudo cp scripts/sisyphus.service /etc/systemd/system/sisyphus.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now sisyphus
+systemctl status sisyphus
+journalctl -u sisyphus -f      # live log
+sudo systemctl stop sisyphus   # graceful stop (resting orders are LEFT — see below)
+```
+
+The unit starts `bot:supervised`, not `bot`: the script handles crash loops
+with backoff, systemd handles reboots and OOM kills. It waits for
+`time-sync.target` because Binance rejects signed requests whose timestamp has
+drifted, and it runs with `ProtectSystem=strict` / `ProtectHome=read-only` and
+a writable-path allowlist limited to the project directory.
+
+**cron alternative**, where systemd isn't available:
+
+```sh
+crontab -e
+@reboot cd /path/to/sisyphus && /usr/bin/npm run bot:supervised >> boot.log 2>&1
+```
+
+Both forms need an **absolute** npm path (`command -v npm`) — neither systemd
+nor cron does a PATH lookup, and under nvm npm is not in `/usr/bin`. Verify
+the unit before trusting it: `systemd-analyze verify
+/etc/systemd/system/sisyphus.service` reports a wrong path instead of failing
+silently at 3 a.m. The same applies to the backup and digest cron lines above.
+
+Either way: stopping the service does **not** cancel resting orders — that is
+the same deliberate behaviour as pressing `q`. To leave the exchange flat, run
+`npm run flatten` before stopping. And after any unexpected restart, check the
+startup reconciliation in `gridbot.log`: it is what proves the local database
+and the exchange still agree.
+
 ## Weekly KPI digest
 
 `npm run digest` sends one Telegram message a week with the five KPIs that
