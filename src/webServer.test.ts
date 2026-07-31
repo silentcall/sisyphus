@@ -20,6 +20,7 @@ import {
 } from "./webServer.js";
 import { CSRF_HEADER, CSRF_HEADER_VALUE, SESSION_COOKIE, WebAuth } from "./webAuth.js";
 import { GridStore } from "./state.js";
+import { ActionLimiter, ConfirmStore, type ControlDeps } from "./webControl.js";
 import type { DashboardModel } from "./ui.js";
 import type { IncomingMessage } from "node:http";
 
@@ -444,6 +445,125 @@ test("unknown API routes and wrong methods are refused", async () => {
     assert.equal((await call("/api/status", { method: "POST", headers: { ...csrf, cookie } })).status, 405);
     assert.equal((await call("/api/login", { headers: { cookie } })).status, 405);
     assert.equal((await call("/", { method: "DELETE" })).status, 405);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+// ---- control endpoints (step 43) ----
+
+function controlDeps(store: GridStore, sink: { killed: string[]; rotations: unknown[] }): ControlDeps {
+  return {
+    store,
+    readRawConfig: () => ({
+      symbol: "LINKUSDT",
+      useTestnet: true,
+      feePctPerSide: 0.00075,
+      lowerBound: 8.045,
+      upperBound: 8.673,
+      numGrids: 10,
+      quotePerOrder: 12,
+      totalQuoteCapital: 120,
+    }),
+    writeConfig: () => {},
+    config: { symbol: "LINKUSDT", useTestnet: true },
+    kill: async (r) => {
+      sink.killed.push(r);
+    },
+    stop: () => {},
+    requestRotation: (r) => sink.rotations.push(r),
+    alert: async () => true,
+    limiter: new ActionLimiter(),
+    confirms: new ConfirmStore(),
+  };
+}
+
+test("control endpoints do not exist on a read-only server", async () => {
+  const d = deps();
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    for (const p of ["/api/control/kill", "/api/control/config", "/api/control/rotate"]) {
+      const res = await call(p, { method: "POST", headers: { ...csrf, cookie }, body: "{}" });
+      assert.equal(res.status, 404, `${p} must not be half-wired`);
+    }
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("control endpoints require a session, the CSRF header, and POST", async () => {
+  const sink = { killed: [] as string[], rotations: [] as unknown[] };
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-")), "test.db"));
+  const d = deps({ store, control: controlDeps(store, sink) });
+  const { call, close } = await serve(d);
+  try {
+    // No session at all.
+    assert.equal(
+      (await call("/api/control/kill", { method: "POST", headers: csrf, body: "{}" })).status,
+      401,
+    );
+    const cookie = await loginCookie(call);
+    // Session, but the request a cross-site form could forge: no custom header.
+    assert.equal(
+      (await call("/api/control/kill", { method: "POST", headers: { cookie }, body: "{}" })).status,
+      403,
+    );
+    assert.equal((await call("/api/control/kill", { headers: { ...csrf, cookie } })).status, 405);
+    assert.deepEqual(sink.killed, [], "nothing reached the engine");
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("the kill switch needs two round trips over the wire", async () => {
+  const sink = { killed: [] as string[], rotations: [] as unknown[] };
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-")), "test.db"));
+  const d = deps({ store, control: controlDeps(store, sink) });
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    const first = await call("/api/control/kill", {
+      method: "POST",
+      headers: { ...csrf, cookie, "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(first.status, 409);
+    const { confirmToken, summary } = (await first.json()) as { confirmToken: string; summary: string[] };
+    assert.match(summary[0]!, /halt the engine now/);
+    assert.deepEqual(sink.killed, [], "a scripted single request must not fire the kill switch");
+
+    const second = await call("/api/control/kill", {
+      method: "POST",
+      headers: { ...csrf, cookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirmToken }),
+    });
+    assert.equal(second.status, 200);
+    assert.deepEqual(sink.killed, ["kill switch (web UI)"]);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("a config write over the wire returns startup's own validation errors", async () => {
+  const sink = { killed: [] as string[], rotations: [] as unknown[] };
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-")), "test.db"));
+  const d = deps({ store, control: controlDeps(store, sink) });
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    const res = await call("/api/control/config", {
+      method: "POST",
+      headers: { ...csrf, cookie, "content-type": "application/json" },
+      body: JSON.stringify({ payload: { useTestnet: false } }),
+    });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { errors: string[] };
+    assert.match(body.errors[0]!, /never settable remotely/, "the web UI cannot go live");
   } finally {
     await close();
     d.store.close();

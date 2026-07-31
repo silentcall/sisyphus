@@ -23,6 +23,15 @@ import { extname, join, resolve, sep } from "node:path";
 import type { GridStore } from "./state.js";
 import type { DashboardModel } from "./ui.js";
 import { clearedSessionCookie, hasCsrfHeader, sessionCookie, WebAuth, SESSION_TTL_MS } from "./webAuth.js";
+import { runControlAction, type ControlAction, type ControlDeps } from "./webControl.js";
+
+/** The write surface, enumerated. A path not in this map is not an action. */
+const CONTROL_ROUTES: Readonly<Record<string, ControlAction>> = Object.freeze({
+  "/api/control/config": "config",
+  "/api/control/kill": "kill",
+  "/api/control/stop": "stop",
+  "/api/control/rotate": "rotate",
+});
 
 /** 21.3a: reject oversized bodies BEFORE parsing. Every request this server
  *  accepts is a handful of JSON fields; 16 KiB is generous. */
@@ -164,6 +173,9 @@ export interface WebServerDeps {
   now?: () => number;
   /** Detailed diagnostics; never sent to a client. */
   log?: (s: string) => void;
+  /** Step 43's write paths. Omitted = a read-only server: every control
+   *  endpoint 404s rather than existing in a half-wired state. */
+  control?: ControlDeps;
 }
 
 /** Read a request body, refusing anything over the cap without parsing it. */
@@ -302,6 +314,33 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     const raw = Number(url.searchParams.get("limit") ?? "50");
     const limit = Number.isFinite(raw) ? Math.min(200, Math.max(1, Math.trunc(raw))) : 50;
     return json(200, { events: deps.store.recentEvents(limit) });
+  }
+
+  // ---- control actions (step 43) ------------------------------------------
+  const action = CONTROL_ROUTES[path];
+  if (action !== undefined) {
+    if (deps.control === undefined) return errorResponse(404, "not found");
+    if (method !== "POST") return errorResponse(405, "method not allowed");
+    // Belt and braces: the session check above already ran, but a
+    // state-changing request must ALSO carry the custom header (21.3).
+    if (!hasCsrfHeader(req.headers)) return errorResponse(403, "forbidden");
+    const body = parseJsonBody(await readBody(req));
+    if (body === null) return errorResponse(400, "bad request");
+    const confirmToken = typeof body["confirmToken"] === "string" ? body["confirmToken"] : undefined;
+    const rawPayload = body["payload"];
+    const payload =
+      typeof rawPayload === "object" && rawPayload !== null && !Array.isArray(rawPayload)
+        ? (rawPayload as Record<string, unknown>)
+        : {};
+    const outcome = await runControlAction(deps.control, {
+      action,
+      payload,
+      // The session id never leaves the server; its hash identifies the
+      // session for rate limiting and confirmation binding.
+      sessionId: session.hashedId,
+      confirmToken,
+    });
+    return json(outcome.status, outcome.body);
   }
 
   return errorResponse(404, "not found");
