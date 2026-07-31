@@ -83,6 +83,14 @@ export interface EventRow {
   message: string;
 }
 
+/** 21.3: `id` is sha256(cookie value) — the raw session id is never stored. */
+export interface WebSessionRow {
+  id: string;
+  createdAt: number;
+  lastSeenAt: number;
+  ip: string;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS orders (
   clientOrderId       TEXT PRIMARY KEY,
@@ -183,6 +191,18 @@ CREATE TABLE IF NOT EXISTS daily_stats (
   computedAt             INTEGER NOT NULL,
   PRIMARY KEY (day, generation, source)
 );
+
+-- 21.3: web control sessions. The id column is the SHA-256 of the cookie
+-- value, never the cookie value itself: a leaked DB (or a backup, or a support
+-- paste) must not hand anyone a live session. Same reasoning as password
+-- hashes.
+CREATE TABLE IF NOT EXISTS web_sessions (
+  id         TEXT    PRIMARY KEY,  -- sha256(session id), hex
+  createdAt  INTEGER NOT NULL,
+  lastSeenAt INTEGER NOT NULL,     -- sliding TTL is measured from this
+  ip         TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_web_sessions_lastSeen ON web_sessions (lastSeenAt);
 `;
 
 /**
@@ -679,5 +699,38 @@ export class GridStore {
 
   recentEvents(limit = 10): EventRow[] {
     return this.#db.prepare(`SELECT * FROM events ORDER BY id DESC LIMIT ?`).all(limit) as EventRow[];
+  }
+
+  // ---- web control sessions (21.3) ----------------------------------------
+  // `hashedId` throughout: callers hash the cookie value before it reaches the
+  // store, so a raw session id is never written to disk.
+
+  addWebSession(hashedId: string, ip: string, nowMs: number): void {
+    this.#db
+      .prepare(`INSERT OR REPLACE INTO web_sessions (id, createdAt, lastSeenAt, ip) VALUES (?, ?, ?, ?)`)
+      .run(hashedId, nowMs, nowMs, ip);
+  }
+
+  getWebSession(hashedId: string): WebSessionRow | undefined {
+    return this.#db.prepare(`SELECT * FROM web_sessions WHERE id = ?`).get(hashedId) as
+      WebSessionRow | undefined;
+  }
+
+  /** Sliding TTL: activity extends the session (21.3). */
+  touchWebSession(hashedId: string, nowMs: number): void {
+    this.#db.prepare(`UPDATE web_sessions SET lastSeenAt = ? WHERE id = ?`).run(nowMs, hashedId);
+  }
+
+  deleteWebSession(hashedId: string): void {
+    this.#db.prepare(`DELETE FROM web_sessions WHERE id = ?`).run(hashedId);
+  }
+
+  /** Drop everything idle past the TTL; returns how many went. */
+  pruneWebSessions(cutoffMs: number): number {
+    return this.#db.prepare(`DELETE FROM web_sessions WHERE lastSeenAt < ?`).run(cutoffMs).changes;
+  }
+
+  webSessions(): WebSessionRow[] {
+    return this.#db.prepare(`SELECT * FROM web_sessions ORDER BY lastSeenAt DESC`).all() as WebSessionRow[];
   }
 }
