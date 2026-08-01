@@ -178,6 +178,105 @@ test("generation bump: stale BUYs canceled and re-placed at current sizing, stal
   store.close();
 });
 
+test("a stale SELL blocks by the price it rests at, not by its old level index", async () => {
+  // A re-range renumbers the grid. This SELL was L1 of the OLD, higher grid
+  // and rests at 62000 — above the new [50000, 60000] range entirely, which is
+  // exactly what a drifted-down re-range leaves behind. In the new grid index
+  // 1 means 51000, a price it has nothing to do with. Before the fix it
+  // occupied index 1 and, via armGrid's level+1 SELL check, index 0 as well:
+  // two levels killed by an order resting 11000 above them.
+  const { engine, store, gateway } = build({}, 2);
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L1_stale",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 1,
+    price: "62000.00",
+    origQty: "0.00019",
+  });
+  store.ackOrder("g1_S_L1_stale", 21);
+
+  await engine.start(55499, 55501);
+
+  const levels = gateway.placed.map((p) => parseClientOrderId(p.clientOrderId)!.level).sort((a, b) => a - b);
+  assert.deepEqual(levels, [0, 1, 2, 3, 4, 5], "every level below the bid is still armed");
+  assert.ok(
+    store.openOrders().some((o) => o.clientOrderId === "g1_S_L1_stale"),
+    "and the stale SELL keeps guarding its inventory",
+  );
+  store.close();
+});
+
+test("a stale SELL still reserves the level it actually sits on", async () => {
+  // The other half of the rule: price-based occupancy must keep the original
+  // protection. This SELL's old index (9) is meaningless, but its price 53000
+  // IS new level 3, so level 3 stays occupied and level 2 is skipped by the
+  // adjacent-SELL check — exactly as if it were a current-generation order.
+  const { engine, store, gateway } = build({}, 2);
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L9_stale",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 9,
+    price: "53000.00",
+    origQty: "0.00019",
+  });
+  store.ackOrder("g1_S_L9_stale", 22);
+
+  await engine.start(55499, 55501);
+
+  const levels = gateway.placed.map((p) => parseClientOrderId(p.clientOrderId)!.level).sort((a, b) => a - b);
+  assert.deepEqual(levels, [0, 1, 4, 5], "L3 is taken by the stale SELL and L2 sits directly under it");
+  store.close();
+});
+
+test("a partially filled stale SELL never re-places its remainder at an unrelated price", async () => {
+  // The remainder of a partial fill is inventory that already cost what it
+  // cost. This SELL is from the old, higher grid and rested at 62000; its
+  // recorded level 1 means 51000 in the current grid. Re-placing the remainder
+  // "at L1" would offer inventory bought around 62000 for sale at 51000.
+  const { engine, store, gateway, events } = build({}, 2);
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L1_stale",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 1,
+    price: "62000.00",
+    origQty: "0.00020",
+  });
+  store.ackOrder("g1_S_L1_stale", 31);
+  await engine.start(55499, 55501);
+  gateway.placed.length = 0;
+
+  // Half fills, then the rest is canceled — the classic partial.
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: "g1_S_L1_stale",
+      side: "SELL",
+      status: "CANCELED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "6.20",
+    }),
+  );
+
+  assert.deepEqual(
+    gateway.placed.filter((p) => p.side === "SELL"),
+    [],
+    "no SELL is posted at a level unrelated to where the lot rested",
+  );
+  const pending = store.pendingPairs("BTCUSDT");
+  assert.equal(pending.length, 1, "the remainder is held, not dropped from risk and capital");
+  assert.equal(pending[0]!.qty, "0.00010");
+  assert.ok(
+    events.some((e) => e.includes("outside the current grid")),
+    events.join("|"),
+  );
+  store.close();
+});
+
 test("generation bump: a stale BUY already gone on the exchange is left for reconcile", async () => {
   const { engine, store, gateway, events } = build({}, 2);
   gateway.cancelResult = "gone"; // filled or canceled out from under us

@@ -367,6 +367,10 @@ export async function performScan(
         lastRerangeAtMs: lastRerangeAt ? Number(lastRerangeAt) : null,
         reranges30d: stageBEventCount(store.eventsByKind("rerange", 100), now - 30 * 24 * HOUR),
         inventoryCostQuote: unrealized.costQuote,
+        inventoryBase: unrealized.inventoryBase,
+        // No derivable range means nothing to re-range to; 0 makes RR5 fail
+        // whenever inventory is held, which is the honest answer.
+        targetUpperBound: inc?.range?.upperBound ?? 0,
         unrealizedPnlQuote: unrealized.pnlQuote,
         haltedNow,
         pendingPairCount: store.pendingPairs().length,

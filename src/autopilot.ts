@@ -116,6 +116,11 @@ export interface RerangeInputs {
   /** Stage B 'rerange' events in the trailing 30 days (manual exempt). */
   reranges30d: number;
   inventoryCostQuote: number;
+  /** Base units held; with inventoryCostQuote this gives average cost (RR5). */
+  inventoryBase: number;
+  /** Upper bound of the range re-ranging would move to — RR5 checks the
+   *  position can actually be exited there. */
+  targetUpperBound: number;
   /** Mark-to-market PnL on held inventory (negative = losing). */
   unrealizedPnlQuote: number;
   haltedNow: boolean;
@@ -129,7 +134,6 @@ export type RerangeConfig = Pick<
   | "emaSlopeMaxPct"
   | "rerangeDwellHours"
   | "maxRerangesPer30d"
-  | "maxRotateInventoryQuote"
   | "rerangeMaxUnrealizedPct"
   | "maxUnrealizedLossQuote"
 >;
@@ -163,9 +167,24 @@ export function evaluateRerangeRules(i: RerangeInputs, cfg: RerangeConfig): Rule
       detail: `${i.reranges30d}/${cfg.maxRerangesPer30d} re-ranges in 30d (Stage B only — manual is never blocked)`,
     },
     {
-      name: "RR5 inventory",
-      ok: i.inventoryCostQuote <= cfg.maxRotateInventoryQuote,
-      detail: `held inventory ${i.inventoryCostQuote.toFixed(2)} quote at cost (max ${cfg.maxRotateInventoryQuote})`,
+      // 13.3 amendment (2026-08-01): RR5 used to borrow R5's
+      // maxRotateInventoryQuote, but the two guard opposite risks. Rotating
+      // strands inventory in an asset you are walking away from, so a tight
+      // cap is right there. Re-ranging KEEPS the asset — and re-centring the
+      // range is precisely how held inventory becomes sellable again — so a
+      // flat cap made the rule unsatisfiable exactly when it was needed. With
+      // quotePerOrder 50 against the default cap of 5, one unsold buy blocked
+      // every re-range forever; a real run sat stranded for four days.
+      //
+      // What actually matters is whether the new range can EXIT the position:
+      // if its top level is below average cost, re-ranging locks the
+      // inventory in rather than freeing it.
+      name: "RR5 inventory exitable",
+      ok: !(i.inventoryBase > 0) || i.targetUpperBound >= i.inventoryCostQuote / i.inventoryBase,
+      detail: !(i.inventoryBase > 0)
+        ? "no inventory held — any range is exitable"
+        : `avg cost ${(i.inventoryCostQuote / i.inventoryBase).toFixed(4)} vs new range top ` +
+          `${i.targetUpperBound.toFixed(4)} — a range topping out below cost cannot sell what is held`,
     },
     {
       name: "RR6 not near halt",

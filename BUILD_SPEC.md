@@ -597,6 +597,21 @@ because we keep the symbol's economics knowledge:
   max): a drifted range with heavy inventory is a _trend_ symptom; re-ranging would
   crystallize the loss pattern martingale-style thinking pretends to fix. Wait or halt.
 
+**Amendment 2026-08-01 — RR5 is an exitability test, not an inventory cap.**
+As originally written, RR5 reused R5's `maxRotateInventoryQuote`. That was
+wrong, and a real run proved it: with `quotePerOrder` 50 against the default
+cap of 5, a single unsold buy blocked every re-range permanently, and a
+drifted LINKUSDT grid sat stranded for four days with the escape hatch
+mathematically unreachable. Rotation and re-ranging guard opposite risks —
+rotating strands inventory in an asset you are walking away from, so a tight
+cap belongs there; re-ranging KEEPS the asset, and re-centring the range is
+precisely how held inventory becomes sellable again. RR5 therefore becomes:
+the target range's upper bound must be at or above the held inventory's
+average cost. A range topping out below cost cannot sell what is held, so
+re-ranging into one locks the position in rather than freeing it. Holding
+inventory is no longer disqualifying by itself; being unable to exit it is.
+RR6's near-halt guard above is unchanged and still governs the trend case.
+
 ### 13.4 Concurrent multi-pair (2–3 grids) — last, and only after live Phase 3
 
 Portfolio effect, not more edge: 2–3 uncorrelated grids smooth the cycle income stream

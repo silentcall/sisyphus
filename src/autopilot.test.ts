@@ -107,7 +107,6 @@ const RR_CFG: RerangeConfig = {
   emaSlopeMaxPct: 0.8,
   rerangeDwellHours: 48,
   maxRerangesPer30d: 4,
-  maxRotateInventoryQuote: 5,
   rerangeMaxUnrealizedPct: 40,
   maxUnrealizedLossQuote: 30,
 };
@@ -118,6 +117,8 @@ const RR_PASSING: RerangeInputs = {
   lastRerangeAtMs: null,
   reranges30d: 0,
   inventoryCostQuote: 0,
+  inventoryBase: 0,
+  targetUpperBound: 9,
   unrealizedPnlQuote: 0,
   haltedNow: false,
   pendingPairCount: 0,
@@ -155,15 +156,65 @@ test("RERANGE: each rule blocks independently", () => {
   assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, reranges30d: 4 }, RR_CFG)), [
     "RR4 budget",
   ]);
-  assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, inventoryCostQuote: 5.01 }, RR_CFG)), [
-    "RR5 inventory",
-  ]);
+  // Holding inventory is fine as long as the new range can sell it: 100 quote
+  // over 12 base is a cost of 8.33, under the 9 top.
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, inventoryCostQuote: 100, inventoryBase: 12 }, RR_CFG)),
+    [],
+  );
   assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, haltedNow: true }, RR_CFG)), [
     "RR6 not near halt",
   ]);
   assert.deepEqual(rrFailing(evaluateRerangeRules({ ...RR_PASSING, pendingPairCount: 1 }, RR_CFG)), [
     "RR6 not near halt",
   ]);
+});
+
+test("RR5: re-ranging is allowed while holding inventory the new range can still sell", () => {
+  // The rule this replaced borrowed R5's flat maxRotateInventoryQuote (5).
+  // Rotating strands inventory in an abandoned asset, so a tight cap is right
+  // there; re-ranging KEEPS the asset, and re-centring is how held inventory
+  // becomes sellable again. With quotePerOrder 50 the old cap meant a single
+  // unsold buy blocked every re-range permanently.
+  const held = { inventoryCostQuote: 400, inventoryBase: 50 }; // avg cost 8.00
+
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, ...held, targetUpperBound: 8.5 }, RR_CFG)),
+    [],
+    "a range topping out above cost can exit the position",
+  );
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, ...held, targetUpperBound: 8.0 }, RR_CFG)),
+    [],
+    "exactly at cost is still exitable",
+  );
+  assert.deepEqual(
+    rrFailing(evaluateRerangeRules({ ...RR_PASSING, ...held, targetUpperBound: 7.99 }, RR_CFG)),
+    ["RR5 inventory exitable"],
+    "below cost the new grid could never sell what is held — that is locking it in",
+  );
+
+  // Flat: any range is exitable, including one that could not sell anything.
+  assert.deepEqual(
+    rrFailing(
+      evaluateRerangeRules(
+        { ...RR_PASSING, inventoryCostQuote: 0, inventoryBase: 0, targetUpperBound: 0.01 },
+        RR_CFG,
+      ),
+    ),
+    [],
+  );
+
+  // The real stranded run: 40.95 LINK at 8.5420, re-ranging around spot 8.13
+  // would top out near 8.45. RR5 correctly refuses — no rule change rescues
+  // that position, and pretending otherwise would just lock the loss in.
+  const stranded = rrFailing(
+    evaluateRerangeRules(
+      { ...RR_PASSING, inventoryCostQuote: 349.79, inventoryBase: 40.95, targetUpperBound: 8.45 },
+      RR_CFG,
+    ),
+  );
+  assert.ok(stranded.includes("RR5 inventory exitable"), stranded.join("|"));
 });
 
 test("RERANGE: near-halt unrealized loss blocks — a drifted range with heavy inventory is a trend symptom", () => {

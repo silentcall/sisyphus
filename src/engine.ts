@@ -381,7 +381,30 @@ export class Engine {
           .some((p) => p.originClientOrderId === row.clientOrderId)
       )
         return;
-      const sellLevel = row.level + 1;
+      // A BUY that filled while we were down can belong to an older grid; its
+      // recorded level indexes a grid that no longer exists (processMissedFills
+      // replays exactly these). Translate through the price it actually filled
+      // at rather than pairing against an unrelated level of the new grid.
+      const originLevel = this.#levelForFilledOrder(row);
+      if (originLevel === null) {
+        this.#d.onEvent(
+          "warn",
+          `${row.clientOrderId}: filled at ${row.price}, which is outside the current grid — ` +
+            `holding ${row.executedQty} as PENDING_PAIR rather than selling it at an unrelated level`,
+        );
+        this.#d.store.addPendingPair({
+          originClientOrderId: row.clientOrderId,
+          symbol: this.#d.config.symbol,
+          side: "SELL",
+          level: this.levels.length - 1,
+          generation: this.#d.generation,
+          qty: row.executedQty,
+          costBasisQuote: Number(row.cummulativeQuoteQty) + row.feeQuote,
+          createdAt: this.#d.nowFn(),
+        });
+        return;
+      }
+      const sellLevel = originLevel + 1;
       const sellable = floorToStep(
         Math.max(Number(row.executedQty) - row.feeBase, 0),
         this.#d.filters.stepSize,
@@ -460,14 +483,37 @@ export class Engine {
           );
         } else {
           const remainderCostBasis = (unitNotional + unitFee) * Number(remainderQty);
+          // The remainder belongs to the price this SELL was resting at. If the
+          // order predates a re-range its level indexes a grid that is gone, and
+          // re-placing at that index would post inventory at an unrelated price
+          // — in a drifted-down re-range, well below what it cost.
+          const remainderLevel = this.#levelForFilledOrder(row);
+          if (remainderLevel === null) {
+            this.#d.onEvent(
+              "warn",
+              `${row.clientOrderId}: unsold remainder ${remainderQty} rested at ${row.price}, ` +
+                `outside the current grid — held as PENDING_PAIR rather than re-placed at an unrelated level`,
+            );
+            this.#d.store.addPendingPair({
+              originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
+              symbol: this.#d.config.symbol,
+              side: row.side,
+              level: this.levels.length - 1,
+              generation: this.#d.generation,
+              qty: remainderQty,
+              costBasisQuote: remainderCostBasis,
+              createdAt: this.#d.nowFn(),
+            });
+            return;
+          }
           this.#d.onEvent(
             "fill",
             `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
-              `re-placing remainder ${remainderQty} at L${row.level}`,
+              `re-placing remainder ${remainderQty} at L${remainderLevel}`,
           );
           await this.#placePaired(
             row.side,
-            row.level,
+            remainderLevel,
             remainderQty,
             row.pairClientOrderId ?? row.clientOrderId,
             remainderCostBasis,
@@ -699,10 +745,67 @@ export class Engine {
     this.#lastGateGreen = status.green;
   }
 
+  /**
+   * The current-grid level a filled order should be reasoned about at.
+   *
+   * For a current-generation order that is simply its recorded level. For one
+   * left over from an older generation the recorded index belongs to a grid
+   * that no longer exists, so it is translated through the price the order
+   * actually sat at. Null means that price is outside the current grid — the
+   * caller must not invent a level, because the levels it would pick are
+   * arbitrary prices with no relationship to the lot's cost.
+   */
+  #levelForFilledOrder(row: OrderRow): number | null {
+    if (row.generation === this.#d.generation) return row.level;
+    const price = Number(row.price);
+    const half = this.#halfStep();
+    if (!(half > 0) || !Number.isFinite(price)) return null;
+    let best: number | null = null;
+    let bestDistance = Infinity;
+    for (let i = 0; i < this.levels.length; i++) {
+      const distance = Math.abs(Number(this.levels[i]) - price);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+      }
+    }
+    return bestDistance <= half ? best : null;
+  }
+
+  /** Half the gap between adjacent levels; 0 when there is no grid to measure. */
+  #halfStep(): number {
+    if (this.levels.length < 2) return 0;
+    return Math.abs(Number(this.levels[1]) - Number(this.levels[0])) / 2;
+  }
+
+  /**
+   * Is this level already spoken for?
+   *
+   * A level INDEX is only meaningful inside its own generation. A config
+   * change renumbers the grid, so index N before and after a re-range are
+   * different prices. Orders of the current generation therefore occupy their
+   * index as you would expect; an order left over from an older generation
+   * instead reserves the price it actually rests at.
+   *
+   * Without this, surviving SELLs block levels that have nothing to do with
+   * them: a real case had seven stale sells at old indices L1-L7 blocking
+   * L0-L6 of a freshly re-ranged grid (armGrid also checks level+1 for a
+   * SELL), killing seven of eleven levels while their real prices sat far
+   * above the new range entirely.
+   */
   #levelOccupied(level: number, side?: OrderSide): boolean {
-    return this.#d.store
-      .openOrders()
-      .some((o) => o.level === level && (side === undefined || o.side === side));
+    const levelPrice = Number(this.levels[level] ?? NaN);
+    const halfStep = this.#halfStep();
+    // Without a measurable grid there is nothing to compare prices against, so
+    // fall back to the index — wrong only in the case this guards, and that
+    // case needs at least two levels to exist.
+    const priceComparable = Number.isFinite(levelPrice) && halfStep > 0;
+    return this.#d.store.openOrders().some((o) => {
+      if (side !== undefined && o.side !== side) return false;
+      if (o.generation === this.#d.generation) return o.level === level;
+      if (!priceComparable) return o.level === level;
+      return Math.abs(Number(o.price) - levelPrice) < halfStep;
+    });
   }
 
   /** Nearest grid level placeable as a maker order right now, or null. */

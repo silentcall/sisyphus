@@ -236,7 +236,13 @@ test("missing, unknown, tampered and expired cookies all fail alike", async () =
   assert.equal(a.authenticate(""), null);
   assert.equal(a.authenticate(`${SESSION_COOKIE}=`), null);
   assert.equal(a.authenticate(`${SESSION_COOKIE}=notasession`), null);
-  assert.equal(a.authenticate(`${SESSION_COOKIE}=${r.sessionId.slice(0, -1)}0`), null, "tampered");
+  // Flip the last hex digit to a DIFFERENT one. Appending a fixed character
+  // would leave the cookie unchanged whenever the id already ended in it —
+  // a 1-in-16 chance of this assertion silently testing the valid session.
+  const last = r.sessionId.slice(-1);
+  const tampered = r.sessionId.slice(0, -1) + (last === "0" ? "1" : "0");
+  assert.notEqual(tampered, r.sessionId, "the tampered cookie must actually differ");
+  assert.equal(a.authenticate(`${SESSION_COOKIE}=${tampered}`), null, "tampered");
   assert.equal(a.authenticate(`other=${r.sessionId}`), null, "wrong cookie name");
 
   now = NOW + SESSION_TTL_MS;
