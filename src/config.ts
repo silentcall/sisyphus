@@ -62,6 +62,10 @@ export interface GridBotConfig {
   maxUnrealizedLossQuote: number;
   staleDataHaltSec: number;
   telegramEnabled: boolean;
+  /** Remote control stays absent unless this and WEB_CONTROL_TOKEN are both set. */
+  webControlEnabled: boolean;
+  /** Localhost listener only; the reverse proxy owns the public/TLS endpoint. */
+  webControlPort: number;
 
   // ---- Autopilot (BUILD_SPEC.md Section 11). Stage A commands always work;
   // ---- autopilotEnabled gates only the Stage B scheduler.
@@ -133,6 +137,8 @@ export const CONFIG_DEFAULTS: Readonly<ConfigDefaults> = Object.freeze({
   maxUnrealizedLossQuote: 30,
   staleDataHaltSec: 10,
   telegramEnabled: true,
+  webControlEnabled: false,
+  webControlPort: 8787,
   autopilotEnabled: false,
   scanIntervalHours: 6,
   universeTop: 40,
@@ -242,6 +248,7 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const useTestnet = bool("useTestnet");
   const shadowMode = bool("shadowMode");
   const telegramEnabled = bool("telegramEnabled");
+  const webControlEnabled = bool("webControlEnabled");
   const pauseBuysOnRangeExit = bool("pauseBuysOnRangeExit");
   const autopilotEnabled = bool("autopilotEnabled");
 
@@ -317,6 +324,7 @@ export function buildConfig(raw: unknown): GridBotConfig {
   const maxDailyLossQuote = num("maxDailyLossQuote", { min: Number.MIN_VALUE });
   const maxUnrealizedLossQuote = num("maxUnrealizedLossQuote", { min: Number.MIN_VALUE });
   const staleDataHaltSec = num("staleDataHaltSec", { min: 1 });
+  const webControlPort = num("webControlPort", { integer: true, min: 1024, max: 65535 });
   const scanIntervalHours = num("scanIntervalHours", { min: 1 });
   const universeTop = num("universeTop", { integer: true, min: 5, max: 100 });
   const minQuoteVolume24h = num("minQuoteVolume24h", { min: 0 });
@@ -421,6 +429,8 @@ export function buildConfig(raw: unknown): GridBotConfig {
     maxUnrealizedLossQuote,
     staleDataHaltSec,
     telegramEnabled,
+    webControlEnabled,
+    webControlPort,
     autopilotEnabled,
     scanIntervalHours,
     universeTop,

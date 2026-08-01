@@ -7,5 +7,7 @@
   "numGrids": 10,
   "quotePerOrder": 10,
   "totalQuoteCapital": 120,
-  "feePctPerSide": 0.001
+  "feePctPerSide": 0.001,
+  "webControlEnabled": false,
+  "webControlPort": 8787
 }

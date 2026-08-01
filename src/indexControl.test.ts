@@ -1,0 +1,144 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  LIVE_WEB_CONTROL_WARNING,
+  prepareManualRotation,
+  redactControlToken,
+  resolveWebControlToken,
+  rotationRefusalReason,
+} from "./index.js";
+import { GridStore } from "./state.js";
+import { WebAuth } from "./webAuth.js";
+
+const NOW = Date.UTC(2026, 7, 1, 9);
+const TOKEN = "secret-web-control-token-" + "a".repeat(40);
+
+function freshStore(): GridStore {
+  return new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-index-web-")), "test.db"));
+}
+
+function scan(store: GridStore, ts = NOW): void {
+  store.addScanRow({
+    ts,
+    symbol: "LINKUSDT",
+    role: "incumbent",
+    eligible: true,
+    unhealthy: false,
+    score: 2,
+    inputs: JSON.stringify({ range: { lowerBound: 8, upperBound: 9 } }),
+  });
+  store.addScanRow({
+    ts,
+    symbol: "ADAUSDT",
+    role: "candidate",
+    eligible: true,
+    unhealthy: null,
+    score: 10,
+    inputs: JSON.stringify({ range: { lowerBound: 0.7, upperBound: 0.9 } }),
+  });
+}
+
+const config = {
+  shadowMode: false,
+  symbol: "LINKUSDT",
+  scanIntervalHours: 6,
+};
+
+function refusal(result: ReturnType<typeof prepareManualRotation>): string {
+  assert.equal(result.ok, false);
+  return result.reason;
+}
+
+test("web control is silent when disabled and validates its token before startup when enabled", () => {
+  assert.equal(resolveWebControlToken({ webControlEnabled: false }, {}), null);
+  assert.throws(
+    () => resolveWebControlToken({ webControlEnabled: true }, {}),
+    /WEB_CONTROL_TOKEN is not set/,
+  );
+  assert.throws(
+    () => resolveWebControlToken({ webControlEnabled: true }, { WEB_CONTROL_TOKEN: "short" }),
+    /too short/,
+  );
+  assert.equal(resolveWebControlToken({ webControlEnabled: true }, { WEB_CONTROL_TOKEN: TOKEN }), TOKEN);
+});
+
+test("the control token cannot appear in startup text, auth serialization, or event rows", async () => {
+  const store = freshStore();
+  const auth = new WebAuth({ store, token: TOKEN, alert: async () => true, now: () => NOW });
+  await auth.login(TOKEN, "127.0.0.1");
+  const observable = [
+    LIVE_WEB_CONTROL_WARNING,
+    JSON.stringify(auth),
+    JSON.stringify(store.recentEvents(20)),
+    rotationRefusalReason(new Error("no scan snapshot found")),
+    redactControlToken(`request failed around ${TOKEN}`, TOKEN),
+  ].join("\n");
+  assert.ok(!observable.includes(TOKEN));
+  store.close();
+});
+
+test("manual rotate and rerange plans come only from a fresh persisted scan", () => {
+  const store = freshStore();
+  scan(store);
+  const rotate = prepareManualRotation({ kind: "rotate", toSymbol: "ADAUSDT" }, store, config, NOW);
+  assert.ok(rotate.ok);
+  assert.deepEqual(rotate.plan, {
+    kind: "rotate",
+    origin: "manual",
+    fromSymbol: "LINKUSDT",
+    toSymbol: "ADAUSDT",
+    lowerBound: 0.7,
+    upperBound: 0.9,
+    disposeQty: "0",
+    disposeAuthorized: false,
+    scanTs: NOW,
+    createdAt: NOW,
+  });
+
+  const rerange = prepareManualRotation({ kind: "rerange", toSymbol: "LINKUSDT" }, store, config, NOW);
+  assert.ok(rerange.ok);
+  assert.equal(rerange.plan.origin, "manual");
+  assert.equal(rerange.plan.toSymbol, "LINKUSDT");
+  assert.equal(rerange.plan.lowerBound, 8);
+  assert.equal(rerange.plan.upperBound, 9);
+  assert.equal(rerange.plan.disposeAuthorized, false);
+  store.close();
+});
+
+test("manual rotation failures are mapped to the closed web reason set", () => {
+  const empty = freshStore();
+  assert.deepEqual(prepareManualRotation({ kind: "rotate", toSymbol: "ADAUSDT" }, empty, config, NOW), {
+    ok: false,
+    reason: "no scan snapshot is available",
+    detail: "no scan snapshot found — run npm run scan first",
+  });
+  assert.equal(
+    refusal(
+      prepareManualRotation(
+        { kind: "rotate", toSymbol: "ADAUSDT" },
+        empty,
+        { ...config, shadowMode: true },
+        NOW,
+      ),
+    ),
+    "shadow mode cannot rotate",
+  );
+  scan(empty, NOW - 7 * 3_600_000);
+  assert.equal(
+    refusal(prepareManualRotation({ kind: "rotate", toSymbol: "ADAUSDT" }, empty, config, NOW)),
+    "the latest scan is stale",
+  );
+  empty.close();
+
+  const ineligible = freshStore();
+  scan(ineligible);
+  assert.equal(
+    refusal(prepareManualRotation({ kind: "rotate", toSymbol: "SOLUSDT" }, ineligible, config, NOW)),
+    "the requested symbol is not eligible in the latest scan",
+  );
+  ineligible.close();
+});

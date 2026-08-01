@@ -37,6 +37,8 @@ test("valid minimal config gets spec defaults", () => {
   assert.equal(cfg.quotePerOrder, 10);
   assert.equal(cfg.totalQuoteCapital, 120);
   assert.equal(cfg.maxUnrealizedLossQuote, 30);
+  assert.equal(cfg.webControlEnabled, false);
+  assert.equal(cfg.webControlPort, 8787);
   assert.equal(cfg.lowerBound, 50000);
   assert.equal(cfg.upperBound, 60000);
 });
@@ -105,6 +107,18 @@ test("capital cap: numGrids x quotePerOrder must fit totalQuoteCapital", () => {
 test("numGrids must be an integer >= 2", () => {
   assert.ok(errorsOf(() => buildConfig({ ...VALID, numGrids: 0 })).some((e) => e.includes("numGrids")));
   assert.ok(errorsOf(() => buildConfig({ ...VALID, numGrids: 7.5 })).some((e) => e.includes("integer")));
+});
+
+test("web control port is an unprivileged TCP port", () => {
+  for (const webControlPort of [0, 1023, 65536, 8787.5]) {
+    const errs = errorsOf(() => buildConfig({ ...VALID, webControlPort }));
+    assert.ok(
+      errs.some((e) => e.includes("webControlPort")),
+      String(webControlPort),
+    );
+  }
+  assert.equal(buildConfig({ ...VALID, webControlPort: 1024 }).webControlPort, 1024);
+  assert.equal(buildConfig({ ...VALID, webControlPort: 65535 }).webControlPort, 65535);
 });
 
 test("volBaselineMin must exceed volWindowMin", () => {
@@ -197,6 +211,8 @@ test("defaults object matches the spec Section 5 values", () => {
   assert.equal(CONFIG_DEFAULTS.maxDailyLossQuote, 25);
   assert.equal(CONFIG_DEFAULTS.staleDataHaltSec, 10);
   assert.equal(CONFIG_DEFAULTS.useTestnet, true, "useTestnet must default to true — spec Section 5");
+  assert.equal(CONFIG_DEFAULTS.webControlEnabled, false, "an upgrade must not add an inbound surface");
+  assert.equal(CONFIG_DEFAULTS.webControlPort, 8787);
 });
 
 // ---- atomic config writes (19.2, step 31) ----

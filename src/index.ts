@@ -2,6 +2,9 @@
 // exactly that order, plus the two OrderGateway implementations (real REST and
 // shadow). Refuses to start on any validation error; halts rather than guesses.
 
+import { readFileSync } from "node:fs";
+import type { Server } from "node:http";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -31,7 +34,23 @@ import {
 import { FileLogger } from "./logger.js";
 import { performScan } from "./scan.js";
 import { AutopilotScheduler } from "./autopilot.js";
-import { executeRotation, makeRotateDeps, RotationStop, type RotationPlan } from "./rotate.js";
+import {
+  executeRotation,
+  makeRotateDeps,
+  planFromScan,
+  rerangeFromScan,
+  RotationStop,
+  type RotationPlan,
+} from "./rotate.js";
+import { validateControlToken, WebAuth } from "./webAuth.js";
+import {
+  ActionLimiter,
+  ConfirmStore,
+  type RotationRefusalReason,
+  type RotationRequestResult,
+} from "./webControl.js";
+import { createControlServer } from "./webServer.js";
+import { SessionTransitions } from "./sessionTransition.js";
 
 // ---------------------------------------------------------------------------
 // Helpers (exported for tests)
@@ -62,6 +81,98 @@ export function rangeMarginViolation(config: GridBotConfig, price: number): stri
     );
   }
   return null;
+}
+
+/** Disabled means absent, even if an old shell happens to export a token. */
+export function resolveWebControlToken(
+  config: Pick<GridBotConfig, "webControlEnabled">,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  return config.webControlEnabled ? validateControlToken(env["WEB_CONTROL_TOKEN"]) : null;
+}
+
+export const LIVE_WEB_CONTROL_WARNING =
+  "WARNING: WEB CONTROL IS ENABLED FOR LIVE CAPITAL — confirm TLS, proxy rate limiting, firewall, " +
+  "and source-IP forwarding before leaving this process unattended";
+
+/** Last-resort log boundary: even an unexpected exception cannot print the control token. */
+export function redactControlToken(message: string, token: string): string {
+  return token === "" ? message : message.split(token).join("[REDACTED]");
+}
+
+/** Map scan helpers' operator detail to the web API's deliberately closed error vocabulary. */
+export function rotationRefusalReason(error: unknown): RotationRefusalReason {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("no scan snapshot")) return "no scan snapshot is available";
+  if (message.includes("latest scan is")) return "the latest scan is stale";
+  if (message.includes("not an eligible candidate") || message.includes("no eligible candidates")) {
+    return "the requested symbol is not eligible in the latest scan";
+  }
+  if (message.includes("has no incumbent row")) return "the latest scan has no current-symbol range";
+  if (message.includes("could not derive a valid range")) {
+    return "the latest scan could not derive a current-symbol range";
+  }
+  return "the latest scan data is invalid";
+}
+
+export function manualRotationPlan(
+  req: { kind: "rotate" | "rerange"; toSymbol: string },
+  store: Pick<GridStore, "latestScanRows">,
+  config: Pick<GridBotConfig, "symbol" | "scanIntervalHours">,
+  nowMs: number,
+): RotationPlan {
+  const rows = store.latestScanRows();
+  if (req.kind === "rerange") {
+    const range = rerangeFromScan(rows, config, nowMs);
+    return {
+      kind: "rerange",
+      origin: "manual",
+      fromSymbol: config.symbol,
+      toSymbol: config.symbol,
+      lowerBound: range.lowerBound,
+      upperBound: range.upperBound,
+      disposeQty: "0",
+      disposeAuthorized: false,
+      scanTs: rows[0]!.ts,
+      createdAt: nowMs,
+    };
+  }
+  const target = planFromScan(rows, config, nowMs, req.toSymbol);
+  return {
+    kind: "rotate",
+    origin: "manual",
+    fromSymbol: config.symbol,
+    toSymbol: target.symbol,
+    lowerBound: target.range.lowerBound,
+    upperBound: target.range.upperBound,
+    disposeQty: "0",
+    disposeAuthorized: false,
+    scanTs: rows[0]!.ts,
+    createdAt: nowMs,
+  };
+}
+
+export type ManualRotationPreparation =
+  { ok: true; plan: RotationPlan } | { ok: false; reason: RotationRefusalReason; detail: string };
+
+export function prepareManualRotation(
+  req: { kind: "rotate" | "rerange"; toSymbol: string },
+  store: Pick<GridStore, "latestScanRows">,
+  config: Pick<GridBotConfig, "shadowMode" | "symbol" | "scanIntervalHours">,
+  nowMs: number,
+): ManualRotationPreparation {
+  if (config.shadowMode) {
+    return { ok: false, reason: "shadow mode cannot rotate", detail: "shadow mode has no real orders" };
+  }
+  try {
+    return { ok: true, plan: manualRotationPlan(req, store, config, nowMs) };
+  } catch (e) {
+    return {
+      ok: false,
+      reason: rotationRefusalReason(e),
+      detail: e instanceof Error ? e.message : String(e),
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +377,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   // 1. Credentials from env only. 2. Validate config; log fingerprint.
   const config = loadConfigFile();
+  // Refuse the optional inbound surface before exchange calls or order setup.
+  const controlToken = resolveWebControlToken(config);
   const creds = loadCredentials(config);
   const fingerprint = configFingerprint(config);
   const mode = config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE";
@@ -523,6 +636,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   let ui: DashboardHandle | null = null;
   let statusTimer: NodeJS.Timeout | null = null;
   let autopilot: AutopilotScheduler | null = null;
+  let controlServer: Server | null = null;
 
   /** Stop everything that drives the engine; leaves the store open. */
   const stopAll = (): void => {
@@ -532,16 +646,52 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     market.stop();
     userStream?.stop();
     ui?.unmount();
+    controlServer?.close();
+    controlServer = null;
   };
 
-  const shutdown = (reason: string): void => {
-    onEvent("shutdown", reason);
-    stopAll();
-    store.close();
-    console.log(
-      `\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`,
-    );
-    process.exit(0);
+  type RotationHandoff = { plan: RotationPlan; store: GridStore };
+  let resolveRotation!: (value: RotationHandoff) => void;
+  const rotationRequested = new Promise<RotationHandoff>((resolvePromise) => {
+    resolveRotation = resolvePromise;
+  });
+  const transitions = new SessionTransitions<RotationHandoff>({
+    installRotationShutdown: () => {
+      currentShutdown = (reason) => {
+        console.log(`\n[gridbot] ${reason} during rotation — state is persisted; resume with npm run rotate`);
+        process.exit(0);
+      };
+      currentUnhandled = (e) => {
+        throw e instanceof Error ? e : new Error(String(e));
+      };
+    },
+    rotationAlert: ({ plan }) => {
+      const actor = plan.origin === "stage_b" ? "AUTOPILOT" : "MANUAL";
+      const verb = plan.kind === "rerange" ? "re-ranging" : `rotating to ${plan.toSymbol}`;
+      void alerts
+        .send(`[${mode} ${config.symbol}] ${actor}: ${verb} [${plan.lowerBound}, ${plan.upperBound}]`)
+        .catch((e: unknown) =>
+          logger.line("alert", `${actor.toLowerCase()} rotation alert failed: ${(e as Error).message}`),
+        );
+    },
+    stopAll,
+    resolveRotation,
+    stop: (reason) => {
+      onEvent("shutdown", reason);
+      stopAll();
+      store.close();
+      console.log(
+        `\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`,
+      );
+      // Let closed streams and the flushed HTTP response drain naturally.
+      process.exitCode = 0;
+    },
+  });
+
+  const requestStop = (reason: string): void => {
+    if (!transitions.requestStop(reason)) {
+      onEvent("shutdown", `${reason} ignored — a rotation is already in flight`);
+    }
   };
 
   const getModel = (): DashboardModel => {
@@ -586,11 +736,12 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       getModel,
       onKillPress: () => {
         if (armer.press() === "fired") {
+          transitions.markHalting();
           void engine.haltNow("kill switch (k pressed twice)");
         }
         ui?.refresh();
       },
-      onQuit: () => shutdown("quit requested (q)"),
+      onQuit: () => requestStop("quit requested (q)"),
     });
   } else {
     log("no TTY — running headless (dashboard off, events logged); Ctrl+C for graceful shutdown");
@@ -609,20 +760,88 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   }, 30_000);
   statusTimer.unref();
 
-  currentShutdown = shutdown;
+  currentShutdown = requestStop;
   currentUnhandled = (e) => {
+    transitions.markHalting();
     void engine.haltNow(`unhandled rejection: ${(e as Error)?.message ?? String(e)}`);
   };
+
+  // ---- Optional web control (Section 21 wiring) ----
+  if (controlToken !== null) {
+    const auth = new WebAuth({
+      store,
+      token: controlToken,
+      alert: (text) => alerts.send(`[${mode} ${config.symbol}] ${text}`),
+    });
+    const readRawConfig = (): Record<string, unknown> =>
+      JSON.parse(readFileSync("gridbot.config.json", "utf8")) as Record<string, unknown>;
+    controlServer = createControlServer({
+      auth,
+      store,
+      status: getModel,
+      phase: () => transitions.phase,
+      staticDir: resolve(import.meta.dirname, "..", "web"),
+      log: (message) => logger.line("web", redactControlToken(message, controlToken)),
+      control: {
+        store,
+        readRawConfig,
+        configPath: "gridbot.config.json",
+        config,
+        currentPrice: () => (lastBid + lastAsk) / 2,
+        rangeMarginViolation,
+        kill: async (reason) => {
+          transitions.markHalting();
+          await engine.haltNow(reason);
+        },
+        stop: requestStop,
+        requestRotation: (req): RotationRequestResult => {
+          const prepared = prepareManualRotation(req, store, config, Date.now());
+          if (!prepared.ok) {
+            // The client gets only a closed-set reason; the operator log keeps
+            // the scan helper's useful detail without exposing internals.
+            onEvent("web-control", `manual ${req.kind} planning failed: ${prepared.detail}`);
+            return { ok: false, reason: prepared.reason };
+          }
+          if (transitions.phase !== "running") {
+            return { ok: false, reason: "a transition is already in flight" };
+          }
+          return {
+            ok: true,
+            handoff: () => {
+              if (!transitions.requestRotation({ plan: prepared.plan, store })) {
+                onEvent("web-control", `manual ${req.kind} ignored — a transition is already in flight`);
+              }
+            },
+          };
+        },
+        alert: (text) => alerts.send(text),
+        limiter: new ActionLimiter(),
+        confirms: new ConfirmStore(),
+      },
+    });
+    await new Promise<void>((resolvePromise, reject) => {
+      controlServer!.once("error", reject);
+      controlServer!.listen(config.webControlPort, "127.0.0.1", () => {
+        controlServer!.off("error", reject);
+        resolvePromise();
+      });
+    });
+    controlServer.unref();
+    log(`web control listening on http://127.0.0.1:${config.webControlPort}`);
+    if (!config.useTestnet && !config.shadowMode) {
+      log(LIVE_WEB_CONTROL_WARNING);
+      void alerts
+        .send(`[LIVE ${config.symbol}] ${LIVE_WEB_CONTROL_WARNING}`)
+        .catch((e: unknown) => onEvent("alert", `live web-control warning failed: ${(e as Error).message}`));
+    }
+  }
 
   // ---- Stage B autopilot (Section 11.10) ----
   // The session promise resolves only here: when every rotation rule passes,
   // the scheduler stops the engine it lives in and hands the plan to main.
-  return await new Promise<{ plan: RotationPlan; store: GridStore }>((resolve) => {
-    if (!config.autopilotEnabled) return;
-    if (config.shadowMode) {
-      onEvent("autopilot", "Stage B is inert in shadow mode — there are no real orders to rotate");
-      return;
-    }
+  if (config.autopilotEnabled && config.shadowMode) {
+    onEvent("autopilot", "Stage B is inert in shadow mode — there are no real orders to rotate");
+  } else if (config.autopilotEnabled) {
     autopilot = new AutopilotScheduler({
       config,
       lastScanTs: () => store.latestScanRows()[0]?.ts ?? null,
@@ -643,13 +862,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           scanTs: req.scanTs,
           createdAt: Date.now(),
         };
-        const verb = req.kind === "rerange" ? "re-ranging" : `rotating to ${req.toSymbol}`;
-        void alerts.send(
-          `[${mode} ${config.symbol}] AUTOPILOT: ${verb} [${req.lowerBound}, ${req.upperBound}]`,
-        );
         onEvent("autopilot", `stopping engine for ${req.kind} ${config.symbol} -> ${req.toSymbol}`);
-        stopAll();
-        resolve({ plan, store });
+        if (!transitions.requestRotation({ plan, store })) {
+          onEvent("autopilot", "rotation callback ignored — a transition is already in flight");
+        }
       },
       alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
       onEvent,
@@ -657,7 +873,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       setMeta: (k, v) => store.setMeta(k, v),
     });
     autopilot.start();
-  });
+  }
+  return await rotationRequested;
 }
 
 /** Stage B rotation between sessions: the engine is already stopped, so the
@@ -686,13 +903,13 @@ async function runStageBRotation(plan: RotationPlan, store: GridStore, logger: F
 
   try {
     await executeRotation(makeRotateDeps({ rest, store, out, heartbeatFresh: () => false }), plan);
-    await alerts.send(
-      `AUTOPILOT: rotation ${plan.fromSymbol} -> ${plan.toSymbol} complete — restarting on the new pair`,
-    );
+    const actor = plan.origin === "stage_b" ? "AUTOPILOT" : "MANUAL";
+    await alerts.send(`${actor}: rotation ${plan.fromSymbol} -> ${plan.toSymbol} complete — restarting`);
   } catch (e) {
     const msg = e instanceof RotationStop ? e.message : (e as Error).message;
+    const actor = plan.origin === "stage_b" ? "AUTOPILOT" : "MANUAL";
     await alerts.send(
-      `AUTOPILOT: rotation ${plan.fromSymbol} -> ${plan.toSymbol} STOPPED: ${msg} — ` +
+      `${actor}: rotation ${plan.fromSymbol} -> ${plan.toSymbol} STOPPED: ${msg} — ` +
         `the bot is DOWN until a human resumes with npm run rotate`,
     );
     throw e;
@@ -708,16 +925,6 @@ async function main(): Promise<void> {
 
   for (;;) {
     const { plan, store } = await runSession();
-    // The session's shutdown handler is stale now (its store is mid-rotation).
-    // The 11.7 machine is crash-safe: on a signal, just exit and leave the
-    // persisted state for `npm run rotate` to resume.
-    currentShutdown = (reason) => {
-      console.log(`\n[gridbot] ${reason} during rotation — state is persisted; resume with npm run rotate`);
-      process.exit(0);
-    };
-    currentUnhandled = (e) => {
-      throw e instanceof Error ? e : new Error(String(e));
-    };
     await runStageBRotation(plan, store, new FileLogger());
   }
 }

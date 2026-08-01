@@ -24,6 +24,7 @@ import type { GridStore } from "./state.js";
 import type { DashboardModel } from "./ui.js";
 import { clearedSessionCookie, hasCsrfHeader, sessionCookie, WebAuth, SESSION_TTL_MS } from "./webAuth.js";
 import { runControlAction, type ControlAction, type ControlDeps } from "./webControl.js";
+import type { ControlPhase } from "./sessionTransition.js";
 
 /** The write surface, enumerated. A path not in this map is not an action. */
 const CONTROL_ROUTES: Readonly<Record<string, ControlAction>> = Object.freeze({
@@ -146,10 +147,23 @@ export interface WebResponse {
   contentType?: string;
   /** Extra headers on top of SECURITY_HEADERS (e.g. Set-Cookie). */
   headers?: Record<string, string>;
+  /** Lifecycle work that would otherwise cut off this response. */
+  afterResponse?: () => void;
 }
 
-export function json(status: number, value: unknown, headers?: Record<string, string>): WebResponse {
-  return { status, body: JSON.stringify(value), contentType: "application/json; charset=utf-8", headers };
+export function json(
+  status: number,
+  value: unknown,
+  headers?: Record<string, string>,
+  afterResponse?: () => void,
+): WebResponse {
+  return {
+    status,
+    body: JSON.stringify(value),
+    contentType: "application/json; charset=utf-8",
+    headers,
+    afterResponse,
+  };
 }
 
 /**
@@ -166,6 +180,8 @@ export interface WebServerDeps {
   store: GridStore;
   /** Live dashboard state — the same model ui.tsx renders (21.1). */
   status: () => DashboardModel;
+  /** Session lifecycle state that `halted` alone cannot express. */
+  phase: () => ControlPhase;
   /** Directory holding the static control page. */
   staticDir: string;
   /** false only for local plaintext testing; production is always true. */
@@ -217,8 +233,9 @@ export function parseJsonBody(raw: string | null): Record<string, unknown> | nul
 }
 
 /** The read-only projection of the dashboard model, plus session metadata. */
-export function statusPayload(model: DashboardModel): Record<string, unknown> {
+export function statusPayload(model: DashboardModel, phase: ControlPhase): Record<string, unknown> {
   return {
+    phase,
     mode: model.mode,
     symbol: model.symbol,
     bid: model.bid,
@@ -304,7 +321,7 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
   if (path === "/api/status") {
     if (method !== "GET") return errorResponse(405, "method not allowed");
     return json(200, {
-      ...statusPayload(deps.status()),
+      ...statusPayload(deps.status(), deps.phase()),
       session: { ip: session.ip, expiresAtMs: session.lastSeenAtMs + SESSION_TTL_MS },
     });
   }
@@ -340,7 +357,7 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
       sessionId: session.hashedId,
       confirmToken,
     });
-    return json(outcome.status, outcome.body);
+    return json(outcome.status, outcome.body, undefined, outcome.afterResponse);
   }
 
   return errorResponse(404, "not found");
@@ -355,7 +372,7 @@ export function writeResponse(res: ServerResponse, r: WebResponse): void {
   // 21.3a: no Access-Control-Allow-Origin, ever. Same-origin only — nothing
   // outside the served page may call these endpoints, credentialed or not.
   res.writeHead(r.status, headers);
-  res.end(r.body);
+  res.end(r.body, () => r.afterResponse?.());
 }
 
 export interface ServerTimeouts {

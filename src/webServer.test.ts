@@ -23,6 +23,7 @@ import { GridStore } from "./state.js";
 import { ActionLimiter, ConfirmStore, type ControlDeps } from "./webControl.js";
 import type { DashboardModel } from "./ui.js";
 import type { IncomingMessage } from "node:http";
+import { rangeMarginViolation } from "./index.js";
 
 const TOKEN = "a".repeat(64);
 const WEB_DIR = join(import.meta.dirname, "..", "web");
@@ -68,6 +69,7 @@ function deps(over: Partial<WebServerDeps> = {}): WebServerDeps & { store: GridS
     auth: new WebAuth({ store, token: TOKEN, alert: async () => true }),
     store,
     status: () => model(),
+    phase: () => "running",
     staticDir: WEB_DIR,
     secureCookies: false,
     ...over,
@@ -409,8 +411,9 @@ test("X-Forwarded-For is trusted only from a loopback peer", () => {
   assert.equal(clientIp(make("127.0.0.1", "  ")), "127.0.0.1", "an empty header is not an address");
 });
 
-test("the status payload mirrors the dashboard and carries no secrets", () => {
-  const p = statusPayload(model());
+test("the status payload mirrors the dashboard, reports phase, and carries no secrets", () => {
+  const p = statusPayload(model(), "halting");
+  assert.equal(p["phase"], "halting");
   assert.equal(p["symbol"], "LINKUSDT");
   assert.deepEqual(p["gate"], { green: true, reasons: [] });
   assert.ok(!Object.hasOwn(p, "killArmed"), "a local TTY arming state means nothing over HTTP");
@@ -468,11 +471,13 @@ function controlDeps(store: GridStore, sink: { killed: string[]; rotations: unkn
     }),
     writeConfig: () => {},
     config: { symbol: "LINKUSDT", useTestnet: true },
+    currentPrice: () => 8.3,
+    rangeMarginViolation,
     kill: async (r) => {
       sink.killed.push(r);
     },
     stop: () => {},
-    requestRotation: (r) => sink.rotations.push(r),
+    requestRotation: (r) => ({ ok: true, handoff: () => sink.rotations.push(r) }),
     alert: async () => true,
     limiter: new ActionLimiter(),
     confirms: new ConfirmStore(),
@@ -543,6 +548,40 @@ test("the kill switch needs two round trips over the wire", async () => {
     });
     assert.equal(second.status, 200);
     assert.deepEqual(sink.killed, ["kill switch (web UI)"]);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("stop flushes a complete response before invoking process teardown", async () => {
+  const sink = { killed: [] as string[], rotations: [] as unknown[] };
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-")), "test.db"));
+  const control = controlDeps(store, sink);
+  let stopped = 0;
+  control.stop = () => {
+    stopped += 1;
+  };
+  const d = deps({ store, control });
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    const first = await call("/api/control/stop", {
+      method: "POST",
+      headers: { ...csrf, cookie, "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const { confirmToken } = (await first.json()) as { confirmToken: string };
+    assert.equal(stopped, 0);
+
+    const second = await call("/api/control/stop", {
+      method: "POST",
+      headers: { ...csrf, cookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirmToken }),
+    });
+    assert.equal(second.status, 200);
+    assert.equal(await second.text(), JSON.stringify({ ok: true, stopping: true }));
+    assert.equal(stopped, 1, "teardown runs from res.end's completion callback");
   } finally {
     await close();
     d.store.close();

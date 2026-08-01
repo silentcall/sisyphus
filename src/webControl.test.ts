@@ -12,11 +12,15 @@ import {
   ACTION_WINDOW_MS,
   CONFIG_EDITABLE_KEYS,
   CONFIRM_TTL_MS,
+  GEOMETRY_RESTART_SUMMARY,
   MAX_ACTIONS,
+  STALE_GEOMETRY_REFUSAL,
+  type ConfigPatchContext,
   type ControlDeps,
 } from "./webControl.js";
 import { buildConfig } from "./config.js";
 import { GridStore } from "./state.js";
+import { rangeMarginViolation } from "./index.js";
 
 const NOW = Date.UTC(2026, 7, 1, 9, 0, 0);
 const SESSION = "session-hash-a";
@@ -35,6 +39,18 @@ const BASE_RAW: Record<string, unknown> = {
   maxDailyLossQuote: 25,
   maxUnrealizedLossQuote: 30,
 };
+
+function patchContext(over: Partial<ConfigPatchContext> = {}): ConfigPatchContext {
+  return {
+    store: {
+      openOrders: () => [],
+      pendingPairs: () => [],
+    },
+    currentPrice: 8.3,
+    rangeMarginViolation,
+    ...over,
+  };
+}
 
 function freshStore(): GridStore {
   return new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-webctl-")), "test.db"));
@@ -62,11 +78,13 @@ function harness(over: Partial<ControlDeps> = {}): Harness {
     readRawConfig: () => ({ ...BASE_RAW }),
     writeConfig: (json) => written.push(json),
     config: { symbol: "LINKUSDT", useTestnet: true },
+    currentPrice: () => 8.3,
+    rangeMarginViolation,
     kill: async (r) => {
       killed.push(r);
     },
     stop: (r) => stopped.push(r),
-    requestRotation: (r) => rotations.push(r),
+    requestRotation: (r) => ({ ok: true, handoff: () => rotations.push(r) }),
     alert: async (t) => {
       alerts.push(t);
       return true;
@@ -95,31 +113,34 @@ async function confirmed(
 
 test("only the allowlisted keys are remotely editable", () => {
   for (const key of CONFIG_EDITABLE_KEYS) {
-    const r = validateConfigPatch(BASE_RAW, { [key]: BASE_RAW[key] });
+    const r = validateConfigPatch(BASE_RAW, { [key]: BASE_RAW[key] }, patchContext());
     assert.ok(r.ok, `${key} should be editable: ${r.errors.join(", ")}`);
   }
-  assert.deepEqual(validateConfigPatch(BASE_RAW, { feePctPerSide: 0 }).errors, [
+  assert.deepEqual(validateConfigPatch(BASE_RAW, { feePctPerSide: 0 }, patchContext()).errors, [
     "feePctPerSide is not remotely editable",
   ]);
-  assert.deepEqual(validateConfigPatch(BASE_RAW, {}).errors, ["no changes supplied"]);
+  assert.deepEqual(validateConfigPatch(BASE_RAW, {}, patchContext()).errors, ["no changes supplied"]);
 });
 
 test("useTestnet and shadowMode can never be flipped from the web", () => {
-  const live = validateConfigPatch(BASE_RAW, { useTestnet: false });
+  const live = validateConfigPatch(BASE_RAW, { useTestnet: false }, patchContext());
   assert.equal(live.ok, false);
   assert.match(live.errors[0]!, /never settable remotely — going live is a deliberate local edit/);
-  assert.match(validateConfigPatch(BASE_RAW, { shadowMode: true }).errors[0]!, /never settable remotely/);
+  assert.match(
+    validateConfigPatch(BASE_RAW, { shadowMode: true }, patchContext()).errors[0]!,
+    /never settable remotely/,
+  );
 });
 
 test("changing the symbol is refused and points at the rotation procedure", () => {
-  const r = validateConfigPatch(BASE_RAW, { symbol: "ADAUSDT" });
+  const r = validateConfigPatch(BASE_RAW, { symbol: "ADAUSDT" }, patchContext());
   assert.equal(r.ok, false);
   assert.match(r.errors[0]!, /flatten-then-reconcile rotation procedure \(11\.7\)/);
 });
 
 test("validation errors come from config.ts verbatim, not from a second copy", () => {
   // numGrids x quotePerOrder > totalQuoteCapital is startup's own rule.
-  const r = validateConfigPatch(BASE_RAW, { quotePerOrder: 500 });
+  const r = validateConfigPatch(BASE_RAW, { quotePerOrder: 500 }, patchContext());
   assert.equal(r.ok, false);
   let expected: string[] = [];
   try {
@@ -132,16 +153,90 @@ test("validation errors come from config.ts verbatim, not from a second copy", (
 });
 
 test("an inverted range is refused by the same rule startup uses", () => {
-  const r = validateConfigPatch(BASE_RAW, { lowerBound: 9, upperBound: 8 });
+  const r = validateConfigPatch(BASE_RAW, { lowerBound: 9, upperBound: 8 }, patchContext());
   assert.equal(r.ok, false);
   assert.ok(r.errors.length > 0);
 });
 
 test("a valid patch reports what would change and that a restart is needed", () => {
-  const r = validateConfigPatch(BASE_RAW, { lowerBound: 7.8, upperBound: 8.5 });
+  const r = validateConfigPatch(BASE_RAW, { lowerBound: 7.8, upperBound: 8.5 }, patchContext());
   assert.ok(r.ok);
-  assert.deepEqual(r.changes, ["lowerBound: 8.045 -> 7.8", "upperBound: 8.673 -> 8.5"]);
+  assert.deepEqual(r.changes, [
+    "lowerBound: 8.045 -> 7.8",
+    "upperBound: 8.673 -> 8.5",
+    GEOMETRY_RESTART_SUMMARY,
+  ]);
   assert.equal(r.restartRequired, true, "21.4: grid shape is staged, never applied live");
+});
+
+test("a geometry patch that would fail startup's live-price margin check is refused", () => {
+  const r = validateConfigPatch(
+    BASE_RAW,
+    { lowerBound: 8.25, upperBound: 8.9 },
+    patchContext({ currentPrice: 8.3 }),
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.errors[0]!, /current price 8\.3 is not inside/);
+  assert.match(r.errors[0]!, /one grid step/);
+});
+
+test("geometry cannot be staged across old SELL inventory or any pending pair", () => {
+  const store = freshStore();
+  store.setMeta("generation", "2");
+  store.adoptOrder({
+    clientOrderId: "g1_S_L3_old",
+    exchangeOrderId: 42,
+    symbol: "LINKUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 3,
+    price: "8.40",
+    origQty: "1",
+    executedQty: "0",
+    cummulativeQuoteQty: "0",
+    status: "NEW",
+    pairClientOrderId: null,
+  });
+  let r = validateConfigPatch(BASE_RAW, { upperBound: 8.8 }, patchContext({ store }));
+  assert.deepEqual(r.errors, [STALE_GEOMETRY_REFUSAL]);
+
+  store.closeOrder("g1_S_L3_old", "FILLED");
+  store.addPendingPair({
+    originClientOrderId: "buy-1",
+    symbol: "LINKUSDT",
+    side: "SELL",
+    level: 3,
+    generation: 2,
+    qty: "1",
+    costBasisQuote: 8.3,
+    createdAt: NOW,
+  });
+  r = validateConfigPatch(BASE_RAW, { upperBound: 8.8 }, patchContext({ store }));
+  assert.deepEqual(r.errors, [STALE_GEOMETRY_REFUSAL]);
+  store.close();
+});
+
+test("geometry cannot be staged while a current-generation SELL is resting", () => {
+  const store = freshStore();
+  store.setMeta("generation", "2");
+  store.adoptOrder({
+    clientOrderId: "g2_S_L3_current",
+    exchangeOrderId: 43,
+    symbol: "LINKUSDT",
+    side: "SELL",
+    generation: 2,
+    level: 3,
+    price: "8.40",
+    origQty: "1",
+    executedQty: "0",
+    cummulativeQuoteQty: "0",
+    status: "NEW",
+    pairClientOrderId: null,
+  });
+
+  const r = validateConfigPatch(BASE_RAW, { upperBound: 8.8 }, patchContext({ store }));
+  assert.deepEqual(r.errors, [STALE_GEOMETRY_REFUSAL]);
+  store.close();
 });
 
 // ---- double confirm (21.6) ----
@@ -193,30 +288,34 @@ test("a confirmed action runs exactly once — the token is single-use", async (
 test("a confirmation cannot be moved to a different action or payload", () => {
   const c = new ConfirmStore();
   const t1 = c.issue("config", { numGrids: 12 }, SESSION, NOW);
-  assert.equal(c.consume(t1, "kill", { numGrids: 12 }, SESSION, NOW), false, "action must match");
+  assert.equal(c.consume(t1, "kill", { numGrids: 12 }, SESSION, NOW), "invalid", "action must match");
 
   const t2 = c.issue("config", { numGrids: 12 }, SESSION, NOW);
   assert.equal(
     c.consume(t2, "config", { numGrids: 400 }, SESSION, NOW),
-    false,
+    "invalid",
     "a confirmation is bound to the exact change the operator was shown",
   );
 
   const t3 = c.issue("config", { numGrids: 12 }, SESSION, NOW);
-  assert.equal(c.consume(t3, "config", { numGrids: 12 }, "other-session", NOW), false, "session-bound");
+  assert.equal(c.consume(t3, "config", { numGrids: 12 }, "other-session", NOW), "invalid", "session-bound");
 
   const t4 = c.issue("config", { numGrids: 12 }, SESSION, NOW);
-  assert.equal(c.consume(t4, "config", { numGrids: 12 }, SESSION, NOW + CONFIRM_TTL_MS), false, "expired");
+  assert.equal(
+    c.consume(t4, "config", { numGrids: 12 }, SESSION, NOW + CONFIRM_TTL_MS),
+    "invalid",
+    "expired",
+  );
 
   const good = c.issue("config", { numGrids: 12 }, SESSION, NOW);
-  assert.ok(c.consume(good, "config", { numGrids: 12 }, SESSION, NOW + 1000));
+  assert.equal(c.consume(good, "config", { numGrids: 12 }, SESSION, NOW + 1000), "accepted");
 });
 
 test("a wrong token is spent, not retried", () => {
   const c = new ConfirmStore();
   const real = c.issue("kill", {}, SESSION, NOW);
-  assert.equal(c.consume("deadbeef", "kill", {}, SESSION, NOW), false);
-  assert.ok(c.consume(real, "kill", {}, SESSION, NOW), "the real token still works");
+  assert.equal(c.consume("deadbeef", "kill", {}, SESSION, NOW), "invalid");
+  assert.equal(c.consume(real, "kill", {}, SESSION, NOW), "accepted", "the real token still works");
   assert.equal(c.size, 0);
 });
 
@@ -278,6 +377,55 @@ test("the staged file is one config.ts can actually load", async () => {
   assert.equal(reloaded.quotePerOrder, 10);
 });
 
+test("a config confirmation is void when the on-disk base changes", async () => {
+  let raw = { ...BASE_RAW };
+  const h = harness({ readRawConfig: () => ({ ...raw }) });
+  const payload = { maxDailyLossQuote: 20 };
+  const first = await runControlAction(h.deps, {
+    action: "config",
+    payload,
+    sessionId: SESSION,
+  });
+  const token = first.body["confirmToken"] as string;
+  raw = { ...raw, maxUnrealizedLossQuote: 29 };
+  const result = await runControlAction(h.deps, {
+    action: "config",
+    payload,
+    sessionId: SESSION,
+    confirmToken: token,
+  });
+  assert.equal(result.status, 409);
+  assert.equal(result.body["error"], "the config changed since you were shown this");
+  assert.deepEqual(h.written, []);
+});
+
+test("a confirmed config write recomputes its summary from the commit-time raw file", async () => {
+  const initial = { ...BASE_RAW };
+  delete initial["maxDailyLossQuote"]; // startup's effective default is still 25
+  let raw = initial;
+  const h = harness({ readRawConfig: () => ({ ...raw }) });
+  const payload = { maxDailyLossQuote: 20 };
+  const first = await runControlAction(h.deps, {
+    action: "config",
+    payload,
+    sessionId: SESSION,
+  });
+  assert.deepEqual(first.body["summary"], ["maxDailyLossQuote: null -> 20"]);
+
+  // A hand edit that merely spells out the existing default leaves the
+  // effective fingerprint unchanged, so the confirmation remains valid.
+  raw = { ...raw, maxDailyLossQuote: 25 };
+  const result = await runControlAction(h.deps, {
+    action: "config",
+    payload,
+    sessionId: SESSION,
+    confirmToken: first.body["confirmToken"] as string,
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body["changes"], ["maxDailyLossQuote: 25 -> 20"]);
+  assert.equal((JSON.parse(h.written[0]!) as Record<string, unknown>)["maxDailyLossQuote"], 20);
+});
+
 test("kill calls the engine's own halt, the same one the TTY kill switch uses", async () => {
   const h = harness();
   const r = await confirmed(h, "kill");
@@ -290,6 +438,8 @@ test("stop is announced as leaving resting orders on the exchange", async () => 
   const h = harness();
   const r = await confirmed(h, "stop");
   assert.equal(r.status, 200);
+  assert.equal(h.stopped.length, 0, "shutdown must wait until the HTTP response is flushed");
+  r.afterResponse?.();
   assert.equal(h.stopped.length, 1);
   assert.match(h.alerts[0]!, /resting orders left on the exchange/);
 });
@@ -298,14 +448,37 @@ test("rotate raises the same request Stage B does", async () => {
   const h = harness();
   const r = await confirmed(h, "rotate", { toSymbol: "ADAUSDT" });
   assert.equal(r.status, 200);
-  assert.deepEqual(h.rotations, [{ kind: "rotate", toSymbol: "ADAUSDT" }]);
+  assert.deepEqual(h.rotations, [], "rotation handoff must wait until the HTTP response is flushed");
+  assert.ok(
+    h.store.recentEvents(10).some((event) => event.message.includes("rotate LINKUSDT -> ADAUSDT")),
+    "the rotation must be announced before teardown",
+  );
   assert.match(h.alerts[0]!, /rotate LINKUSDT -> ADAUSDT \(flatten, reconcile/);
+  r.afterResponse?.();
+  r.afterResponse?.();
+  assert.deepEqual(h.rotations, [{ kind: "rotate", toSymbol: "ADAUSDT" }]);
 });
 
 test("rerange keeps the symbol", async () => {
   const h = harness();
-  await confirmed(h, "rotate", { kind: "rerange" });
+  const r = await confirmed(h, "rotate", { kind: "rerange" });
+  r.afterResponse?.();
   assert.deepEqual(h.rotations, [{ kind: "rerange", toSymbol: "LINKUSDT" }]);
+});
+
+test("rotation failures use the closed reason set and transition conflicts are 409", async () => {
+  for (const [reason, status] of [
+    ["shadow mode cannot rotate", 400],
+    ["the latest scan is stale", 400],
+    ["a transition is already in flight", 409],
+  ] as const) {
+    const h = harness({ requestRotation: () => ({ ok: false, reason }) });
+    const r = await confirmed(h, "rotate", { toSymbol: "ADAUSDT" });
+    assert.equal(r.status, status, reason);
+    assert.equal(r.body["error"], reason);
+    assert.deepEqual(h.rotations, []);
+    h.store.close();
+  }
 });
 
 test("a malformed rotation target is refused before confirmation", async () => {

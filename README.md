@@ -34,6 +34,142 @@ the first live fill and warns loudly on any mismatch.
 - Node.js ≥ 22
 - A Binance account (start on the [Spot Testnet](https://testnet.binance.vision) — the bot defaults to testnet and stays there until you explicitly flip it)
 
+## Remote web control — read the risk first
+
+Exposing control of a trading process to the public internet can turn one
+stolen token, proxy mistake, or unpatched host into control of resting orders
+and configuration. Use a dedicated host, a spot-only/no-withdrawal/IP-allowlisted
+Binance key, and money you can lose entirely. If TLS, the proxy limiter,
+fail2ban, the firewall, or source-IP forwarding is not verified, leave
+`webControlEnabled` false.
+
+The Node listener is always `127.0.0.1`; `webControlPort` defaults to `8787`.
+Both of these are required to enable it:
+
+```json
+{
+  "webControlEnabled": true,
+  "webControlPort": 8787
+}
+```
+
+```sh
+# Add this to the service EnvironmentFile, never to gridbot.config.json.
+# openssl rand -hex 32 supplies 256 random bits (64 hex characters).
+sudo install -d -m 0700 /etc/sisyphus
+sudo sh -c 'umask 077; printf "WEB_CONTROL_TOKEN=%s\n" "$(openssl rand -hex 32)" >> /etc/sisyphus/env'
+sudo chmod 0600 /etc/sisyphus/env
+```
+
+Enabling the flag without a token, or with a token shorter than 32 characters,
+refuses startup before any exchange call or order placement. To rotate the
+token, stop the service, replace only its `WEB_CONTROL_TOKEN` line with a new
+`openssl rand -hex 32` value, delete existing sessions with `sqlite3
+/var/lib/sisyphus/gridbot.db 'DELETE FROM web_sessions;'` (use the shadow DB if
+that is the active mode), then start the service. This logs every client out;
+restarting with only a new token does not invalidate an already-issued session.
+
+### Caddy (primary TLS proxy)
+
+Stock Caddy provides automatic HTTPS and safe `X-Forwarded-*` handling, but its
+standard distribution has no rate-limit handler. Install a maintained,
+version-pinned build containing
+[`github.com/mholt/caddy-ratelimit`](https://github.com/mholt/caddy-ratelimit),
+then use:
+
+```caddyfile
+control.example.com {
+    log {
+        output file /var/log/caddy/sisyphus-access.json
+        format json
+    }
+
+    rate_limit {
+        zone login {
+            match {
+                path /api/login
+                method POST
+            }
+            key {remote_host}
+            events 5
+            window 15m
+        }
+        zone per_ip {
+            key {remote_host}
+            events 60
+            window 1m
+        }
+    }
+
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+Caddy terminates TLS and, when it is the internet-facing first proxy, discards
+spoofed incoming forwarded values before setting `X-Forwarded-For`. If a CDN or
+load balancer is added, configure Caddy's `trusted_proxies` and
+`trusted_proxies_strict`; never trust all source ranges.
+
+### nginx alternative
+
+Define the zone once in the `http` block, then apply it to the TLS server. Use
+`$remote_addr`, not `$proxy_add_x_forwarded_for`: Node trusts the rightmost
+forwarded address from its loopback peer, so nginx must replace an
+attacker-supplied header rather than append to it.
+
+```nginx
+limit_req_zone $binary_remote_addr zone=sisyphus:10m rate=1r/s;
+
+server {
+    listen 443 ssl http2;
+    server_name control.example.com;
+    ssl_certificate /etc/letsencrypt/live/control.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/control.example.com/privkey.pem;
+
+    location / {
+        limit_req zone=sisyphus burst=10 nodelay;
+        limit_req_status 429;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_pass http://127.0.0.1:8787;
+    }
+}
+```
+
+This forwarded-IP contract is load-bearing. Without `X-Forwarded-For`, every
+login appears to come from `127.0.0.1`, so one attacker can trigger the shared
+application lockout and lock out the operator. If a direct non-loopback client
+somehow reaches Node, its forwarded header is ignored.
+
+Add fail2ban as an independent layer. For nginx, enable its shipped
+`nginx-limit-req` jail. For Caddy, point a local filter at
+`/var/log/caddy/sisyphus-access.json`, match repeated 401/429 responses by
+`remote_ip`, and verify the filter against a real log with `fail2ban-regex`
+before enabling the jail. Five failures in 15 minutes and a one-hour ban is a
+reasonable starting policy; tune only from observed false positives.
+
+Finally expose the proxy and nothing else. Provision certificates using a
+443/TLS-ALPN or DNS challenge so port 80 need not stay public:
+
+```sh
+sudo ufw default deny incoming
+sudo ufw allow from 203.0.113.10 to any port 22 proto tcp  # replace with the management IP
+sudo ufw allow 443/tcp
+sudo ufw deny 8787/tcp
+sudo ufw enable
+sudo ss -ltnp | grep 8787   # must say 127.0.0.1:8787, never 0.0.0.0
+```
+
+The web UI cannot go live, change symbol without the crash-safe rotation
+machine, authorize inventory disposal, toggle Stage B, or disable the regime
+gate or risk limits. It also cannot start a stopped process: remote start is
+systemd's job (`systemctl start sisyphus`). Grid geometry is staged for the
+next restart only. A stage is refused if the current price would fail startup,
+if a pending replacement exists, or if a previous-generation SELL still
+rests. On a permitted geometry restart, old BUYs are cancelled and re-placed;
+old SELLs remain at their original prices until filled.
+
 ## Creating your API key (read this before anything else)
 
 These steps are **non-negotiable**. A key created wrong is the single biggest risk in running this bot.
@@ -276,24 +412,41 @@ only while its own shell is alive. Nothing brings it back after a power cut or
 a host reboot, and a bot that is not running is a bot that is not reconciling,
 not alerting, and not watching the orders still resting on the exchange.
 
-**systemd (preferred)** — a template lives at
-[`scripts/sisyphus.service`](scripts/sisyphus.service). Edit the three marked
-placeholders (user, working directory, npm path), then:
+**systemd (preferred)** — the hardened template at
+[`scripts/sisyphus.service`](scripts/sisyphus.service) runs immutable built
+code from `/opt/sisyphus` as a dedicated `sisyphus` account. Config, SQLite,
+logs, and backups live in the only writable tree, `/var/lib/sisyphus`; secrets
+live in `/etc/sisyphus/env` at mode 0600.
 
 ```sh
+sudo useradd --system --home-dir /var/lib/sisyphus --create-home \
+  --shell /usr/sbin/nologin sisyphus
+npm ci
+npm test
+sudo install -d -o root -g root -m 0755 /opt/sisyphus
+sudo rsync -a --delete dist web node_modules /opt/sisyphus/
+sudo install -o sisyphus -g sisyphus -m 0600 gridbot.config.json \
+  /var/lib/sisyphus/gridbot.config.json
+sudo install -d -o root -g root -m 0700 /etc/sisyphus
+sudo install -o root -g root -m 0600 /path/to/prepared-env /etc/sisyphus/env
 sudo cp scripts/sisyphus.service /etc/systemd/system/sisyphus.service
 sudo systemctl daemon-reload
+sudo systemd-analyze verify /etc/systemd/system/sisyphus.service
 sudo systemctl enable --now sisyphus
 systemctl status sisyphus
 journalctl -u sisyphus -f      # live log
 sudo systemctl stop sisyphus   # graceful stop (resting orders are LEFT — see below)
 ```
 
-The unit starts `bot:supervised`, not `bot`: the script handles crash loops
-with backoff, systemd handles reboots and OOM kills. It waits for
-`time-sync.target` because Binance rejects signed requests whose timestamp has
-drifted, and it runs with `ProtectSystem=strict` / `ProtectHome=read-only` and
-a writable-path allowlist limited to the project directory.
+The prepared env file contains the same credential names as `.env`, plus
+`WEB_CONTROL_TOKEN` when enabled; it must contain plain `NAME=value` lines and
+must never be committed. The unit runs the already-built artifact directly,
+restarts only on failure, and waits for network/time sync because Binance
+rejects signed requests whose clock has drifted. `ProtectSystem=strict`,
+`ProtectHome=true`, private devices/namespaces, an address-family allowlist,
+and `SystemCallFilter=@system-service` contain the process. The whole state
+directory is writable because atomic config replacement renames a temporary
+file inside that directory.
 
 **cron alternative**, where systemd isn't available:
 
@@ -302,11 +455,10 @@ crontab -e
 @reboot cd /path/to/sisyphus && /usr/bin/npm run bot:supervised >> boot.log 2>&1
 ```
 
-Both forms need an **absolute** npm path (`command -v npm`) — neither systemd
-nor cron does a PATH lookup, and under nvm npm is not in `/usr/bin`. Verify
-the unit before trusting it: `systemd-analyze verify
-/etc/systemd/system/sisyphus.service` reports a wrong path instead of failing
-silently at 3 a.m. The same applies to the backup and digest cron lines above.
+The systemd unit expects a system-wide Node >=22 at `/usr/bin/node`; change
+`ExecStart` only after checking `command -v node`, then rerun
+`systemd-analyze verify`. Cron commands still need absolute executable and
+application paths — cron does no interactive-shell PATH setup.
 
 Either way: stopping the service does **not** cancel resting orders — that is
 the same deliberate behaviour as pressing `q`. To leave the exchange flat, run
@@ -343,7 +495,7 @@ finding from catching none of the ones it did.
 ## Security posture
 
 - Credentials via environment variables only — never logged, never stored in the database, never in error messages.
-- **No inbound network surface**: no web server, no open ports, no remote control. Telegram is outbound-only notifications.
+- The optional web control is off by default, binds only to `127.0.0.1`, and requires the TLS proxy, rate limit, fail2ban, firewall, and token controls documented above. With `webControlEnabled: false`, there is no inbound listener; Telegram remains outbound-only.
 - Exactly four pinned runtime dependencies (`better-sqlite3`, `ink`, `react`, `ws`), lockfile committed, `npm audit` run locally. No third-party Binance wrapper — signing is done directly with `node:crypto`.
 - Market data is trusted only from Binance's own endpoints and streams. No third-party feeds, no webhooks, no signal inputs.
 

@@ -1,75 +1,63 @@
-# systemd unit template for Sisyphus (BUILD_SPEC.md 19.5).
+# Hardened systemd unit for Sisyphus (BUILD_SPEC.md 21.7, step 45).
 #
-# Solves exactly one problem: after a host reboot or power cut, nothing brings
-# the bot back. A dead process means no reconciliation, no alerts, and resting
-# orders on the exchange that nobody is watching.
-#
-# Install (edit the three placeholders first):
-#   sudo cp scripts/sisyphus.service /etc/systemd/system/sisyphus.service
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now sisyphus
-#   systemctl status sisyphus
-#   journalctl -u sisyphus -f        # live log
-#
-# Deliberately runs `bot:supervised`, not `bot`: run-forever.sh handles the
-# fast crash-loop cases with its own backoff and stops cleanly on a graceful
-# quit, and systemd handles the reboot case. Neither replaces the other.
+# Deployment is split deliberately: immutable code under /opt/sisyphus,
+# mutable config/state under /var/lib/sisyphus, and credentials plus the web
+# token in /etc/sisyphus/env (0600). ProtectHome=true is then honest rather
+# than a setting that quietly hides the application it is meant to protect.
 
 [Unit]
 Description=Sisyphus grid trading bot
 Documentation=https://github.com/silentcall/sisyphus
-# Trading needs a working network and a correct clock: Binance rejects signed
-# requests whose timestamp drifts, so start after time sync.
 After=network-online.target time-sync.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# --- EDIT THESE THREE ---
-# ExecStart needs an ABSOLUTE path: systemd has no shell and no PATH lookup.
-# Find yours with `command -v npm` — under nvm it is NOT /usr/bin/npm, and an
-# nvm-managed Node also needs its bin directory on the unit's PATH:
-#   Environment=PATH=/home/CHANGEME_USER/.nvm/versions/node/vXX.Y.Z/bin:/usr/bin:/bin
-User=CHANGEME_USER
-WorkingDirectory=/home/CHANGEME_USER/sisyphus
-ExecStart=/usr/bin/npm run bot:supervised
-# ------------------------
+User=sisyphus
+Group=sisyphus
+WorkingDirectory=/var/lib/sisyphus
+# Install a system-wide Node >=22 here. The unit never builds in production:
+# code stays read-only, and the exact artifact tested before deploy is run.
+ExecStart=/usr/bin/node /opt/sisyphus/dist/index.js
+EnvironmentFile=/etc/sisyphus/env
 
-# The supervisor script already backs off between fast failures; systemd only
-# needs to catch the cases it cannot see (OOM kill, host reboot).
-Restart=always
+# The bot's own clean stop exits 0 and must stay stopped. Faults restart after
+# a full startup/reconciliation sequence; an operator stop does not respawn.
+Restart=on-failure
 RestartSec=30
-
-# A clean `q` quit exits 0 and the supervisor stops. Treat that as success so
-# systemd does not fight an intentional stop — use `systemctl stop sisyphus`.
 SuccessExitStatus=0
-
-# Give a graceful shutdown time to finish: the bot logs its final state and
-# closes the database. Resting orders are deliberately LEFT on the exchange
-# (same as pressing q) — use `npm run flatten` to cancel them.
 KillSignal=SIGINT
 TimeoutStopSec=60
 
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sisyphus
+UMask=0077
 
-# --- Hardening (step 45 extends this further) ---
-# Least privilege: the bot needs the network, its own directory, and nothing
-# else. A compromised dependency should not be able to read the rest of the
-# host.
+# StateDirectory creates /var/lib/sisyphus owned by the dedicated account.
+# Config lives here too: atomic config replacement renames within its parent,
+# so allowing only the file would make every confirmed web edit fail.
+StateDirectory=sisyphus
+ReadWritePaths=/var/lib/sisyphus
+
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
-ProtectHome=read-only
-# Only these paths are writable: the state DB, logs, and backups live here.
-ReadWritePaths=/home/CHANGEME_USER/sisyphus
+ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
+
+# MemoryDenyWriteExecute is intentionally absent: it is incompatible with the
+# Node runtime as tested, so enabling it would turn hardening into an outage.
 
 [Install]
 WantedBy=multi-user.target

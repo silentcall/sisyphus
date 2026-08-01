@@ -1,10 +1,10 @@
 // Web control write paths (BUILD_SPEC.md 21.4/21.3a, step 43).
 //
-// 21.4 is explicit: no new validation logic. Every write here is a thin
-// wrapper over code that already exists and is already tested — config.ts's
-// buildConfig and writeFileAtomic, the engine's own halt, the same rotation
-// request Stage B raises. If a value is invalid, the underlying function says
-// so and this layer returns that verbatim rather than guessing.
+// Every write stays a thin wrapper over code that already exists and is
+// already tested — config.ts's buildConfig and writeFileAtomic, startup's
+// range-margin rule, the engine's own halt, and rotate.ts's scan planners.
+// PLAN.md v3 adds only state-aware staging guards that keep known engine-level
+// geometry hazards unreachable from this lower-friction web surface.
 //
 // Three protections wrap those wrappers, all required by 21.3a:
 //
@@ -20,7 +20,13 @@
 
 import { createHash, randomBytes } from "node:crypto";
 
-import { buildConfig, ConfigError, writeFileAtomic, type GridBotConfig } from "./config.js";
+import {
+  buildConfig,
+  configFingerprint,
+  ConfigError,
+  writeFileAtomic,
+  type GridBotConfig,
+} from "./config.js";
 import type { GridStore } from "./state.js";
 
 /**
@@ -108,6 +114,8 @@ interface PendingConfirm {
   payloadHash: string;
   sessionId: string;
   expiresAtMs: number;
+  /** Config confirmations are invalid as soon as their on-disk base changes. */
+  configFingerprint?: string;
 }
 
 export function payloadHash(action: ControlAction, payload: unknown): string {
@@ -131,7 +139,13 @@ export class ConfirmStore {
     this.#ttlMs = opts.ttlMs ?? CONFIRM_TTL_MS;
   }
 
-  issue(action: ControlAction, payload: unknown, sessionId: string, nowMs: number): string {
+  issue(
+    action: ControlAction,
+    payload: unknown,
+    sessionId: string,
+    nowMs: number,
+    configFp?: string,
+  ): string {
     this.#prune(nowMs);
     const token = randomBytes(24).toString("hex");
     this.#pending.set(token, {
@@ -139,21 +153,31 @@ export class ConfirmStore {
       payloadHash: payloadHash(action, payload),
       sessionId,
       expiresAtMs: nowMs + this.#ttlMs,
+      configFingerprint: configFp,
     });
     return token;
   }
 
   /** Consumes the token. Any mismatch is a refusal, and the token is spent
    *  either way — a wrong guess does not get to be retried. */
-  consume(token: string, action: ControlAction, payload: unknown, sessionId: string, nowMs: number): boolean {
+  consume(
+    token: string,
+    action: ControlAction,
+    payload: unknown,
+    sessionId: string,
+    nowMs: number,
+    configFp?: string,
+  ): "accepted" | "invalid" | "config-changed" {
     this.#prune(nowMs);
     const rec = this.#pending.get(token);
-    if (rec === undefined) return false;
+    if (rec === undefined) return "invalid";
     this.#pending.delete(token);
-    if (rec.expiresAtMs <= nowMs) return false;
-    if (rec.sessionId !== sessionId) return false;
-    if (rec.action !== action) return false;
-    return rec.payloadHash === payloadHash(action, payload);
+    if (rec.expiresAtMs <= nowMs) return "invalid";
+    if (rec.sessionId !== sessionId) return "invalid";
+    if (rec.action !== action) return "invalid";
+    if (rec.payloadHash !== payloadHash(action, payload)) return "invalid";
+    if (rec.configFingerprint !== configFp) return "config-changed";
+    return "accepted";
   }
 
   get size(): number {
@@ -181,6 +205,23 @@ export interface ConfigPatchResult {
   restartRequired: boolean;
 }
 
+export const GEOMETRY_KEYS = Object.freeze(["lowerBound", "upperBound", "numGrids"] as const);
+
+export const STALE_GEOMETRY_REFUSAL =
+  "a grid-geometry change cannot be staged while any sell orders are still resting — after restart " +
+  "they would belong to the previous grid and a new grid would renumber their levels. " +
+  "Let them fill, or flatten first.";
+
+export const GEOMETRY_RESTART_SUMMARY =
+  "on restart, old buy orders are cancelled and re-placed; old sell orders keep resting at their " +
+  "original prices until they fill";
+
+export interface ConfigPatchContext {
+  store: Pick<GridStore, "openOrders" | "pendingPairs">;
+  currentPrice: number;
+  rangeMarginViolation: (config: GridBotConfig, price: number) => string | null;
+}
+
 /**
  * Validate a patch against the CURRENT config without writing anything. Used
  * both to build the confirmation summary and, after confirmation, as the gate
@@ -189,6 +230,7 @@ export interface ConfigPatchResult {
 export function validateConfigPatch(
   currentRaw: Record<string, unknown>,
   patch: Record<string, unknown>,
+  context: ConfigPatchContext,
 ): ConfigPatchResult {
   const errors: string[] = [];
   const keys = Object.keys(patch);
@@ -203,20 +245,47 @@ export function validateConfigPatch(
   if (errors.length > 0) return { ok: false, errors, changes: [], restartRequired: true };
 
   const merged = { ...currentRaw, ...patch };
+  let nextConfig: GridBotConfig;
   try {
     // The same validation startup runs. If it passes here it will pass there.
-    buildConfig(merged);
+    nextConfig = buildConfig(merged);
   } catch (e) {
     if (e instanceof ConfigError)
       return { ok: false, errors: [...e.errors], changes: [], restartRequired: true };
     throw e;
   }
 
+  const changesGeometry = keys.some((key) => (GEOMETRY_KEYS as readonly string[]).includes(key));
+  if (changesGeometry) {
+    const hasRestingSell = context.store.openOrders().some((order) => order.side === "SELL");
+    if (hasRestingSell || context.store.pendingPairs().length > 0) {
+      return { ok: false, errors: [STALE_GEOMETRY_REFUSAL], changes: [], restartRequired: true };
+    }
+    const marginViolation = context.rangeMarginViolation(nextConfig, context.currentPrice);
+    if (marginViolation !== null) {
+      return { ok: false, errors: [marginViolation], changes: [], restartRequired: true };
+    }
+  }
+
   const changes = keys
     .filter((k) => currentRaw[k] !== patch[k])
     .map((k) => `${k}: ${JSON.stringify(currentRaw[k] ?? null)} -> ${JSON.stringify(patch[k])}`);
+  if (changesGeometry && changes.length > 0) changes.push(GEOMETRY_RESTART_SUMMARY);
   return { ok: true, errors: [], changes, restartRequired: true };
 }
+
+export type RotationRefusalReason =
+  | "a transition is already in flight"
+  | "shadow mode cannot rotate"
+  | "no scan snapshot is available"
+  | "the latest scan is stale"
+  | "the requested symbol is not eligible in the latest scan"
+  | "the latest scan has no current-symbol range"
+  | "the latest scan could not derive a current-symbol range"
+  | "the latest scan data is invalid";
+
+export type RotationRequestResult =
+  { ok: true; handoff: () => void } | { ok: false; reason: RotationRefusalReason };
 
 export interface ControlDeps {
   store: GridStore;
@@ -227,13 +296,17 @@ export interface ControlDeps {
   configPath?: string;
   /** The running config, for alert context. */
   config: Pick<GridBotConfig, "symbol" | "useTestnet">;
+  /** Last live midpoint, used to prevent staging a range startup would reject. */
+  currentPrice: () => number;
+  /** Startup's own range-margin rule, injected to avoid a second copy here. */
+  rangeMarginViolation: (config: GridBotConfig, price: number) => string | null;
   /** Same halt the ui.tsx kill switch calls. */
   kill: (reason: string) => Promise<void>;
   /** Same graceful shutdown `q` triggers. */
   stop: (reason: string) => void;
-  /** Same rotation request Stage B raises; the host stops the engine and runs
-   *  rotate.ts's state machine unchanged. */
-  requestRotation: (req: { kind: "rotate" | "rerange"; toSymbol: string }) => void;
+  /** Validates and prepares the same rotation request Stage B raises. The
+   *  returned handoff stops the engine and runs rotate.ts's state machine. */
+  requestRotation: (req: { kind: "rotate" | "rerange"; toSymbol: string }) => RotationRequestResult;
   alert: (text: string) => Promise<boolean>;
   now?: () => number;
   /**
@@ -251,6 +324,8 @@ export interface ControlDeps {
 export interface ActionOutcome {
   status: number;
   body: Record<string, unknown>;
+  /** Runs only after the HTTP response bytes have been flushed. */
+  afterResponse?: () => void;
 }
 
 /** Records the action and tells the operator, in that order — the event row
@@ -290,13 +365,20 @@ export async function runControlAction(
   // Build the summary first: it is both what the operator confirms and the
   // validation gate, so an invalid change is rejected before any token exists.
   let summary: string[];
+  let confirmationFingerprint: string | undefined;
   switch (action) {
     case "config": {
-      const patchResult = validateConfigPatch(deps.readRawConfig(), payload);
+      const currentRaw = deps.readRawConfig();
+      const patchResult = validateConfigPatch(currentRaw, payload, {
+        store: deps.store,
+        currentPrice: deps.currentPrice(),
+        rangeMarginViolation: deps.rangeMarginViolation,
+      });
       if (!patchResult.ok)
         return { status: 400, body: { error: "invalid config", errors: patchResult.errors } };
       if (patchResult.changes.length === 0) return { status: 400, body: { error: "no effective change" } };
       summary = patchResult.changes;
+      confirmationFingerprint = configFingerprint(buildConfig(currentRaw));
       break;
     }
     case "kill":
@@ -323,8 +405,16 @@ export async function runControlAction(
   // 21.3a: server-side second confirmation on every destructive action.
   if (DESTRUCTIVE_ACTIONS.includes(action)) {
     const token = input.confirmToken;
-    if (token === undefined || !confirms.consume(token, action, payload, sessionId, now)) {
-      const issued = confirms.issue(action, payload, sessionId, now);
+    const consumed =
+      token === undefined
+        ? "invalid"
+        : confirms.consume(token, action, payload, sessionId, now, confirmationFingerprint);
+    if (consumed === "config-changed") {
+      deps.store.addEvent("web-control", "config confirmation refused: on-disk config changed", now);
+      return { status: 409, body: { error: "the config changed since you were shown this" } };
+    }
+    if (consumed !== "accepted") {
+      const issued = confirms.issue(action, payload, sessionId, now, confirmationFingerprint);
       deps.store.addEvent("web-control", `action ${action} awaiting confirmation`, now);
       return {
         status: 409,
@@ -359,14 +449,33 @@ export async function runControlAction(
       return { status: 200, body: { ok: true, halted: true } };
     case "stop":
       announce(deps, "stop requested — resting orders left on the exchange");
-      deps.stop("stop requested (web UI)");
-      return { status: 200, body: { ok: true, stopping: true } };
+      return {
+        status: 200,
+        body: { ok: true, stopping: true },
+        afterResponse: () => deps.stop("stop requested (web UI)"),
+      };
     case "rotate": {
       const kind = payload["kind"] === "rerange" ? "rerange" : "rotate";
       const to = kind === "rerange" ? deps.config.symbol : String(payload["toSymbol"]);
+      const result = deps.requestRotation({ kind, toSymbol: to });
+      if (!result.ok) {
+        deps.store.addEvent("web-control", `${kind} refused: ${result.reason}`, now);
+        return {
+          status: result.reason === "a transition is already in flight" ? 409 : 400,
+          body: { error: result.reason },
+        };
+      }
       announce(deps, summary[0] ?? `${kind} requested`);
-      deps.requestRotation({ kind, toSymbol: to });
-      return { status: 200, body: { ok: true, kind, toSymbol: to } };
+      let handedOff = false;
+      return {
+        status: 200,
+        body: { ok: true, kind, toSymbol: to },
+        afterResponse: () => {
+          if (handedOff) return;
+          handedOff = true;
+          result.handoff();
+        },
+      };
     }
   }
 }
