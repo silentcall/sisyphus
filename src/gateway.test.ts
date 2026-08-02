@@ -45,6 +45,19 @@ test("RestGateway: Binance -2010 becomes WouldMatchRejection", async () => {
   await assert.rejects(() => new RestGateway(rest).placeLimitMaker(ORDER), WouldMatchRejection);
 });
 
+test("RestGateway: duplicate-order -2010 remains ambiguous and is never repriced", async () => {
+  const duplicate = new BinanceApiError(400, -2010, "Duplicate order sent.", "/api/v3/order");
+  const rest = {
+    signed: async () => {
+      throw duplicate;
+    },
+  };
+  await assert.rejects(
+    () => new RestGateway(rest).placeLimitMaker(ORDER),
+    (e: unknown) => e === duplicate,
+  );
+});
+
 test("RestGateway: other errors pass through untouched", async () => {
   const rest = {
     signed: async () => {

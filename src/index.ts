@@ -14,7 +14,7 @@ import {
   ConfigError,
   type GridBotConfig,
 } from "./config.js";
-import { BinanceRest, BinanceApiError, signQuery } from "./binanceRest.js";
+import { BinanceRest, BinanceApiError, isWouldMatchError, signQuery } from "./binanceRest.js";
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
 import { GridStore } from "./state.js";
@@ -95,6 +95,10 @@ export const LIVE_WEB_CONTROL_WARNING =
   "WARNING: WEB CONTROL IS ENABLED FOR LIVE CAPITAL — confirm TLS, proxy rate limiting, firewall, " +
   "and source-IP forwarding before leaving this process unattended";
 
+export function stopQueuedMessage(reason: string): string {
+  return `${reason}: stop queued — finishing halt cleanup first (cancelling orders); the bot will exit when it completes`;
+}
+
 /** Last-resort log boundary: even an unexpected exception cannot print the control token. */
 export function redactControlToken(message: string, token: string): string {
   return token === "" ? message : message.split(token).join("[REDACTED]");
@@ -113,6 +117,15 @@ export function rotationRefusalReason(error: unknown): RotationRefusalReason {
     return "the latest scan could not derive a current-symbol range";
   }
   return "the latest scan data is invalid";
+}
+
+export function rotationInventoryRefusal(
+  costQuote: number,
+  maxRotateInventoryQuote: number,
+): RotationRefusalReason | null {
+  return costQuote > maxRotateInventoryQuote
+    ? "held inventory exceeds the rotation cap; use npm run rotate -- --dispose"
+    : null;
 }
 
 export function manualRotationPlan(
@@ -207,7 +220,7 @@ export class RestGateway implements OrderGateway {
     } catch (e) {
       // -2010: "Order would immediately match and take." — the LIMIT_MAKER
       // self-trade/taker protection. The engine reprices deterministically.
-      if (e instanceof BinanceApiError && e.binanceCode === -2010) {
+      if (isWouldMatchError(e)) {
         throw new WouldMatchRejection(e.message);
       }
       throw e;
@@ -674,8 +687,12 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           logger.line("alert", `${actor.toLowerCase()} rotation alert failed: ${(e as Error).message}`),
         );
     },
-    stopAll,
+    stopAll: () => {
+      stopAll();
+      return engine.stopForRotation();
+    },
     resolveRotation,
+    haltCleanupPending: () => engine.haltCleanupPending,
     stop: (reason) => {
       onEvent("shutdown", reason);
       stopAll();
@@ -690,7 +707,12 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   const requestStop = (reason: string): void => {
     if (!transitions.requestStop(reason)) {
-      onEvent("shutdown", `${reason} ignored — a rotation is already in flight`);
+      onEvent(
+        "shutdown",
+        transitions.stopQueued
+          ? stopQueuedMessage(reason)
+          : `${reason} ignored — a safety transition is already in flight`,
+      );
     }
   };
 
@@ -736,8 +758,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       getModel,
       onKillPress: () => {
         if (armer.press() === "fired") {
-          transitions.markHalting();
-          void engine.haltNow("kill switch (k pressed twice)");
+          const cleanup = engine.haltNow("kill switch (k pressed twice)");
+          transitions.markHalting(cleanup);
         }
         ui?.refresh();
       },
@@ -762,8 +784,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   currentShutdown = requestStop;
   currentUnhandled = (e) => {
-    transitions.markHalting();
-    void engine.haltNow(`unhandled rejection: ${(e as Error)?.message ?? String(e)}`);
+    const cleanup = engine.haltNow(`unhandled rejection: ${(e as Error)?.message ?? String(e)}`);
+    transitions.markHalting(cleanup);
   };
 
   // ---- Optional web control (Section 21 wiring) ----
@@ -790,11 +812,17 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         currentPrice: () => (lastBid + lastAsk) / 2,
         rangeMarginViolation,
         kill: async (reason) => {
-          transitions.markHalting();
-          await engine.haltNow(reason);
+          const cleanup = engine.haltNow(reason);
+          transitions.markHalting(cleanup);
+          await cleanup;
         },
         stop: requestStop,
         requestRotation: (req): RotationRequestResult => {
+          const inventoryRefusal = rotationInventoryRefusal(
+            risk.unrealized(0).costQuote,
+            config.maxRotateInventoryQuote,
+          );
+          if (inventoryRefusal !== null) return { ok: false, reason: inventoryRefusal };
           const prepared = prepareManualRotation(req, store, config, Date.now());
           if (!prepared.ok) {
             // The client gets only a closed-set reason; the operator log keeps
@@ -902,7 +930,7 @@ async function runStageBRotation(plan: RotationPlan, store: GridStore, logger: F
   };
 
   try {
-    await executeRotation(makeRotateDeps({ rest, store, out, heartbeatFresh: () => false }), plan);
+    await executeRotation(makeRotateDeps({ rest, store, config, out, heartbeatFresh: () => false }), plan);
     const actor = plan.origin === "stage_b" ? "AUTOPILOT" : "MANUAL";
     await alerts.send(`${actor}: rotation ${plan.fromSymbol} -> ${plan.toSymbol} complete — restarting`);
   } catch (e) {

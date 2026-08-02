@@ -27,7 +27,10 @@ Restart=on-failure
 RestartSec=30
 SuccessExitStatus=0
 KillSignal=SIGINT
-TimeoutStopSec=60
+# A stop during halt cleanup waits for cancel-all retries to finish. Killing it
+# early can leave live orders on the exchange, so cover the retry ladder and
+# each attempt's network timeouts with headroom.
+TimeoutStopSec=20min
 
 StandardOutput=journal
 StandardError=journal

@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 
 import { loadConfigFile, loadCredentials, writeFileAtomic, type GridBotConfig } from "./config.js";
-import { BinanceRest, BinanceApiError } from "./binanceRest.js";
+import { BinanceRest, BinanceApiError, isWouldMatchError } from "./binanceRest.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { floorToStep } from "./exchangeFilters.js";
 import { GridStore, type OrderRow } from "./state.js";
@@ -108,6 +108,9 @@ export interface RotateDeps {
   store: GridStore;
   /** True while the engine's heartbeat is fresh — rotation must refuse. */
   heartbeatFresh: () => boolean;
+  /** Inventory visible before flatten cancels its protective SELLs. */
+  inventoryBeforeFlatten: () => { openSellQty: number; costQuote: number };
+  maxRotateInventoryQuote: number;
   cancelAllOpen: (symbol: string) => Promise<number>;
   reconcileOldSymbol: (symbol: string) => Promise<ReconcileReport>;
   /** Maker-only disposal; resolves when sold, throws on timeout. Never MARKET. */
@@ -319,6 +322,21 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
   }
 
   if (!done("FLATTENED")) {
+    const inventory = deps.inventoryBeforeFlatten();
+    if (inventory.costQuote > deps.maxRotateInventoryQuote && !plan.disposeAuthorized) {
+      throw new RotationStop(
+        `held inventory costs ${inventory.costQuote.toFixed(2)} quote ` +
+          `(cap ${deps.maxRotateInventoryQuote}) — protective SELLs were left open; ` +
+          `authorize maker-only disposal with npm run rotate -- --dispose`,
+      );
+    }
+    if (plan.disposeAuthorized && inventory.openSellQty > Number(plan.disposeQty)) {
+      plan = { ...plan, disposeQty: String(inventory.openSellQty) };
+      persist(store, state, plan);
+    }
+  }
+
+  if (!done("FLATTENED")) {
     const n = await deps.cancelAllOpen(plan.fromSymbol);
     persist(store, (state = "FLATTENED"), plan);
     out(`flattened ${plan.fromSymbol}: ${n} order(s) canceled`);
@@ -502,6 +520,7 @@ export function rerangeFromScan(
 export function makeRotateDeps(opts: {
   rest: BinanceRest;
   store: GridStore;
+  config: GridBotConfig;
   out: (line: string) => void;
   heartbeatFresh?: () => boolean;
 }): RotateDeps {
@@ -511,6 +530,11 @@ export function makeRotateDeps(opts: {
     heartbeatFresh:
       opts.heartbeatFresh ??
       (() => Date.now() - Number(store.getMeta("heartbeatTs") ?? "0") < HEARTBEAT_FRESH_MS),
+    inventoryBeforeFlatten: () => ({
+      openSellQty: inventoryQtyFromOpenSells(store.openOrders()),
+      costQuote: new RiskMonitor(opts.config, store).unrealized(0).costQuote,
+    }),
+    maxRotateInventoryQuote: opts.config.maxRotateInventoryQuote,
     cancelAllOpen: (symbol) => runFlatten({ rest, symbol, out }),
     reconcileOldSymbol: (symbol) =>
       reconcile(store, {
@@ -548,7 +572,7 @@ export function makeRotateDeps(opts: {
               newClientOrderId: clientOrderId,
             });
           } catch (e) {
-            if (e instanceof BinanceApiError && e.binanceCode === -2010) throw new WouldMatchDisposal();
+            if (isWouldMatchError(e)) throw new WouldMatchDisposal();
             throw e;
           }
         },
@@ -608,7 +632,7 @@ async function main(): Promise<void> {
     console.log(line);
     logger.line("rotate", line);
   };
-  const deps = makeRotateDeps({ rest, store, out });
+  const deps = makeRotateDeps({ rest, store, config, out });
 
   try {
     const existing = readRotation(store);

@@ -470,6 +470,7 @@ test("rotation failures use the closed reason set and transition conflicts are 4
   for (const [reason, status] of [
     ["shadow mode cannot rotate", 400],
     ["the latest scan is stale", 400],
+    ["held inventory exceeds the rotation cap; use npm run rotate -- --dispose", 400],
     ["a transition is already in flight", 409],
   ] as const) {
     const h = harness({ requestRotation: () => ({ ok: false, reason }) });

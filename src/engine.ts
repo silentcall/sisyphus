@@ -89,6 +89,7 @@ export class Engine {
   #halted = false;
   #haltReason: string | null = null;
   #haltCleanup: Promise<void> | null = null;
+  #haltCleanupPending = false;
   #buysPaused: string | null = null;
   /** True while the user-data stream is disconnected: a fill during this gap
    *  would be invisible, so no NEW risk-adding order may be placed until a
@@ -101,6 +102,8 @@ export class Engine {
   #lastGateGreen: boolean | null = null;
   #unknownFeeAssets = new Set<string>();
   #queue: Promise<void> = Promise.resolve();
+  #started = false;
+  #acceptingWork = true;
 
   constructor(deps: EngineDeps) {
     this.#d = {
@@ -133,6 +136,10 @@ export class Engine {
     return this.#haltReason;
   }
 
+  get haltCleanupPending(): boolean {
+    return this.#haltCleanupPending;
+  }
+
   get buysPaused(): string | null {
     return this.#buysPaused;
   }
@@ -150,6 +157,7 @@ export class Engine {
    *  queue resolves — a fire-and-forget halt let callers (shutdown, the next
    *  enqueued tick) proceed while exchange orders were still unmanaged. */
   #enqueue(work: () => Promise<void>): Promise<void> {
+    if (!this.#acceptingWork) return Promise.resolve();
     this.#queue = this.#queue.then(work).catch(async (e: unknown) => {
       await this.haltNow(`engine error: ${(e as Error).message}`);
     });
@@ -161,11 +169,19 @@ export class Engine {
   /** Enter the engine loop after startup checks (spec startup step 8). */
   start(currentBid: number, currentAsk: number): Promise<void> {
     return this.#enqueue(async () => {
+      this.#started = true;
       this.#lastBid = currentBid;
       this.#lastAsk = currentAsk;
       await this.#retireStaleGenerationBuys();
       await this.#armGrid();
     });
+  }
+
+  /** Rotation barrier: reject future callbacks immediately and resolve only
+   *  after everything already serialized on the engine queue has finished. */
+  stopForRotation(): Promise<void> {
+    this.#acceptingWork = false;
+    return this.#queue;
   }
 
   /**
@@ -218,6 +234,7 @@ export class Engine {
     this.#d.store.setMeta("lastHalt", `${new Date(this.#d.nowFn()).toISOString()} ${reason}`);
     this.#d.onEvent("halt", reason);
     this.#d.alert(`HARD HALT: ${reason}`);
+    this.#haltCleanupPending = true;
     this.#haltCleanup = (async () => {
       // The halt's own cause (usually a network outage) also breaks the first
       // cancel-all — keep retrying so orders don't rest unmanaged for hours.
@@ -248,7 +265,9 @@ export class Engine {
             );
         }
       }
-    })();
+    })().finally(() => {
+      this.#haltCleanupPending = false;
+    });
     return this.#haltCleanup;
   }
 
@@ -284,6 +303,7 @@ export class Engine {
       this.#d.gate.onBookTicker(bid, ask);
       this.#lastBid = bid;
       this.#lastAsk = ask;
+      if (!this.#started) return;
       if (this.#halted) return;
       await this.#retryPendingPairs();
     });
@@ -292,6 +312,7 @@ export class Engine {
   onCandleClose(candle: Candle): Promise<void> {
     return this.#enqueue(async () => {
       this.#d.gate.onCandleClose(candle);
+      if (!this.#started) return;
       if (this.#halted) return;
 
       const verdict = this.#d.risk.evaluate({
@@ -670,7 +691,14 @@ export class Engine {
 
   /** Place BUYs at every unoccupied level strictly below price (cold start and re-arm). */
   async #armGrid(): Promise<void> {
-    if (this.#halted || this.#buysPaused !== null || this.#userStreamGap || !this.#gateGreen()) return;
+    if (
+      !this.#started ||
+      this.#halted ||
+      this.#buysPaused !== null ||
+      this.#userStreamGap ||
+      !this.#gateGreen()
+    )
+      return;
     const bid = this.#lastBid;
     if (!(bid > 0)) return;
 

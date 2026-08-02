@@ -8,7 +8,9 @@ function harness() {
   const transitions = new SessionTransitions<string>({
     installRotationShutdown: () => calls.push("safe-shutdown"),
     rotationAlert: (value) => calls.push(`alert:${value}`),
-    stopAll: () => calls.push("stop-all"),
+    stopAll: () => {
+      calls.push("stop-all");
+    },
     resolveRotation: (value) => calls.push(`resolve:${value}`),
     stop: (reason) => calls.push(`stop:${reason}`),
   });
@@ -28,15 +30,85 @@ test("a rotation claims the session synchronously and hands off in the safe orde
   assert.deepEqual(calls, ["safe-shutdown", "alert:manual", "stop-all", "resolve:manual"]);
 });
 
-test("halting never takes the latch, blocks a later rotation, and still permits stop", () => {
+test("rotation handoff waits for asynchronous engine drain", async () => {
+  const calls: string[] = [];
+  let releaseDrain!: () => void;
+  const drain = new Promise<void>((resolve) => {
+    releaseDrain = resolve;
+  });
+  const transitions = new SessionTransitions<string>({
+    installRotationShutdown: () => calls.push("safe-shutdown"),
+    rotationAlert: (value) => calls.push(`alert:${value}`),
+    stopAll: async () => {
+      calls.push("stop-all");
+      await drain;
+    },
+    resolveRotation: (value) => calls.push(`resolve:${value}`),
+    stop: (reason) => calls.push(`stop:${reason}`),
+  });
+
+  assert.equal(transitions.requestRotation("manual"), true);
+  assert.deepEqual(calls, ["safe-shutdown", "alert:manual", "stop-all"]);
+  releaseDrain();
+  await drain;
+  await Promise.resolve();
+  assert.deepEqual(calls, ["safe-shutdown", "alert:manual", "stop-all", "resolve:manual"]);
+});
+
+test("a stop requested during halt cleanup runs once when cleanup completes", async () => {
   const { transitions, calls } = harness();
-  transitions.markHalting();
+  let finishCleanup!: () => void;
+  const cleanup = new Promise<void>((resolve) => {
+    finishCleanup = resolve;
+  });
+  transitions.markHalting(cleanup);
   assert.equal(transitions.phase, "halting");
   assert.equal(transitions.requestRotation("manual"), false, "rotation must not race halt cleanup");
-  transitions.markHalting();
-  assert.equal(transitions.requestStop("web stop"), true);
+  assert.equal(transitions.requestStop("web stop"), false);
+  assert.equal(transitions.stopQueued, true);
+  assert.equal(transitions.phase, "halting");
+  assert.deepEqual(calls, [], "stop teardown must not close resources used by halt cleanup");
+
+  finishCleanup();
+  await cleanup;
+  await Promise.resolve();
   assert.equal(transitions.phase, "stopping");
   assert.deepEqual(calls, ["stop:web stop"]);
+});
+
+test("a stop requested during halt cleanup runs when cleanup rejects", async () => {
+  const { transitions, calls } = harness();
+  let failCleanup!: (error: Error) => void;
+  const cleanup = new Promise<void>((_resolve, reject) => {
+    failCleanup = reject;
+  });
+  transitions.markHalting(cleanup);
+  assert.equal(transitions.requestStop("SIGTERM"), false);
+
+  failCleanup(new Error("cancel-all exhausted"));
+  await assert.rejects(cleanup, /cancel-all exhausted/);
+  await Promise.resolve();
+
+  assert.equal(transitions.phase, "stopping");
+  assert.deepEqual(calls, ["stop:SIGTERM"]);
+});
+
+test("two stops queued during halt cleanup run teardown only once", async () => {
+  const { transitions, calls } = harness();
+  let finishCleanup!: () => void;
+  const cleanup = new Promise<void>((resolve) => {
+    finishCleanup = resolve;
+  });
+  transitions.markHalting(cleanup);
+  assert.equal(transitions.requestStop("SIGINT"), false);
+  assert.equal(transitions.requestStop("SIGTERM"), false);
+  assert.equal(transitions.stopQueued, true);
+
+  finishCleanup();
+  await cleanup;
+  await Promise.resolve();
+
+  assert.deepEqual(calls, ["stop:SIGINT"]);
 });
 
 test("kill remains available during rotation and is reflected in status", () => {
@@ -44,5 +116,7 @@ test("kill remains available during rotation and is reflected in status", () => 
   assert.equal(transitions.requestRotation("stage-b"), true);
   transitions.markHalting();
   assert.equal(transitions.phase, "halting");
+  assert.equal(transitions.requestStop("SIGINT"), false);
+  assert.equal(transitions.stopQueued, false, "rotation must keep its existing stop refusal");
   assert.deepEqual(calls, ["safe-shutdown", "alert:stage-b", "stop-all", "resolve:stage-b"]);
 });

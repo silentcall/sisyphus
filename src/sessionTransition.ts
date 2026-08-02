@@ -11,16 +11,19 @@ export type SessionTransition = "rotate" | "stop";
 export interface SessionTransitionHooks<T> {
   /** Installed before resolveRotation, so a signal can never close rotation state out from under it. */
   installRotationShutdown: () => void;
-  stopAll: () => void;
+  stopAll: () => void | Promise<void>;
   rotationAlert: (value: T) => void;
   resolveRotation: (value: T) => void;
   stop: (reason: string) => void;
+  haltCleanupPending?: () => boolean;
 }
 
 export class SessionTransitions<T> {
   readonly #hooks: SessionTransitionHooks<T>;
   #transition: SessionTransition | null = null;
   #halting = false;
+  #haltCleanup: Promise<void> | null = null;
+  #queuedStopReason: string | null = null;
 
   constructor(hooks: SessionTransitionHooks<T>) {
     this.#hooks = hooks;
@@ -29,29 +32,52 @@ export class SessionTransitions<T> {
   get phase(): ControlPhase {
     // A stop owns process teardown even if the engine was already halted.
     if (this.#transition === "stop") return "stopping";
-    if (this.#halting) return "halting";
+    if (this.#halting || this.#hooks.haltCleanupPending?.()) return "halting";
     return this.#transition === "rotate" ? "rotating" : "running";
   }
 
-  /** Kill never takes the transition latch: a halt is a safety action and is never refused. */
-  markHalting(): void {
-    this.#halting = true;
+  get stopQueued(): boolean {
+    return this.#queuedStopReason !== null;
   }
 
-  /** Claim rotation and complete the handoff without yielding to another callback. */
+  /** Kill never takes the transition latch: a halt is a safety action and is never refused. */
+  markHalting(cleanup?: Promise<void>): void {
+    this.#halting = true;
+    if (cleanup === undefined) return;
+    this.#haltCleanup = cleanup;
+    const clear = (): void => {
+      if (this.#haltCleanup !== cleanup) return;
+      this.#haltCleanup = null;
+      this.#halting = false;
+      if (this.#queuedStopReason !== null) {
+        const reason = this.#queuedStopReason;
+        this.#queuedStopReason = null;
+        this.#transition = "stop";
+        this.#hooks.stop(reason);
+      }
+    };
+    void cleanup.then(clear, clear);
+  }
+
+  /** Claim rotation synchronously; hand off only after the stop/drain barrier. */
   requestRotation(value: T): boolean {
-    if (this.#transition !== null || this.#halting) return false;
+    if (this.#transition !== null || this.#halting || this.#hooks.haltCleanupPending?.()) return false;
     this.#transition = "rotate";
     this.#hooks.installRotationShutdown();
     this.#hooks.rotationAlert(value);
-    this.#hooks.stopAll();
-    this.#hooks.resolveRotation(value);
+    const stopped = this.#hooks.stopAll();
+    if (stopped === undefined) this.#hooks.resolveRotation(value);
+    else void stopped.then(() => this.#hooks.resolveRotation(value));
     return true;
   }
 
   /** Stop is also first-writer-wins, but remains available after a completed kill. */
   requestStop(reason: string): boolean {
     if (this.#transition !== null) return false;
+    if (this.#halting || this.#hooks.haltCleanupPending?.()) {
+      this.#queuedStopReason ??= reason;
+      return false;
+    }
     this.#transition = "stop";
     this.#hooks.stop(reason);
     return true;

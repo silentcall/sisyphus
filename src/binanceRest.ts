@@ -8,8 +8,8 @@
 // refuses all further requests until the process is manually restarted.
 // Transient network failures (DNS, connection reset, request timeout) and
 // Binance -1021 (clock skew beyond recvWindow) also get the same bounded
-// exponential backoff — both are routinely self-correcting within seconds,
-// and -1021 retries for free since #nowFn() is re-read on every attempt.
+// exponential backoff for reads. Order placement is never retried: its
+// write-ahead row is reconciled after any ambiguous outcome.
 
 import { createHmac } from "node:crypto";
 
@@ -27,6 +27,7 @@ export class BinanceHaltError extends Error {
 export class BinanceApiError extends Error {
   readonly status: number;
   readonly binanceCode: number | null;
+  readonly detail: string;
   readonly path: string;
   constructor(status: number, binanceCode: number | null, detail: string, path: string) {
     super(
@@ -35,8 +36,17 @@ export class BinanceApiError extends Error {
     this.name = "BinanceApiError";
     this.status = status;
     this.binanceCode = binanceCode;
+    this.detail = detail;
     this.path = path;
   }
+}
+
+export function isWouldMatchError(error: unknown): error is BinanceApiError {
+  return (
+    error instanceof BinanceApiError &&
+    error.binanceCode === -2010 &&
+    error.detail.toLowerCase().includes("order would immediately match")
+  );
 }
 
 /** HMAC-SHA256 hex signature over the exact query string, per Binance docs. */
@@ -132,6 +142,7 @@ export class BinanceRest {
         "refusing request: this client saw HTTP 418 (IP auto-ban) earlier; manual restart required",
       );
     }
+    const isOrderPlacement = method === "POST" && path === "/api/v3/order";
 
     for (let attempt = 1; attempt <= this.#maxAttempts; attempt++) {
       const qs = new URLSearchParams();
@@ -164,7 +175,16 @@ export class BinanceRest {
         });
       } catch (e) {
         // DNS failure, connection reset, request timeout: no HTTP response at
-        // all. Same bounded backoff as 429 — these are routinely transient.
+        // all. An order POST may already have reached the matching engine, so replaying
+        // its client order ID would guess at an ambiguous exchange outcome.
+        if (isOrderPlacement) {
+          throw new BinanceApiError(
+            0,
+            null,
+            `network error: ${(e as Error).message}; outcome unknown and POST was not retried`,
+            path,
+          );
+        }
         await retryTransient(`network error: ${(e as Error).message}`);
         continue;
       }
@@ -183,6 +203,9 @@ export class BinanceRest {
       }
 
       if (res.status === 429) {
+        if (isOrderPlacement) {
+          throw new BinanceApiError(429, null, "rate limited; order placement was not retried", path);
+        }
         if (attempt === this.#maxAttempts) {
           throw new BinanceApiError(429, null, `rate limited; gave up after ${attempt} attempts`, path);
         }
@@ -213,8 +236,9 @@ export class BinanceRest {
         const code = typeof rec.code === "number" ? rec.code : null;
         const detail = typeof rec.msg === "string" ? rec.msg : text.slice(0, 200);
         // -1021: local clock outside recvWindow of server time. #nowFn() is
-        // re-read next attempt, so a retry alone is often the whole fix.
-        if (code === -1021) {
+        // re-read next attempt, so a retry alone is often the whole fix for
+        // reads. Order placement deliberately takes the no-retry path.
+        if (code === -1021 && !isOrderPlacement) {
           await retryTransient(`Binance HTTP ${res.status} (code ${code}) on ${path}: ${detail}`);
           continue;
         }

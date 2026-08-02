@@ -118,6 +118,57 @@ function report(over: Partial<ExecutionReport> & { clientOrderId: string }): Exe
 
 const CANDLE_IN_RANGE: Candle = { openTime: 0, open: 55000, high: 55100, low: 54900, close: 55000 };
 
+test("market callbacks cannot arm the grid before engine.start", async () => {
+  const { engine, store, gateway } = build();
+
+  await engine.onBookTicker(55499, 55501);
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+
+  assert.equal(gateway.placed.length, 0);
+  assert.equal(store.openOrders().length, 0);
+  store.close();
+});
+
+test("rotation stop latches new work and drains an in-flight placement before resolving", async () => {
+  const { engine, store, gateway } = build();
+  const place = gateway.placeLimitMaker.bind(gateway);
+  let placementStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    placementStarted = resolve;
+  });
+  let releasePlacement!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    releasePlacement = resolve;
+  });
+  let first = true;
+  gateway.placeLimitMaker = async (order) => {
+    if (first) {
+      first = false;
+      placementStarted();
+      await blocked;
+    }
+    return place(order);
+  };
+
+  const startup = engine.start(55499, 55501);
+  await started;
+  let drained = false;
+  const drain = engine.stopForRotation().then(() => {
+    drained = true;
+  });
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+  assert.equal(drained, false, "handoff must wait for the placement already in flight");
+
+  releasePlacement();
+  await startup;
+  await drain;
+  const placedAfterDrain = gateway.placed.length;
+  await engine.onBookTicker(54499, 54501);
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+  assert.equal(gateway.placed.length, placedAfterDrain, "callbacks after the latch cannot place orders");
+  store.close();
+});
+
 test("cold start: buys at every level strictly below bid, no sells, all acked", async () => {
   const { engine, store, gateway } = build();
   await engine.start(55499, 55501);
@@ -974,7 +1025,7 @@ test("bug fix: an engine error awaits halt cleanup — the call does not resolve
   });
 
   let resolved = false;
-  const p = engine.onCandleClose(CANDLE_IN_RANGE).then(() => {
+  const p = engine.start(55499, 55501).then(() => {
     resolved = true;
   });
   await new Promise((r) => setTimeout(r, 5)); // let the queue reach the throw and start cancel-all

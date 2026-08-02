@@ -223,6 +223,38 @@ test("network error (fetch throws): retried with exponential backoff, then succe
   assert.deepEqual(sleeps, [1000, 2000]);
 });
 
+test("network-ambiguous order POST is not retried", async () => {
+  const { client, calls, sleeps } = makeMixedClient([
+    new TypeError("request timed out after reaching the exchange"),
+    res(200, { orderId: 99 }),
+  ]);
+
+  await assert.rejects(
+    () =>
+      client.signed("POST", "/api/v3/order", {
+        symbol: "LINKUSDT",
+        newClientOrderId: "g1_B_L1_once",
+      }),
+    (e: unknown) => e instanceof BinanceApiError && e.status === 0 && e.message.includes("not retried"),
+  );
+  assert.equal(calls.length, 1, "the same client order ID must never be replayed blindly");
+  assert.deepEqual(sleeps, []);
+});
+
+test("rate-limited order POST is not retried", async () => {
+  const { client, calls, sleeps } = makeMixedClient([
+    res(429, {}, { "retry-after": "1" }),
+    res(200, { orderId: 99 }),
+  ]);
+
+  await assert.rejects(
+    () => client.signed("POST", "/api/v3/order", { symbol: "LINKUSDT" }),
+    (e: unknown) => e instanceof BinanceApiError && e.status === 429,
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(sleeps, []);
+});
+
 test("network error: gives up after 5 attempts, same as 429", async () => {
   const { client, calls, sleeps } = makeMixedClient(
     Array.from({ length: 5 }, () => new TypeError("fetch failed")),

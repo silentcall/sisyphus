@@ -276,6 +276,7 @@ export function validateConfigPatch(
 
 export type RotationRefusalReason =
   | "a transition is already in flight"
+  | "held inventory exceeds the rotation cap; use npm run rotate -- --dispose"
   | "shadow mode cannot rotate"
   | "no scan snapshot is available"
   | "the latest scan is stale"

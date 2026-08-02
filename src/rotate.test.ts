@@ -68,6 +68,8 @@ function fakeDeps(store: GridStore, over: Partial<RotateDeps> = {}): FakeDeps {
     calls,
     store,
     heartbeatFresh: () => false,
+    inventoryBeforeFlatten: () => ({ openSellQty: 0, costQuote: 0 }),
+    maxRotateInventoryQuote: 100,
     cancelAllOpen: async (s) => {
       calls.push(`cancel:${s}`);
       return 3;
@@ -153,6 +155,39 @@ test("fresh heartbeat stops the machine resumably before any mutation", async ()
   const healthy = fakeDeps(store);
   await executeRotation(healthy);
   assert.equal(readRotation(store), null);
+  store.close();
+});
+
+test("rotation refuses before flatten when held inventory exceeds the cap without disposal authorization", async () => {
+  const store = freshStore();
+  const d = Object.assign(fakeDeps(store), {
+    maxRotateInventoryQuote: 10,
+    inventoryBeforeFlatten: () => ({ openSellQty: 2, costQuote: 25 }),
+  });
+
+  await assert.rejects(
+    executeRotation(d, plan()),
+    (e: unknown) => e instanceof RotationStop && e.message.includes("npm run rotate -- --dispose"),
+  );
+  assert.equal(readRotation(store)?.state, "ENGINE_STOPPED");
+  assert.deepEqual(d.calls, [], "protective SELLs must remain open");
+  store.close();
+});
+
+test("authorized resume captures protective SELL inventory before flatten and disposes it", async () => {
+  const store = freshStore();
+  const d = Object.assign(fakeDeps(store), {
+    maxRotateInventoryQuote: 10,
+    inventoryBeforeFlatten: () => ({ openSellQty: 2, costQuote: 25 }),
+  });
+
+  await executeRotation(d, plan({ disposeAuthorized: true }));
+  assert.deepEqual(d.calls, [
+    "cancel:AVAXUSDT",
+    "reconcile:AVAXUSDT",
+    "dispose:AVAXUSDT:2",
+    "config:SOLUSDT:72.6:78.98",
+  ]);
   store.close();
 });
 

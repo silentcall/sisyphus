@@ -9,7 +9,9 @@ import {
   prepareManualRotation,
   redactControlToken,
   resolveWebControlToken,
+  rotationInventoryRefusal,
   rotationRefusalReason,
+  stopQueuedMessage,
 } from "./index.js";
 import { GridStore } from "./state.js";
 import { WebAuth } from "./webAuth.js";
@@ -141,4 +143,18 @@ test("manual rotation failures are mapped to the closed web reason set", () => {
     "the requested symbol is not eligible in the latest scan",
   );
   ineligible.close();
+});
+
+test("web rotation refuses with a closed reason when held inventory exceeds the cap", () => {
+  assert.equal(
+    rotationInventoryRefusal(25, 10),
+    "held inventory exceeds the rotation cap; use npm run rotate -- --dispose",
+  );
+  assert.equal(rotationInventoryRefusal(10, 10), null);
+});
+
+test("a stop deferred behind halt cleanup is reported as queued, not ignored", () => {
+  const message = stopQueuedMessage("SIGINT");
+  assert.match(message, /stop queued — finishing halt cleanup first/);
+  assert.doesNotMatch(message, /ignored/);
 });
