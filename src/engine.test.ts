@@ -99,12 +99,15 @@ function build(configOver: Partial<typeof CONFIG> = {}, generation?: number) {
   return { engine, store, gateway, gate, events, alerts };
 }
 
+let nextTradeId = 1;
 function report(over: Partial<ExecutionReport> & { clientOrderId: string }): ExecutionReport {
   return {
     symbol: "BTCUSDT",
     orderId: 1,
     side: "BUY",
+    executionType: "TRADE",
     status: "FILLED",
+    tradeId: nextTradeId++,
     executedQty: "0",
     cummulativeQuoteQty: "0",
     lastExecutedQty: "0",
@@ -431,6 +434,48 @@ test("SELL fill -> cycle with PnL from actual quote amounts and fees, then re-ar
   store.close();
 });
 
+test("BNB commission uses the cached quote rate without a fill-path network call", async () => {
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
+  const gateway = new TestGateway();
+  const gate = stubGate();
+  let rateLookups = 0;
+  const engine = new Engine({
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate,
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
+    alert: () => {},
+    feeRates: {
+      rateFor(asset) {
+        rateLookups++;
+        return asset === "BNB" ? 600 : undefined;
+      },
+    },
+  });
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedQty: "0.00018",
+      lastExecutedPrice: "55000.00",
+      commission: 0.000012,
+      commissionAsset: "BNB",
+    }),
+  );
+
+  assert.equal(rateLookups, 1);
+  assert.equal(store.getOrder(buy.clientOrderId)!.feeQuote, 0.0072);
+  assert.equal(store.fillsForOrder(buy.clientOrderId)[0]!.feeRaw, 0.000012);
+  assert.equal(store.fillsForOrder(buy.clientOrderId)[0]!.feeAsset, "BNB");
+  store.close();
+});
+
 test("bug fix: a canceled PARTIALLY-filled SELL prorates the cycle and re-places the unsold remainder", async () => {
   const { engine, store, gateway, events } = build();
   await engine.start(55499, 55501);
@@ -695,6 +740,8 @@ test("daily-loss breach on candle close: halt latches, cancel-all fires, placeme
   const { engine, store, gateway, alerts } = build();
   await engine.start(55499, 55501);
   store.recordCycle({
+    symbol: "BTCUSDT",
+    environment: "testnet",
     generation: 1,
     level: 1,
     qty: "0.0002",
@@ -838,7 +885,7 @@ test("missed fills from reconciliation run replace-on-fill retroactively", async
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
 
   // Simulate what reconcile does while we were down: row updated, fill missed.
-  store.applyExecution({
+  store.applyOrderState({
     clientOrderId: buy.clientOrderId,
     status: "FILLED",
     executedQty: "0.00018",
@@ -873,11 +920,14 @@ test("duplicate FILLED reports never double-pair or double-count a cycle", async
     executedQty: "0.00018",
     cummulativeQuoteQty: "9.90",
     lastExecutedPrice: "55000.00",
+    commission: 0.0074,
+    commissionAsset: "USDT",
   });
   await engine.onExecutionReport(fillReport);
   const afterFirst = gateway.placed.length;
   await engine.onExecutionReport(fillReport);
   assert.equal(gateway.placed.length, afterFirst, "second identical report must be a no-op");
+  assert.equal(store.getOrder(buy.clientOrderId)!.feeQuote, 0.0074, "the trade fee must be applied once");
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   const sellFill = report({
@@ -909,6 +959,81 @@ test("unknown executionReport is logged and ignored", async () => {
   assert.equal(gateway.placed.length, placedBefore);
   assert.ok(events.some((e) => e.includes("unknown order web_manual_1")));
   assert.equal(engine.halted, false);
+  store.close();
+});
+
+test("a non-TRADE execution type never records or applies a fee even with a trade id", async () => {
+  const { engine, store, gateway } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      executionType: "NEW",
+      status: "NEW",
+      tradeId: 999999,
+      commission: 1,
+      commissionAsset: "USDT",
+    }),
+  );
+
+  assert.equal(store.getOrder(buy.clientOrderId)!.feeQuote, 0);
+  assert.deepEqual(store.fillsForOrder(buy.clientOrderId), []);
+  store.close();
+});
+
+test("a recorded cycle satisfies a stale pending successor without placing another SELL", async () => {
+  const { engine, store, gateway } = build();
+  const buyId = "g1_B_L5_cycle1";
+  store.recordPendingNew({
+    clientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 5,
+    price: "55000.00",
+    origQty: "0.00018",
+  });
+  store.applyOrderStateWithPendingPair(
+    {
+      clientOrderId: buyId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+    },
+    {
+      originClientOrderId: buyId,
+      symbol: "BTCUSDT",
+      side: "SELL",
+      level: 6,
+      generation: 1,
+      qty: "0.00018",
+      costBasisQuote: 9.9,
+      createdAt: 1,
+    },
+  );
+  store.recordCycle({
+    symbol: "BTCUSDT",
+    environment: "testnet",
+    generation: 1,
+    level: 6,
+    qty: "0.00018",
+    buyClientOrderId: buyId,
+    sellClientOrderId: "g1_S_L6_cycle1",
+    buyQuote: 9.9,
+    sellQuote: 10.08,
+    feeQuote: 0,
+    pnlQuote: 0.18,
+    closedAt: 2,
+  });
+
+  await engine.start(55499, 55501);
+  const before = gateway.placed.length;
+  await engine.onBookTicker(55499, 55501);
+
+  assert.equal(gateway.placed.length, before, "the completed lot must not be sold twice");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0);
   store.close();
 });
 

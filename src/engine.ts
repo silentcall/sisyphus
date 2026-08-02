@@ -21,9 +21,10 @@ import { floorToStep, qtyForQuote, validateOrder } from "./exchangeFilters.js";
 import { buildClientOrderId, computeGridLevels, makeOrderIdSuffix, type OrderSide } from "./grid.js";
 import type { GateStatus, Candle } from "./regime.js";
 import type { RiskMonitor } from "./risk.js";
-import type { GridStore, OrderRow } from "./state.js";
+import { ledgerEnvironment, type GridStore, type OrderRow } from "./state.js";
 import type { ExecutionReport } from "./binanceWs.js";
 import type { MissedFill } from "./reconcile.js";
+import type { FeeRateSource } from "./feeConverter.js";
 
 /** Thrown by gateways when LIMIT_MAKER would immediately match (Binance -2010). */
 export class WouldMatchRejection extends Error {
@@ -66,6 +67,8 @@ export interface EngineDeps {
   onEvent?: (kind: string, message: string) => void;
   nowFn?: () => number;
   generation?: number;
+  /** Synchronous third-asset fee-rate cache; never performs network I/O here. */
+  feeRates?: FeeRateSource;
   /**
    * Backoff between cancel-all retries after a halt. A halt during a NETWORK
    * outage (the common cause: the same outage that made data stale) fails its
@@ -86,6 +89,7 @@ export class Engine {
 
   readonly #haltCancelRetryDelaysMs: readonly number[];
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #feeRates: FeeRateSource;
   #halted = false;
   #haltReason: string | null = null;
   #haltCleanup: Promise<void> | null = null;
@@ -120,6 +124,7 @@ export class Engine {
     };
     this.#haltCancelRetryDelaysMs = deps.haltCancelRetryDelaysMs ?? [];
     this.#sleep = deps.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.#feeRates = deps.feeRates ?? { rateFor: () => undefined };
     this.levels = computeGridLevels(
       deps.config.lowerBound,
       deps.config.upperBound,
@@ -347,18 +352,60 @@ export class Engine {
   onExecutionReport(r: ExecutionReport): Promise<void> {
     return this.#enqueue(async () => {
       if (r.symbol !== this.#d.config.symbol) return;
-      this.#checkFeeAsset(r);
-      const { feeQuote, feeBase } = this.#feeSplit(r);
-      const known = this.#d.store.applyExecution({
+      if (!this.#d.store.getOrder(r.clientOrderId)) {
+        this.#d.onEvent(
+          "warn",
+          `executionReport for unknown order ${r.clientOrderId} (${r.status}) — ignored`,
+        );
+        return;
+      }
+      if (r.executionType === "TRADE") {
+        this.#checkFeeAsset(r);
+        if (!Number.isSafeInteger(r.tradeId) || r.tradeId < 0) {
+          this.#d.onEvent(
+            "warn",
+            `${r.clientOrderId}: TRADE report has no valid trade id; raw commission ${r.commission} ${r.commissionAsset ?? "unknown"} was not applied`,
+          );
+        } else {
+          const { feeQuote, feeBase } = this.#feeSplit(r);
+          this.#d.store.applyTrade({
+            symbol: r.symbol,
+            tradeId: r.tradeId,
+            clientOrderId: r.clientOrderId,
+            feeAsset: r.commissionAsset,
+            feeRaw: r.commission,
+            feeQuote,
+            feeBase,
+            now: this.#d.nowFn(),
+          });
+        }
+      }
+      const state = {
         clientOrderId: r.clientOrderId,
         status: r.status as OrderRow["status"],
         executedQty: r.executedQty,
         cummulativeQuoteQty: r.cummulativeQuoteQty,
         exchangeOrderId: r.orderId,
-        feeQuoteDelta: feeQuote,
-        feeBaseDelta: feeBase,
         now: this.#d.nowFn(),
-      });
+      };
+      const terminal = r.status === "FILLED" || r.status === "CANCELED" || r.status === "EXPIRED";
+      const current = this.#d.store.getOrder(r.clientOrderId)!;
+      const known =
+        terminal && current.side === "BUY" && Number(r.executedQty) > 0
+          ? this.#d.store.applyOrderStateWithPendingPair(state, {
+              originClientOrderId: r.clientOrderId,
+              symbol: r.symbol,
+              side: "SELL",
+              level: Math.min(current.level + 1, this.levels.length - 1),
+              generation: current.generation,
+              qty: floorToStep(
+                Math.max(Number(r.executedQty) - current.feeBase, 0),
+                this.#d.filters.stepSize,
+              ),
+              costBasisQuote: Number(r.cummulativeQuoteQty) + current.feeQuote,
+              createdAt: this.#d.nowFn(),
+            })
+          : this.#d.store.applyOrderState(state);
       if (!known) {
         this.#d.onEvent(
           "warn",
@@ -368,7 +415,6 @@ export class Engine {
       }
       if (this.#halted) return;
 
-      const terminal = r.status === "FILLED" || r.status === "CANCELED" || r.status === "EXPIRED";
       if (terminal && Number(r.executedQty) > 0) {
         const row = this.#d.store.getOrder(r.clientOrderId);
         if (row) await this.#afterFill(row);
@@ -396,12 +442,23 @@ export class Engine {
   async #afterFill(row: OrderRow): Promise<void> {
     if (row.side === "BUY") {
       if (row.pairClientOrderId !== null) return; // already paired (duplicate report)
-      if (
-        this.#d.store
-          .pendingPairs(this.#d.config.symbol)
-          .some((p) => p.originClientOrderId === row.clientOrderId)
-      )
+      const existingPending = this.#d.store
+        .pendingPairs(this.#d.config.symbol)
+        .find((p) => p.originClientOrderId === row.clientOrderId);
+      if (existingPending) {
+        if (Number(existingPending.qty) <= 0) return;
+        const originLevel = this.#levelForFilledOrder(row);
+        if (originLevel === null) return;
+        await this.#placePaired(
+          existingPending.side,
+          originLevel + 1,
+          existingPending.qty,
+          row.clientOrderId,
+          existingPending.costBasisQuote,
+          existingPending.id,
+        );
         return;
+      }
       // A BUY that filled while we were down can belong to an older grid; its
       // recorded level indexes a grid that no longer exists (processMissedFills
       // replays exactly these). Translate through the price it actually filled
@@ -470,6 +527,8 @@ export class Engine {
     const sellQuote = Number(row.cummulativeQuoteQty);
     const pnl = sellQuote - buyQuote - fees;
     this.#d.store.recordCycle({
+      symbol: this.#d.config.symbol,
+      environment: ledgerEnvironment(this.#d.config),
       generation: row.generation,
       level: row.level,
       qty: row.executedQty,
@@ -545,10 +604,11 @@ export class Engine {
     }
 
     // Profit banking (Section 11.8): ledger entry + nudge at the threshold.
-    const lifetimeNet = this.#d.store.realizedSince(0).pnlQuote;
+    const environment = ledgerEnvironment(this.#d.config);
+    const lifetimeNet = this.#d.store.realizedSince(0, { environment }).pnlQuote;
     const bankable = bankableAmount(
       lifetimeNet,
-      this.#d.store.bankedTotal(),
+      this.#d.store.bankedTotal(environment),
       this.#d.config.bankThresholdQuote,
     );
     if (bankable > 0) {
@@ -556,6 +616,7 @@ export class Engine {
         ts: this.#d.nowFn(),
         amountQuote: bankable,
         lifetimeNetQuote: lifetimeNet,
+        environment,
       });
       this.#d.onEvent(
         "bank",
@@ -586,9 +647,12 @@ export class Engine {
     qty: string,
     originId: string,
     costBasisQuote: number,
+    pendingId?: number,
   ): Promise<void> {
     const placed = await this.#tryPlaceWithReprice(side, level, qty, originId);
-    if (!placed) {
+    if (placed && pendingId !== undefined) {
+      this.#d.store.removePendingPair(pendingId);
+    } else if (!placed && pendingId === undefined) {
       this.#d.store.addPendingPair({
         originClientOrderId: originId,
         symbol: this.#d.config.symbol,
@@ -734,7 +798,29 @@ export class Engine {
   async #retryPendingPairs(): Promise<void> {
     for (const pending of this.#d.store.pendingPairs(this.#d.config.symbol)) {
       if (this.#halted) return;
-      const level = this.#nearestPlaceableLevel(pending.side);
+      const origin = this.#d.store.getOrder(pending.originClientOrderId);
+      const existingSell = this.#d.store
+        .openOrders()
+        .find((o) => o.side === pending.side && o.pairClientOrderId === pending.originClientOrderId);
+      if (origin?.pairClientOrderId !== null && origin?.pairClientOrderId !== undefined) {
+        this.#d.store.removePendingPair(pending.id);
+        continue;
+      }
+      if (this.#d.store.cycleExistsForBuy(pending.originClientOrderId)) {
+        this.#d.store.removePendingPair(pending.id);
+        continue;
+      }
+      if (existingSell) {
+        this.#d.store.setPair(pending.originClientOrderId, existingSell.clientOrderId, this.#d.nowFn());
+        this.#d.store.removePendingPair(pending.id);
+        continue;
+      }
+      if (Number(pending.qty) <= 0) continue;
+      const originLevel = origin ? this.#levelForFilledOrder(origin) : null;
+      const intendedLevel = originLevel === null ? pending.level : originLevel + 1;
+      const level = this.#placeableAsMaker(pending.side, intendedLevel)
+        ? intendedLevel
+        : this.#nearestPlaceableLevel(pending.side);
       if (level !== null) {
         const ok = await this.#tryPlaceWithReprice(
           pending.side,
@@ -909,11 +995,13 @@ export class Engine {
     if (r.commissionAsset === this.#d.filters.baseAsset) {
       return { feeQuote: r.commission * Number(r.lastExecutedPrice), feeBase: r.commission };
     }
+    const rate = this.#feeRates.rateFor(r.commissionAsset);
+    if (rate !== undefined) return { feeQuote: r.commission * rate, feeBase: 0 };
     if (!this.#unknownFeeAssets.has(r.commissionAsset)) {
       this.#unknownFeeAssets.add(r.commissionAsset);
       this.#d.onEvent(
         "warn",
-        `commission in ${r.commissionAsset} not converted to quote — PnL slightly overstated (BNB fee conversion is a known limitation)`,
+        `commission in ${r.commissionAsset} has no cached ${this.#d.filters.quoteAsset} rate — raw fee ${r.commission} recorded, PnL slightly overstated`,
       );
     }
     return { feeQuote: 0, feeBase: 0 };

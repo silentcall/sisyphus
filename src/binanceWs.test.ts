@@ -305,7 +305,9 @@ test("user stream: wrapped executionReport events are normalized", async () => {
         C: "",
         S: "BUY",
         i: 42,
+        x: "TRADE",
         X: "FILLED",
+        t: 917,
         z: "0.00016",
         Z: "8.48",
         l: "0.00008",
@@ -318,6 +320,8 @@ test("user stream: wrapped executionReport events are normalized", async () => {
   assert.equal(reports.length, 1);
   const r = reports[0]!;
   assert.equal(r.clientOrderId, "g1_B_L3_abc");
+  assert.equal(r.executionType, "TRADE");
+  assert.equal(r.tradeId, 917);
   assert.equal(r.status, "FILLED");
   assert.equal(r.executedQty, "0.00016");
   assert.equal(r.commission, 0.00636);

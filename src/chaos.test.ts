@@ -30,6 +30,7 @@ function viewOf(data: ExchangeFile): ExchangeView {
     openOrders: async () =>
       Object.values(data.orders).filter((o) => o.status === "NEW" || o.status === "PARTIALLY_FILLED"),
     queryOrder: async (id) => data.orders[id] ?? null,
+    tradesForOrder: async () => [],
   };
 }
 
@@ -89,6 +90,17 @@ function assertConsistent(store: GridStore, data: ExchangeFile, context: string)
     assert.ok(
       dbOpenIds.has(eo.clientOrderId),
       `${context}: exchange open order ${eo.clientOrderId} not tracked in DB`,
+    );
+  }
+
+  const pendingOrigins = new Set(store.pendingPairs().map((p) => p.originClientOrderId));
+  const cycledBuys = new Set(store.allCycles().map((c) => c.buyClientOrderId));
+  for (const buy of store.ordersByStatus("FILLED").filter((o) => o.side === "BUY")) {
+    const pairedSell =
+      buy.pairClientOrderId !== null && store.getOrder(buy.pairClientOrderId)?.side === "SELL";
+    assert.ok(
+      pairedSell || pendingOrigins.has(buy.clientOrderId) || cycledBuys.has(buy.clientOrderId),
+      `${context}: terminally FILLED BUY ${buy.clientOrderId} has no paired SELL, PENDING_PAIR, or recorded cycle`,
     );
   }
 }

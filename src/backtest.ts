@@ -23,6 +23,7 @@ import { createInstances, parseMatrix, type LabInstance, type LabVariant } from 
 import { buildDailyStats, type LedgerConfig } from "./report.js";
 import type { Candle } from "./regime.js";
 import type { DailyStats, DayKline } from "./dailyStats.js";
+import { ledgerEnvironment } from "./state.js";
 
 const MIN_MS = 60_000;
 const DAY_MS = 24 * 60 * MIN_MS;
@@ -188,7 +189,10 @@ export async function runBacktest(opts: {
       klinesFor: async (_symbol, dayStartMs) =>
         byDay.get(new Date(dayStartMs).toISOString().slice(0, 10)) ?? [],
     });
-    const all = i.store.realizedSince(0);
+    const all = i.store.realizedSince(0, {
+      symbol: config.symbol,
+      environment: ledgerEnvironment(config),
+    });
     runs.push({
       label: i.label,
       symbol: config.symbol,

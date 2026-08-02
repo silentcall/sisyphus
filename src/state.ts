@@ -17,6 +17,15 @@ export type OrderStatus =
   | "REJECTED"
   | "EXPIRED";
 
+export type LedgerEnvironment = "live" | "testnet" | "shadow" | "unknown";
+
+export function ledgerEnvironment(config: {
+  useTestnet: boolean;
+  shadowMode: boolean;
+}): Exclude<LedgerEnvironment, "unknown"> {
+  return config.shadowMode ? "shadow" : config.useTestnet ? "testnet" : "live";
+}
+
 export const OPEN_STATUSES: readonly OrderStatus[] = ["PENDING_NEW", "NEW", "PARTIALLY_FILLED"];
 
 export function isOpenStatus(s: string): boolean {
@@ -45,6 +54,29 @@ export interface OrderRow {
   updatedAt: number;
 }
 
+export interface FillRow {
+  symbol: string;
+  tradeId: number;
+  clientOrderId: string;
+  feeAsset: string | null;
+  feeRaw: number;
+  feeQuote: number;
+  feeBase: number;
+  createdAt: number;
+}
+
+export interface DisposalRow {
+  clientOrderId: string;
+  planId: string;
+  symbol: string;
+  qty: string;
+  price: string;
+  status: string;
+  executedQty: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** A replace-on-fill pairing that could not be placed yet (spec: PENDING_PAIR). */
 export interface PendingPairRow {
   id: number;
@@ -64,6 +96,8 @@ export interface PendingPairRow {
 
 export interface CycleRow {
   id: number;
+  symbol: string;
+  environment: LedgerEnvironment;
   generation: number;
   level: number;
   qty: string;
@@ -74,6 +108,34 @@ export interface CycleRow {
   feeQuote: number;
   pnlQuote: number;
   closedAt: number;
+}
+
+export interface CycleScope {
+  symbol?: string;
+  environment?: LedgerEnvironment;
+  /** Safety-only: ambiguous migrated rows count with the selected environment. */
+  includeUnknownEnvironment?: boolean;
+}
+
+function cycleScopeSql(scope: CycleScope, appendToWhere = false): { clause: string; params: string[] } {
+  const conditions: string[] = [];
+  const params: string[] = [];
+  if (scope.symbol !== undefined) {
+    conditions.push(`symbol = ?`);
+    params.push(scope.symbol);
+  }
+  if (scope.environment !== undefined) {
+    if (scope.includeUnknownEnvironment && scope.environment !== "unknown") {
+      conditions.push(`environment IN (?, 'unknown')`);
+    } else {
+      conditions.push(`environment = ?`);
+    }
+    params.push(scope.environment);
+  }
+  return {
+    clause: conditions.length > 0 ? `${appendToWhere ? " AND " : " WHERE "}${conditions.join(" AND ")}` : "",
+    params,
+  };
 }
 
 export interface EventRow {
@@ -112,8 +174,36 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
 
+CREATE TABLE IF NOT EXISTS fills (
+  symbol        TEXT NOT NULL,
+  tradeId       INTEGER NOT NULL,
+  clientOrderId TEXT NOT NULL,
+  feeAsset      TEXT,
+  feeRaw        REAL NOT NULL,
+  feeQuote      REAL NOT NULL,
+  feeBase       REAL NOT NULL,
+  createdAt     INTEGER NOT NULL,
+  PRIMARY KEY (symbol, tradeId)
+);
+CREATE INDEX IF NOT EXISTS idx_fills_clientOrderId ON fills (clientOrderId);
+
+CREATE TABLE IF NOT EXISTS disposal_orders (
+  clientOrderId TEXT PRIMARY KEY,
+  planId        TEXT NOT NULL,
+  symbol        TEXT NOT NULL,
+  qty           TEXT NOT NULL,
+  price         TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  executedQty   TEXT NOT NULL DEFAULT '0',
+  createdAt     INTEGER NOT NULL,
+  updatedAt     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_disposal_orders_planId ON disposal_orders (planId);
+
 CREATE TABLE IF NOT EXISTS cycles (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol            TEXT NOT NULL,
+  environment       TEXT NOT NULL,
   generation        INTEGER NOT NULL,
   level             INTEGER NOT NULL,
   qty               TEXT NOT NULL,
@@ -154,6 +244,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE TABLE IF NOT EXISTS bank (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  environment      TEXT NOT NULL,
   ts               INTEGER NOT NULL,
   amountQuote      REAL NOT NULL,
   lifetimeNetQuote REAL NOT NULL
@@ -231,9 +322,22 @@ export class GridStore {
   /** Additive, idempotent column migrations for DBs created before a schema
    *  addition (CREATE TABLE IF NOT EXISTS never alters an existing table). */
   #migrate(): void {
-    const cols = this.#db.prepare(`PRAGMA table_info(pending_pairs)`).all() as { name: string }[];
-    if (!cols.some((c) => c.name === "symbol")) {
+    const pendingPairCols = this.#db.prepare(`PRAGMA table_info(pending_pairs)`).all() as {
+      name: string;
+    }[];
+    if (!pendingPairCols.some((c) => c.name === "symbol")) {
       this.#db.exec(`ALTER TABLE pending_pairs ADD COLUMN symbol TEXT NOT NULL DEFAULT ''`);
+    }
+    const cycleCols = this.#db.prepare(`PRAGMA table_info(cycles)`).all() as { name: string }[];
+    if (!cycleCols.some((c) => c.name === "symbol")) {
+      this.#db.exec(`ALTER TABLE cycles ADD COLUMN symbol TEXT NOT NULL DEFAULT 'unknown'`);
+    }
+    if (!cycleCols.some((c) => c.name === "environment")) {
+      this.#db.exec(`ALTER TABLE cycles ADD COLUMN environment TEXT NOT NULL DEFAULT 'unknown'`);
+    }
+    const bankCols = this.#db.prepare(`PRAGMA table_info(bank)`).all() as { name: string }[];
+    if (!bankCols.some((c) => c.name === "environment")) {
+      this.#db.exec(`ALTER TABLE bank ADD COLUMN environment TEXT NOT NULL DEFAULT 'unknown'`);
     }
   }
 
@@ -303,19 +407,13 @@ export class GridStore {
     return r.changes > 0;
   }
 
-  /**
-   * Apply an executionReport (or reconciliation result). Exchange is the source
-   * of truth: cumulative quantities are SET, fees are ACCUMULATED.
-   * Returns false when no such row exists (caller decides whether to adopt).
-   */
-  applyExecution(r: {
+  /** Set cumulative order state from the exchange. This operation never applies fees. */
+  applyOrderState(r: {
     clientOrderId: string;
     status: OrderStatus;
     executedQty: string;
     cummulativeQuoteQty: string;
     exchangeOrderId?: number;
-    feeQuoteDelta?: number;
-    feeBaseDelta?: number;
     now?: number;
   }): boolean {
     const res = this.#db
@@ -323,7 +421,7 @@ export class GridStore {
         `UPDATE orders SET
            status = ?, executedQty = ?, cummulativeQuoteQty = ?,
            exchangeOrderId = COALESCE(?, exchangeOrderId),
-           feeQuote = feeQuote + ?, feeBase = feeBase + ?, updatedAt = ?
+           updatedAt = ?
          WHERE clientOrderId = ?`,
       )
       .run(
@@ -331,12 +429,115 @@ export class GridStore {
         r.executedQty,
         r.cummulativeQuoteQty,
         r.exchangeOrderId ?? null,
-        r.feeQuoteDelta ?? 0,
-        r.feeBaseDelta ?? 0,
         r.now ?? Date.now(),
         r.clientOrderId,
       );
     return res.changes > 0;
+  }
+
+  /** Commit a terminal BUY state and its successor obligation atomically. */
+  applyOrderStateWithPendingPair(
+    r: {
+      clientOrderId: string;
+      status: OrderStatus;
+      executedQty: string;
+      cummulativeQuoteQty: string;
+      exchangeOrderId?: number;
+      now?: number;
+    },
+    pending: Omit<PendingPairRow, "id" | "alerted">,
+  ): boolean {
+    return this.#db.transaction(() => {
+      const known = this.applyOrderState(r);
+      if (!known) return false;
+      const order = this.getOrder(r.clientOrderId);
+      const alreadyPending = this.#db
+        .prepare(`SELECT 1 FROM pending_pairs WHERE originClientOrderId = ?`)
+        .get(r.clientOrderId);
+      if (order?.pairClientOrderId === null && alreadyPending === undefined) {
+        this.addPendingPair(pending);
+      }
+      return true;
+    })();
+  }
+
+  /** Persist an identified trade and increment its order fees in one transaction. */
+  applyTrade(t: {
+    symbol: string;
+    tradeId: number;
+    clientOrderId: string;
+    feeAsset: string | null;
+    feeRaw: number;
+    feeQuote: number;
+    feeBase: number;
+    now?: number;
+  }): "applied" | "duplicate" | "unknown-order" {
+    return this.#db.transaction(() => {
+      const known = this.#db.prepare(`SELECT 1 FROM orders WHERE clientOrderId = ?`).get(t.clientOrderId);
+      if (known === undefined) return "unknown-order" as const;
+      const inserted = this.#db
+        .prepare(
+          `INSERT OR IGNORE INTO fills
+             (symbol, tradeId, clientOrderId, feeAsset, feeRaw, feeQuote, feeBase, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          t.symbol,
+          t.tradeId,
+          t.clientOrderId,
+          t.feeAsset,
+          t.feeRaw,
+          t.feeQuote,
+          t.feeBase,
+          t.now ?? Date.now(),
+        );
+      if (inserted.changes === 0) return "duplicate" as const;
+      this.#db
+        .prepare(
+          `UPDATE orders SET feeQuote = feeQuote + ?, feeBase = feeBase + ?, updatedAt = ?
+           WHERE clientOrderId = ?`,
+        )
+        .run(t.feeQuote, t.feeBase, t.now ?? Date.now(), t.clientOrderId);
+      return "applied" as const;
+    })();
+  }
+
+  fillsForOrder(clientOrderId: string): FillRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM fills WHERE clientOrderId = ? ORDER BY tradeId`)
+      .all(clientOrderId) as FillRow[];
+  }
+
+  recordPendingDisposal(d: {
+    clientOrderId: string;
+    planId: string;
+    symbol: string;
+    qty: string;
+    price: string;
+    now?: number;
+  }): void {
+    const now = d.now ?? Date.now();
+    this.#db
+      .prepare(
+        `INSERT INTO disposal_orders
+           (clientOrderId, planId, symbol, qty, price, status, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, 'PENDING_NEW', ?, ?)`,
+      )
+      .run(d.clientOrderId, d.planId, d.symbol, d.qty, d.price, now, now);
+  }
+
+  updateDisposal(clientOrderId: string, status: string, executedQty: string, now = Date.now()): void {
+    this.#db
+      .prepare(
+        `UPDATE disposal_orders SET status = ?, executedQty = ?, updatedAt = ? WHERE clientOrderId = ?`,
+      )
+      .run(status, executedQty, now, clientOrderId);
+  }
+
+  disposalsForPlan(planId: string): DisposalRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM disposal_orders WHERE planId = ? ORDER BY createdAt, rowid`)
+      .all(planId) as DisposalRow[];
   }
 
   /** Terminal close without fill data (e.g. PENDING_NEW that never reached the exchange). */
@@ -458,16 +659,24 @@ export class GridStore {
     );
   }
 
+  cycleExistsForBuy(buyClientOrderId: string): boolean {
+    return (
+      this.#db.prepare(`SELECT 1 FROM cycles WHERE buyClientOrderId = ?`).get(buyClientOrderId) !== undefined
+    );
+  }
+
   // ---- cycles / PnL ----
 
   recordCycle(c: Omit<CycleRow, "id">): void {
     this.#db
       .prepare(
-        `INSERT INTO cycles (generation, level, qty, buyClientOrderId, sellClientOrderId,
+        `INSERT INTO cycles (symbol, environment, generation, level, qty, buyClientOrderId, sellClientOrderId,
                              buyQuote, sellQuote, feeQuote, pnlQuote, closedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
+        c.symbol,
+        c.environment,
         c.generation,
         c.level,
         c.qty,
@@ -482,8 +691,9 @@ export class GridStore {
   }
 
   /** Every recorded cycle, oldest first (offline reporting). */
-  allCycles(): CycleRow[] {
-    return this.#db.prepare(`SELECT * FROM cycles ORDER BY closedAt`).all() as CycleRow[];
+  allCycles(scope: CycleScope = {}): CycleRow[] {
+    const { clause, params } = cycleScopeSql(scope);
+    return this.#db.prepare(`SELECT * FROM cycles${clause} ORDER BY closedAt`).all(...params) as CycleRow[];
   }
 
   /** Order counts by symbol/side/status (offline reporting). */
@@ -494,12 +704,13 @@ export class GridStore {
   }
 
   /** Realized PnL and cycle count since a timestamp (risk.ts derives "today" from this). */
-  realizedSince(sinceMs: number): { pnlQuote: number; cycles: number } {
+  realizedSince(sinceMs: number, scope: CycleScope = {}): { pnlQuote: number; cycles: number } {
+    const { clause, params } = cycleScopeSql(scope, true);
     const r = this.#db
       .prepare(
-        `SELECT COALESCE(SUM(pnlQuote), 0) AS pnlQuote, COUNT(*) AS cycles FROM cycles WHERE closedAt >= ?`,
+        `SELECT COALESCE(SUM(pnlQuote), 0) AS pnlQuote, COUNT(*) AS cycles FROM cycles WHERE closedAt >= ?${clause}`,
       )
-      .get(sinceMs) as { pnlQuote: number; cycles: number };
+      .get(sinceMs, ...params) as { pnlQuote: number; cycles: number };
     return r;
   }
 
@@ -521,15 +732,22 @@ export class GridStore {
 
   // ---- profit banking ledger (BUILD_SPEC.md Section 11.8) ----
 
-  addBankEntry(e: { ts: number; amountQuote: number; lifetimeNetQuote: number }): void {
+  addBankEntry(e: {
+    ts: number;
+    amountQuote: number;
+    lifetimeNetQuote: number;
+    environment: LedgerEnvironment;
+  }): void {
     this.#db
-      .prepare(`INSERT INTO bank (ts, amountQuote, lifetimeNetQuote) VALUES (?, ?, ?)`)
-      .run(e.ts, e.amountQuote, e.lifetimeNetQuote);
+      .prepare(`INSERT INTO bank (environment, ts, amountQuote, lifetimeNetQuote) VALUES (?, ?, ?, ?)`)
+      .run(e.environment, e.ts, e.amountQuote, e.lifetimeNetQuote);
   }
 
   /** Everything banked so far. The bot never trades this — it is a ledger, not a balance. */
-  bankedTotal(): number {
-    const r = this.#db.prepare(`SELECT COALESCE(SUM(amountQuote), 0) AS total FROM bank`).get() as {
+  bankedTotal(environment: LedgerEnvironment): number {
+    const r = this.#db
+      .prepare(`SELECT COALESCE(SUM(amountQuote), 0) AS total FROM bank WHERE environment = ?`)
+      .get(environment) as {
       total: number;
     };
     return r.total;

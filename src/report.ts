@@ -6,7 +6,7 @@
 import { pathToFileURL } from "node:url";
 
 import { loadConfigFile, type GridBotConfig } from "./config.js";
-import { GridStore, type CycleRow, type OrderRow } from "./state.js";
+import { GridStore, ledgerEnvironment, type CycleRow, type OrderRow } from "./state.js";
 import { BinanceRest } from "./binanceRest.js";
 import { computeDailyStats, type DayKline, type DailyStats } from "./dailyStats.js";
 import { parseGateTransitions } from "./scan.js";
@@ -31,6 +31,21 @@ export function cycleTotals(cycles: readonly CycleRow[]): CycleTotals {
     fees += c.feeQuote;
   }
   return { cycles: cycles.length, grossQuote: gross, feeQuote: fees, netQuote: gross - fees };
+}
+
+export function cyclesByLedgerBucket(
+  cycles: readonly CycleRow[],
+): { key: string; cycles: CycleRow[]; totals: CycleTotals }[] {
+  const groups = new Map<string, CycleRow[]>();
+  for (const cycle of cycles) {
+    const key = `${cycle.environment}/${cycle.symbol}`;
+    const rows = groups.get(key) ?? [];
+    rows.push(cycle);
+    groups.set(key, rows);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, rows]) => ({ key, cycles: rows, totals: cycleTotals(rows) }));
 }
 
 export function utcDay(ts: number): string {
@@ -246,7 +261,7 @@ async function dayKlines(
 /** The config slice the ledger needs — the lab report passes a stored subset. */
 export type LedgerConfig = Pick<
   GridBotConfig,
-  "symbol" | "lowerBound" | "upperBound" | "numGrids" | "totalQuoteCapital" | "useTestnet"
+  "symbol" | "lowerBound" | "upperBound" | "numGrids" | "totalQuoteCapital" | "useTestnet" | "shadowMode"
 >;
 
 export interface BuildDailyStatsOptions {
@@ -279,7 +294,8 @@ export async function buildDailyStats(
     quote: Number(o.cummulativeQuoteQty),
     createdAt: o.createdAt,
   }));
-  const cycles = store.allCycles();
+  const environment = ledgerEnvironment(config);
+  const cycles = store.allCycles({ symbol: config.symbol, environment });
   const mid = (config.lowerBound + config.upperBound) / 2;
   const stepFraction = (config.upperBound - config.lowerBound) / config.numGrids / mid;
   const currentGen = Number(store.getMeta("generation") ?? "1");
@@ -328,7 +344,9 @@ async function main(): Promise<void> {
   const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
   const store = new GridStore(dbPath);
   try {
-    const cycles = store.allCycles();
+    const environment = ledgerEnvironment(config);
+    const cycles = store.allCycles({ symbol: config.symbol, environment });
+    const allCycleBuckets = cyclesByLedgerBucket(store.allCycles());
     const counts = store.orderCounts();
     const open = store.openOrders();
     const getOrder = (id: string): OrderRow | undefined => store.getOrder(id);
@@ -346,9 +364,17 @@ async function main(): Promise<void> {
         orderCounts: counts,
         totalQuoteCapital: config.totalQuoteCapital,
         feesRecordedZero: cycles.length > 0 && cycles.every((c) => c.feeQuote === 0),
-        bankedQuote: store.bankedTotal(),
+        bankedQuote: store.bankedTotal(environment),
       }),
     );
+    if (allCycleBuckets.length > 0) {
+      console.log("\nCycle ledger buckets (environment/symbol)");
+      for (const bucket of allCycleBuckets) {
+        console.log(
+          `  ${bucket.key}: ${bucket.totals.cycles} cycle(s), net ${bucket.totals.netQuote >= 0 ? "+" : ""}${bucket.totals.netQuote.toFixed(4)}`,
+        );
+      }
+    }
     try {
       console.log(formatDailyStats(await buildDailyStats(store, config)));
     } catch (e) {

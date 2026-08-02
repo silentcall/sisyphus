@@ -320,7 +320,10 @@ export interface ExecutionReport {
   clientOrderId: string;
   orderId: number;
   side: "BUY" | "SELL";
+  executionType: string;
   status: string;
+  /** Symbol-scoped Binance trade id (field t); -1 on non-trade transitions. */
+  tradeId: number;
   /** Cumulative filled quantity (field z). */
   executedQty: string;
   /** Cumulative quote transacted (field Z). */
@@ -341,7 +344,9 @@ export function normalizeExecutionReport(msg: Record<string, unknown>): Executio
     clientOrderId: cancelOriginal ?? String(msg["c"]),
     orderId: Number(msg["i"]),
     side: msg["S"] === "SELL" ? "SELL" : "BUY",
+    executionType: typeof msg["x"] === "string" ? msg["x"] : "",
     status: String(msg["X"]),
+    tradeId: Number(msg["t"] ?? -1),
     executedQty: String(msg["z"]),
     cummulativeQuoteQty: String(msg["Z"]),
     lastExecutedQty: String(msg["l"]),

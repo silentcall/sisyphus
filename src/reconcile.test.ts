@@ -17,6 +17,7 @@ function fixtureExchange(orders: ExchangeOrder[]): ExchangeView {
   return {
     openOrders: async () => orders.filter((o) => o.status === "NEW" || o.status === "PARTIALLY_FILLED"),
     queryOrder: async (id) => byId.get(id) ?? null,
+    tradesForOrder: async () => [],
   };
 }
 
@@ -120,6 +121,48 @@ test("fill missed while down is reported for retroactive replace-on-fill", async
   assert.equal(miss.executedQty, "0.00016");
   assert.equal(miss.finalStatus, "FILLED");
   assert.equal(store.getOrder("g1_B_L3_fill1")!.status, "FILLED");
+  assert.equal(
+    store.pendingPairs("BTCUSDT").filter((p) => p.originClientOrderId === "g1_B_L3_fill1").length,
+    1,
+    "terminal state and successor obligation must be committed together",
+  );
+  store.close();
+});
+
+test("a missed fill backfills identified trades and their raw fees", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L3_fee2";
+  store.recordPendingNew({ ...BASE, clientOrderId });
+  store.ackOrder(clientOrderId, 188);
+  const order = exchangeOrder({
+    clientOrderId,
+    orderId: 188,
+    status: "FILLED",
+    executedQty: "0.00016",
+    cummulativeQuoteQty: "8.48",
+  });
+
+  const report = await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => order,
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 188,
+        tradeId: 919,
+        price: "53000.00",
+        qty: "0.00016",
+        quoteQty: "8.48",
+        commission: 0.00636,
+        commissionAsset: "USDT",
+        time: 1234,
+      },
+    ],
+  });
+
+  assert.equal(report.ok, true);
+  assert.equal(store.getOrder(clientOrderId)!.feeQuote, 0.00636);
+  assert.equal(store.fillsForOrder(clientOrderId)[0]!.tradeId, 919);
   store.close();
 });
 
@@ -201,6 +244,7 @@ test("unknown status in openOrders is unresolved and never adopted", async () =>
   const exchange: ExchangeView = {
     openOrders: async () => [order],
     queryOrder: async () => null,
+    tradesForOrder: async () => [],
   };
 
   const report = await reconcile(store, exchange);
@@ -222,6 +266,7 @@ test("unknown queryOrder status is unresolved and never written as EXPIRED", asy
   const exchange: ExchangeView = {
     openOrders: async () => [],
     queryOrder: async () => order,
+    tradesForOrder: async () => [],
   };
 
   const report = await reconcile(store, exchange);

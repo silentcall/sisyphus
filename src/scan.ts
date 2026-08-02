@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
 import { BinanceRest, type RequestParams } from "./binanceRest.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
-import { GridStore } from "./state.js";
+import { GridStore, ledgerEnvironment } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import {
   sMinFraction,
@@ -286,7 +286,10 @@ export async function performScan(
         closes24h: incCloses24h,
         lowerBound: cfg.lowerBound,
         upperBound: cfg.upperBound,
-        cyclesLast72h: store.realizedSince(now - 72 * HOUR).cycles,
+        cyclesLast72h: store.realizedSince(now - 72 * HOUR, {
+          symbol: cfg.symbol,
+          environment: ledgerEnvironment(cfg),
+        }).cycles,
         tenureHours: firstOrderTs === null ? 0 : (now - firstOrderTs) / HOUR,
         gateRedPct24h: gateRedPct(gateEvents, now - 24 * HOUR, now),
         unrealizedPnlQuote: unrealized.pnlQuote,

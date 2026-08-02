@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { buildConfig, configFingerprint, type GridBotConfig } from "./config.js";
-import { GridStore } from "./state.js";
+import { GridStore, ledgerEnvironment } from "./state.js";
 import { Engine, type GateLike } from "./engine.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { RiskMonitor } from "./risk.js";
@@ -159,6 +159,7 @@ export function createInstances(opts: {
         numGrids: config.numGrids,
         totalQuoteCapital: config.totalQuoteCapital,
         useTestnet: config.useTestnet,
+        shadowMode: config.shadowMode,
       }),
     );
 
@@ -291,7 +292,10 @@ export async function runLab(matrixPath: string, opts: RunLabOptions = {}): Prom
 
   const status = setInterval(() => {
     for (const i of instances) {
-      const all = i.store.realizedSince(0);
+      const all = i.store.realizedSince(0, {
+        symbol: i.config.symbol,
+        environment: ledgerEnvironment(i.config),
+      });
       out(
         `${i.label}: cycles ${all.cycles} net ${all.pnlQuote.toFixed(4)} | resting ${i.gateway.openCount}${i.engine.halted ? " | HALTED" : ""}`,
       );
@@ -360,7 +364,8 @@ export async function labReport(opts: LabReportOptions = {}): Promise<void> {
         log(`${f}: no labConfig meta — skipped`);
         continue;
       }
-      const lc = JSON.parse(metaRaw) as LedgerConfig & { label: string };
+      const stored = JSON.parse(metaRaw) as Partial<LedgerConfig> & { label: string };
+      const lc = { ...stored, shadowMode: stored.shadowMode ?? true } as LedgerConfig & { label: string };
       if (typeof lc.useTestnet !== "boolean") {
         log(`${f}: labConfig.useTestnet is missing or non-boolean — skipped`);
         continue;
@@ -371,7 +376,10 @@ export async function labReport(opts: LabReportOptions = {}): Promise<void> {
         source: "shadow",
         klinesFor: cachedKlines(lc.useTestnet),
       });
-      const all = store.realizedSince(0);
+      const all = store.realizedSince(0, {
+        symbol: lc.symbol,
+        environment: ledgerEnvironment(lc),
+      });
       log(`\n${lc.label}  (${JSON.stringify((JSON.parse(metaRaw) as { overrides: unknown }).overrides)})`);
       log(`  total: ${all.cycles} cycle(s), net ${all.pnlQuote >= 0 ? "+" : ""}${all.pnlQuote.toFixed(4)}`);
       for (const r of rows) {

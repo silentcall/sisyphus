@@ -99,24 +99,40 @@ test("write-ahead lifecycle: PENDING_NEW -> NEW -> PARTIALLY_FILLED -> FILLED", 
   assert.equal(row.status, "NEW");
   assert.equal(row.exchangeOrderId, 42);
 
-  store.applyExecution({
+  store.applyOrderState({
     clientOrderId: "g1_B_L3_a1",
     status: "PARTIALLY_FILLED",
     executedQty: "0.00008",
     cummulativeQuoteQty: "4.24",
-    feeQuoteDelta: 0.003,
+  });
+  store.applyTrade({
+    symbol: "BTCUSDT",
+    tradeId: 1,
+    clientOrderId: "g1_B_L3_a1",
+    feeAsset: "USDT",
+    feeRaw: 0.003,
+    feeQuote: 0.003,
+    feeBase: 0,
   });
   row = store.getOrder("g1_B_L3_a1")!;
   assert.equal(row.status, "PARTIALLY_FILLED");
   assert.equal(row.executedQty, "0.00008");
   assert.ok(store.openOrders().some((o) => o.clientOrderId === "g1_B_L3_a1"));
 
-  store.applyExecution({
+  store.applyOrderState({
     clientOrderId: "g1_B_L3_a1",
     status: "FILLED",
     executedQty: "0.00016",
     cummulativeQuoteQty: "8.48",
-    feeQuoteDelta: 0.003,
+  });
+  store.applyTrade({
+    symbol: "BTCUSDT",
+    tradeId: 2,
+    clientOrderId: "g1_B_L3_a1",
+    feeAsset: "USDT",
+    feeRaw: 0.003,
+    feeQuote: 0.003,
+    feeBase: 0,
   });
   row = store.getOrder("g1_B_L3_a1")!;
   assert.equal(row.status, "FILLED");
@@ -125,10 +141,46 @@ test("write-ahead lifecycle: PENDING_NEW -> NEW -> PARTIALLY_FILLED -> FILLED", 
   store.close();
 });
 
+test("identified trades atomically deduplicate fees and retain the raw commission", () => {
+  const store = freshStore();
+  store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_fee1" });
+  store.ackOrder("g1_B_L3_fee1", 42);
+
+  const trade = {
+    symbol: "BTCUSDT",
+    tradeId: 917,
+    clientOrderId: "g1_B_L3_fee1",
+    feeAsset: "BNB",
+    feeRaw: 0.00001,
+    feeQuote: 0.006,
+    feeBase: 0,
+    now: 1234,
+  };
+  assert.equal(store.applyTrade(trade), "applied");
+  assert.equal(store.applyTrade(trade), "duplicate");
+
+  const row = store.getOrder("g1_B_L3_fee1")!;
+  assert.equal(row.feeQuote, 0.006);
+  assert.equal(row.feeBase, 0);
+  assert.deepEqual(store.fillsForOrder("g1_B_L3_fee1"), [
+    {
+      symbol: "BTCUSDT",
+      tradeId: 917,
+      clientOrderId: "g1_B_L3_fee1",
+      feeAsset: "BNB",
+      feeRaw: 0.00001,
+      feeQuote: 0.006,
+      feeBase: 0,
+      createdAt: 1234,
+    },
+  ]);
+  store.close();
+});
+
 test("ackOrder is a no-op when an executionReport already advanced the status", () => {
   const store = freshStore();
   store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_b1" });
-  store.applyExecution({
+  store.applyOrderState({
     clientOrderId: "g1_B_L3_b1",
     status: "FILLED",
     executedQty: "0.00016",
@@ -140,10 +192,10 @@ test("ackOrder is a no-op when an executionReport already advanced the status", 
   store.close();
 });
 
-test("applyExecution returns false for unknown orders (caller decides adoption)", () => {
+test("applyOrderState returns false for unknown orders (caller decides adoption)", () => {
   const store = freshStore();
   assert.equal(
-    store.applyExecution({
+    store.applyOrderState({
       clientOrderId: "g9_S_L1_zz",
       status: "FILLED",
       executedQty: "1",
@@ -158,6 +210,8 @@ test("cycles: realizedSince sums PnL only inside the window", () => {
   const store = freshStore();
   const now = Date.now();
   const cycle = {
+    symbol: "BTCUSDT",
+    environment: "testnet" as const,
     generation: 1,
     level: 2,
     qty: "0.00016",
@@ -173,6 +227,62 @@ test("cycles: realizedSince sums PnL only inside the window", () => {
   const today = store.realizedSince(now - 24 * 3600_000);
   assert.equal(today.cycles, 2);
   assert.ok(Math.abs(today.pnlQuote - 0.1) < 1e-9);
+  store.close();
+});
+
+test("cycle scopes separate strategy views while unknown environment can fail safe", () => {
+  const store = freshStore();
+  const now = Date.now();
+  const cycle = {
+    generation: 1,
+    level: 2,
+    qty: "1",
+    buyClientOrderId: "b",
+    buyQuote: 10,
+    sellQuote: 9,
+    feeQuote: 0,
+    pnlQuote: -1,
+    closedAt: now,
+  };
+  store.recordCycle({ ...cycle, symbol: "BTCUSDT", environment: "testnet", sellClientOrderId: "s1" });
+  store.recordCycle({ ...cycle, symbol: "ETHUSDT", environment: "testnet", sellClientOrderId: "s2" });
+  store.recordCycle({ ...cycle, symbol: "BTCUSDT", environment: "live", sellClientOrderId: "s3" });
+  store.recordCycle({ ...cycle, symbol: "unknown", environment: "unknown", sellClientOrderId: "s4" });
+
+  assert.equal(store.realizedSince(0, { symbol: "BTCUSDT", environment: "testnet" }).pnlQuote, -1);
+  assert.equal(store.realizedSince(0, { environment: "testnet" }).pnlQuote, -2);
+  assert.equal(
+    store.realizedSince(0, { environment: "testnet", includeUnknownEnvironment: true }).pnlQuote,
+    -3,
+  );
+  store.close();
+});
+
+test("migration labels pre-scope cycles and bank rows unknown", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "gridbot-state-old-ledger-")), "old.db");
+  const old = new Database(path);
+  old.exec(`
+    CREATE TABLE cycles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, generation INTEGER NOT NULL, level INTEGER NOT NULL,
+      qty TEXT NOT NULL, buyClientOrderId TEXT NOT NULL, sellClientOrderId TEXT NOT NULL,
+      buyQuote REAL NOT NULL, sellQuote REAL NOT NULL, feeQuote REAL NOT NULL,
+      pnlQuote REAL NOT NULL, closedAt INTEGER NOT NULL
+    );
+    INSERT INTO cycles (generation, level, qty, buyClientOrderId, sellClientOrderId,
+      buyQuote, sellQuote, feeQuote, pnlQuote, closedAt)
+    VALUES (1, 1, '1', 'b', 's', 10, 9, 0, -1, 1234);
+    CREATE TABLE bank (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
+      amountQuote REAL NOT NULL, lifetimeNetQuote REAL NOT NULL
+    );
+    INSERT INTO bank (ts, amountQuote, lifetimeNetQuote) VALUES (1234, 2, 2);
+  `);
+  old.close();
+
+  const store = new GridStore(path);
+  assert.equal(store.allCycles()[0]!.symbol, "unknown");
+  assert.equal(store.allCycles()[0]!.environment, "unknown");
+  assert.equal(store.bankedTotal("unknown"), 2);
   store.close();
 });
 

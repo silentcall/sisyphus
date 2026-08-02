@@ -17,8 +17,9 @@ import {
 import { BinanceRest, BinanceApiError, isWouldMatchError, signQuery } from "./binanceRest.js";
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
-import { GridStore } from "./state.js";
+import { GridStore, ledgerEnvironment } from "./state.js";
 import { reconcile, formatReconcileReport, type ExchangeOrder, type ExchangeView } from "./reconcile.js";
+import { FeeConverter } from "./feeConverter.js";
 import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
 import { Engine, WouldMatchRejection, type OrderGateway } from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
@@ -269,6 +270,7 @@ export class ShadowGateway implements OrderGateway {
   readonly #onReport: (r: ExecutionReport) => void;
   readonly #onEvent: (message: string) => void;
   #nextId = 1;
+  #nextTradeId = 1;
   #lastBid = 0;
   #lastAsk = 0;
 
@@ -355,7 +357,9 @@ export class ShadowGateway implements OrderGateway {
       clientOrderId: o.clientOrderId,
       orderId: o.orderId,
       side: o.side,
+      executionType: status === "FILLED" ? "TRADE" : "CANCELED",
       status,
+      tradeId: status === "FILLED" ? this.#nextTradeId++ : -1,
       executedQty,
       cummulativeQuoteQty: quote.toFixed(8),
       lastExecutedQty: executedQty,
@@ -470,6 +474,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     if (!process.stdout.isTTY) console.log(`[gridbot] ${kind}: ${message}`);
   };
 
+  const feeConverter = config.shadowMode ? null : new FeeConverter({ rest, quoteAsset: filters.quoteAsset });
+  if (feeConverter) await feeConverter.start(["BNB"]);
+
   // Gateway: the ONLY difference between shadow and real mode.
   let shadowGateway: ShadowGateway | null = null;
   let gateway: OrderGateway;
@@ -493,6 +500,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     risk,
     gateway,
     generation,
+    feeRates: feeConverter ?? undefined,
     alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
     onEvent,
     // Keep trying to get flat after a halt — the first attempt usually shares
@@ -525,8 +533,34 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           throw e;
         }
       },
+      tradesForOrder: async (symbol, orderId) => {
+        const rows = (await rest.signed("GET", "/api/v3/myTrades", { symbol, orderId })) as {
+          id: number;
+          orderId: number;
+          price: string;
+          qty: string;
+          quoteQty: string;
+          commission: string;
+          commissionAsset: string | null;
+          time: number;
+        }[];
+        return rows.map((t) => ({
+          symbol,
+          orderId: t.orderId,
+          tradeId: t.id,
+          price: t.price,
+          qty: t.qty,
+          quoteQty: t.quoteQty,
+          commission: Number(t.commission),
+          commissionAsset: t.commissionAsset,
+          time: t.time,
+        }));
+      },
     };
-    const report = await reconcile(store, view);
+    const report = await reconcile(store, view, {
+      quoteAsset: filters.quoteAsset,
+      feeRates: feeConverter ?? undefined,
+    });
     console.log(formatReconcileReport(report));
     logger.line("reconcile", formatReconcileReport(report));
     if (!report.ok) {
@@ -545,7 +579,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   const reconcileAfterGap = async (): Promise<void> => {
     if (!view) return; // shadow mode: no real exchange to drift from
     try {
-      const report = await reconcile(store, view);
+      const report = await reconcile(store, view, {
+        quoteAsset: filters.quoteAsset,
+        feeRates: feeConverter ?? undefined,
+      });
       logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
       if (!report.ok) {
         onEvent(
@@ -658,6 +695,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     statusTimer = null;
     market.stop();
     userStream?.stop();
+    feeConverter?.stop();
     ui?.unmount();
     controlServer?.close();
     controlServer = null;
@@ -718,9 +756,13 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   const getModel = (): DashboardModel => {
     const now = Date.now();
+    const environment = ledgerEnvironment(config);
     const mid = lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : 0;
-    const today = store.realizedSince(utcMidnight(now));
-    const allTime = store.realizedSince(0);
+    const today = store.realizedSince(utcMidnight(now), {
+      symbol: config.symbol,
+      environment,
+    });
+    const allTime = store.realizedSince(0, { symbol: config.symbol, environment });
     const unrealized = risk.unrealized(mid);
     return {
       mode,
@@ -744,7 +786,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         unrealized: unrealized.pnlQuote,
         unrealizedLimit: config.maxUnrealizedLossQuote,
         inventoryBase: unrealized.inventoryBase,
-        banked: store.bankedTotal(),
+        banked: store.bankedTotal(environment),
       },
       fills: fillRows(store.recentFills(8)),
       events: store.recentEvents(10),

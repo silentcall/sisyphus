@@ -4,7 +4,7 @@
 // event-driven and reach the engine directly from their sources.
 
 import type { Candle } from "./regime.js";
-import type { GridStore } from "./state.js";
+import { ledgerEnvironment, type GridStore } from "./state.js";
 
 export interface RiskConfig {
   symbol: string;
@@ -13,6 +13,8 @@ export interface RiskConfig {
   maxDailyLossQuote: number;
   maxUnrealizedLossQuote: number;
   pauseBuysOnRangeExit: boolean;
+  useTestnet: boolean;
+  shadowMode: boolean;
 }
 
 export interface RiskVerdict {
@@ -49,7 +51,10 @@ export class RiskMonitor {
 
   /** Realized PnL since UTC midnight (actual fees, from cycles). */
   dailyRealizedPnl(nowMs: number): number {
-    return this.#store.realizedSince(utcMidnight(nowMs)).pnlQuote;
+    return this.#store.realizedSince(utcMidnight(nowMs), {
+      environment: ledgerEnvironment(this.#cfg),
+      includeUnknownEnvironment: true,
+    }).pnlQuote;
   }
 
   /**

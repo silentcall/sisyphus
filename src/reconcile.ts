@@ -12,6 +12,7 @@
 
 import { parseClientOrderId } from "./grid.js";
 import { GridStore, isOpenStatus, type OrderRow, type OrderStatus } from "./state.js";
+import type { FeeRateSource } from "./feeConverter.js";
 
 /** An order as the exchange reports it (REST openOrders / query order). */
 export interface ExchangeOrder {
@@ -26,11 +27,25 @@ export interface ExchangeOrder {
   status: string; // NEW | PARTIALLY_FILLED | FILLED | CANCELED | REJECTED | EXPIRED
 }
 
+export interface ExchangeTrade {
+  symbol: string;
+  orderId: number;
+  tradeId: number;
+  price: string;
+  qty: string;
+  quoteQty: string;
+  commission: number;
+  commissionAsset: string | null;
+  time: number;
+}
+
 /** Injected exchange access — real REST adapter in production, fixtures in tests. */
 export interface ExchangeView {
   openOrders(): Promise<ExchangeOrder[]>;
   /** Query one order by clientOrderId; null when the exchange has no record of it. */
   queryOrder(clientOrderId: string): Promise<ExchangeOrder | null>;
+  /** All identified trades for one order (`GET /api/v3/myTrades`). */
+  tradesForOrder(symbol: string, orderId: number): Promise<ExchangeTrade[]>;
 }
 
 export interface MissedFill {
@@ -52,7 +67,14 @@ export interface ReconcileReport {
   /** Orders that (partially) filled while we were down; engine pairs them retroactively. */
   missedFills: MissedFill[];
   ignoredForeign: string[];
+  /** Explicit raw figures that could not be converted/recovered; never a silent zero. */
+  feeGaps: string[];
   unresolved: string[];
+}
+
+export interface ReconcileOptions {
+  quoteAsset?: string;
+  feeRates?: FeeRateSource;
 }
 
 function isKnownStatus(s: string): s is OrderStatus {
@@ -70,7 +92,11 @@ function toRowStatus(s: OrderStatus): OrderStatus {
   return s;
 }
 
-export async function reconcile(store: GridStore, exchange: ExchangeView): Promise<ReconcileReport> {
+export async function reconcile(
+  store: GridStore,
+  exchange: ExchangeView,
+  opts: ReconcileOptions = {},
+): Promise<ReconcileReport> {
   const report: ReconcileReport = {
     ok: false,
     adopted: [],
@@ -78,7 +104,47 @@ export async function reconcile(store: GridStore, exchange: ExchangeView): Promi
     closedNeverPlaced: [],
     missedFills: [],
     ignoredForeign: [],
+    feeGaps: [],
     unresolved: [],
+  };
+
+  const quoteAsset = opts.quoteAsset ?? "USDT";
+  const backfillTrades = async (order: ExchangeOrder, clientOrderId: string): Promise<void> => {
+    const trades = await exchange.tradesForOrder(order.symbol, order.orderId);
+    if (trades.length === 0) {
+      report.feeGaps.push(
+        `${clientOrderId}: executed quantity increased to ${order.executedQty}, but myTrades returned no identified trades (fee amount unknown)`,
+      );
+      return;
+    }
+    const baseAsset = order.symbol.endsWith(quoteAsset) ? order.symbol.slice(0, -quoteAsset.length) : "";
+    for (const trade of trades) {
+      let feeQuote = 0;
+      let feeBase = 0;
+      if (trade.commissionAsset === quoteAsset) feeQuote = trade.commission;
+      else if (trade.commissionAsset === baseAsset) {
+        feeQuote = trade.commission * Number(trade.price);
+        feeBase = trade.commission;
+      } else if (trade.commissionAsset !== null && trade.commission !== 0) {
+        const rate = opts.feeRates?.rateFor(trade.commissionAsset);
+        if (rate !== undefined) feeQuote = trade.commission * rate;
+        else {
+          report.feeGaps.push(
+            `${clientOrderId}: unconverted fee ${trade.commission} ${trade.commissionAsset} (trade ${trade.tradeId})`,
+          );
+        }
+      }
+      store.applyTrade({
+        symbol: trade.symbol,
+        tradeId: trade.tradeId,
+        clientOrderId,
+        feeAsset: trade.commissionAsset,
+        feeRaw: trade.commission,
+        feeQuote,
+        feeBase,
+        now: trade.time,
+      });
+    }
   };
 
   const exchangeOpen = await exchange.openOrders();
@@ -113,6 +179,7 @@ export async function reconcile(store: GridStore, exchange: ExchangeView): Promi
         status: toRowStatus(eo.status),
         pairClientOrderId: null,
       });
+      if (Number(eo.executedQty) > 0) await backfillTrades(eo, eo.clientOrderId);
       report.adopted.push(eo.clientOrderId);
     } else if (isOpenStatus(local.status)) {
       if (
@@ -120,7 +187,10 @@ export async function reconcile(store: GridStore, exchange: ExchangeView): Promi
         local.executedQty !== eo.executedQty ||
         local.exchangeOrderId === null
       ) {
-        store.applyExecution({
+        if (Number(eo.executedQty) > Number(local.executedQty)) {
+          await backfillTrades(eo, eo.clientOrderId);
+        }
+        store.applyOrderState({
           clientOrderId: eo.clientOrderId,
           status: toRowStatus(eo.status),
           executedQty: eo.executedQty,
@@ -164,7 +234,10 @@ export async function reconcile(store: GridStore, exchange: ExchangeView): Promi
 
     if (isOpenStatus(eo.status)) {
       // Race between the openOrders snapshot and now: sync it.
-      store.applyExecution({
+      if (Number(eo.executedQty) > Number(row.executedQty)) {
+        await backfillTrades(eo, row.clientOrderId);
+      }
+      store.applyOrderState({
         clientOrderId: row.clientOrderId,
         status: toRowStatus(eo.status),
         executedQty: eo.executedQty,
@@ -177,13 +250,31 @@ export async function reconcile(store: GridStore, exchange: ExchangeView): Promi
 
     // Terminal on the exchange while we thought it was open: apply the truth.
     const finalStatus = toRowStatus(eo.status);
-    store.applyExecution({
+    if (Number(eo.executedQty) > Number(row.executedQty)) {
+      await backfillTrades(eo, row.clientOrderId);
+    }
+    const finalState = {
       clientOrderId: row.clientOrderId,
       status: finalStatus,
       executedQty: eo.executedQty,
       cummulativeQuoteQty: eo.cummulativeQuoteQty,
       exchangeOrderId: eo.orderId,
-    });
+    };
+    if (row.side === "BUY" && Number(eo.executedQty) > 0) {
+      const withFees = store.getOrder(row.clientOrderId)!;
+      store.applyOrderStateWithPendingPair(finalState, {
+        originClientOrderId: row.clientOrderId,
+        symbol: row.symbol,
+        side: "SELL",
+        level: row.level + 1,
+        generation: row.generation,
+        qty: String(Math.max(Number(eo.executedQty) - withFees.feeBase, 0)),
+        costBasisQuote: Number(eo.cummulativeQuoteQty) + withFees.feeQuote,
+        createdAt: Date.now(),
+      });
+    } else {
+      store.applyOrderState(finalState);
+    }
     report.synced.push(row.clientOrderId);
     if (Number(eo.executedQty) > 0) {
       // Spec Section 2: on CANCELED after partial fill, pair whatever actually filled.
@@ -213,6 +304,7 @@ export function formatReconcileReport(r: ReconcileReport): string {
     `  missed fills: ${r.missedFills.length ? r.missedFills.map((m) => `${m.clientOrderId} (${m.executedQty})`).join(", ") : "none"}`,
     `  foreign ignored: ${r.ignoredForeign.length}`,
   ];
+  for (const gap of r.feeGaps) lines.push(`  FEE GAP: ${gap}`);
   for (const u of r.unresolved) lines.push(`  UNRESOLVED: ${u}`);
   return lines.join("\n");
 }

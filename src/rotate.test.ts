@@ -37,6 +37,7 @@ function cleanReport(over: Partial<ReconcileReport> = {}): ReconcileReport {
     closedNeverPlaced: [],
     missedFills: [],
     ignoredForeign: [],
+    feeGaps: [],
     unresolved: [],
     ...over,
   };
@@ -67,6 +68,7 @@ function fakeDeps(store: GridStore, over: Partial<RotateDeps> = {}): FakeDeps {
   return {
     calls,
     store,
+    environment: "testnet",
     heartbeatFresh: () => false,
     inventoryBeforeFlatten: () => ({ openSellQty: 0, costQuote: 0 }),
     maxRotateInventoryQuote: 100,
@@ -330,6 +332,46 @@ test("bug fix: a DisposalPartial persists the TRUE remainder — resume never re
   store.close();
 });
 
+test("investigation: a crash after disposal placement must not resubmit the original quantity", async () => {
+  const store = freshStore();
+  let placements = 0;
+  const exchange = new Map<string, { status: string; executedQty: string }>();
+  const crashing = fakeOps(20);
+  crashing.placeMakerSell = async (_symbol, qty, _price, clientOrderId) => {
+    placements++;
+    exchange.set(clientOrderId, { status: "FILLED", executedQty: qty });
+    throw new Error("simulated SIGKILL after maker disposal placement");
+  };
+  crashing.queryOrder = async (_symbol, clientOrderId) => exchange.get(clientOrderId) ?? null;
+
+  await assert.rejects(
+    disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, crashing, () => {}, {
+      store,
+      planId: "plan-1",
+    }),
+    /simulated SIGKILL/,
+  );
+  assert.equal(store.disposalsForPlan("plan-1")[0]!.status, "PENDING_NEW");
+
+  const resumed = fakeOps(20);
+  resumed.placeMakerSell = async () => {
+    placements++;
+  };
+  resumed.queryOrder = async (_symbol, clientOrderId) => exchange.get(clientOrderId) ?? null;
+  await disposeInventoryCore("AVAXUSDT", "1.00", DISPOSAL_FILTERS, resumed, () => {}, {
+    store,
+    planId: "plan-1",
+  });
+
+  assert.equal(
+    placements,
+    1,
+    "resume must reconcile the durable maker disposal instead of placing the original quantity again",
+  );
+  assert.equal(store.disposalsForPlan("plan-1")[0]!.status, "FILLED");
+  store.close();
+});
+
 test("bug fix: an outstanding PENDING_PAIR is folded into disposal, never carried to the new symbol", async () => {
   const store = freshStore();
   // Inventory bought (10 quote) whose paired SELL never placed — before this
@@ -449,9 +491,12 @@ test("missed SELL fill records its cycle exactly once (duplicate-guarded)", () =
   };
   store.adoptOrder(buy);
   store.adoptOrder(sell);
-  assert.deepEqual(recordMissedSellCycles(store, ["g2_S_L6_s"], 9000), { recorded: 1, strandedQty: 0 });
+  assert.deepEqual(recordMissedSellCycles(store, ["g2_S_L6_s"], 9000, "testnet"), {
+    recorded: 1,
+    strandedQty: 0,
+  });
   assert.deepEqual(
-    recordMissedSellCycles(store, ["g2_S_L6_s"], 9001),
+    recordMissedSellCycles(store, ["g2_S_L6_s"], 9001, "testnet"),
     { recorded: 0, strandedQty: 0 },
     "second pass records nothing",
   );

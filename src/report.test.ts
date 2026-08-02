@@ -9,12 +9,15 @@ import {
   openInventory,
   utcDay,
   formatReport,
+  cyclesByLedgerBucket,
 } from "./report.js";
 import type { CycleRow, OrderRow } from "./state.js";
 
 function cycle(over: Partial<CycleRow>): CycleRow {
   return {
     id: 1,
+    symbol: "AVAXUSDT",
+    environment: "testnet",
     generation: 2,
     level: 6,
     qty: "1.56",
@@ -80,6 +83,19 @@ test("cyclesByLevel keys by generation and level, most active first", () => {
     ["g2 L6", "g1 L3"],
   );
   assert.equal(rows[0]!.totals.cycles, 2);
+});
+
+test("offline cycle reporting keeps every symbol/environment bucket distinct", () => {
+  const buckets = cyclesByLedgerBucket([
+    cycle({ symbol: "BTCUSDT", environment: "testnet" }),
+    cycle({ symbol: "ETHUSDT", environment: "testnet" }),
+    cycle({ symbol: "BTCUSDT", environment: "live" }),
+    cycle({ symbol: "unknown", environment: "unknown" }),
+  ]);
+  assert.deepEqual(
+    buckets.map((b) => b.key),
+    ["live/BTCUSDT", "testnet/BTCUSDT", "testnet/ETHUSDT", "unknown/unknown"],
+  );
 });
 
 test("holdMinutes: buy fill -> close; missing or inconsistent buys skipped", () => {

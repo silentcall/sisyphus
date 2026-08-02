@@ -14,6 +14,8 @@ const CFG: RiskConfig = {
   maxDailyLossQuote: 25,
   maxUnrealizedLossQuote: 30,
   pauseBuysOnRangeExit: false,
+  useTestnet: true,
+  shadowMode: false,
 };
 
 function freshStore(): GridStore {
@@ -23,8 +25,15 @@ function freshStore(): GridStore {
 const NOW = Date.UTC(2026, 6, 11, 14, 30, 0);
 const CANDLE = { openTime: NOW - 60_000, open: 55000, high: 55100, low: 54900, close: 55000 };
 
-function cycleAt(pnl: number, closedAt: number) {
+function cycleAt(
+  pnl: number,
+  closedAt: number,
+  symbol = "BTCUSDT",
+  environment: "live" | "testnet" | "shadow" | "unknown" = "testnet",
+) {
   return {
+    symbol,
+    environment,
     generation: 1,
     level: 1,
     qty: "0.0002",
@@ -37,6 +46,41 @@ function cycleAt(pnl: number, closedAt: number) {
     closedAt,
   };
 }
+
+test("daily loss is isolated by environment", () => {
+  const store = freshStore();
+  const liveRisk = new RiskMonitor(
+    { ...CFG, maxDailyLossQuote: 10, useTestnet: false, shadowMode: false } as RiskConfig,
+    store,
+  );
+  store.recordCycle(cycleAt(-12, NOW - 60_000, "BTCUSDT", "testnet"));
+
+  assert.deepEqual(
+    liveRisk.evaluate({ nowMs: NOW, currentPrice: 55000, lastClosedCandle: CANDLE }).halts,
+    [],
+    "testnet history must not halt live trading",
+  );
+  store.close();
+});
+
+test("daily loss still halts across a mid-day symbol rotation", () => {
+  const store = freshStore();
+  const riskAfterRotation = new RiskMonitor(
+    { ...CFG, symbol: "ETHUSDT", maxDailyLossQuote: 10, useTestnet: true, shadowMode: false } as RiskConfig,
+    store,
+  );
+  store.recordCycle(cycleAt(-8, NOW - 120_000, "BTCUSDT", "testnet"));
+  store.recordCycle(cycleAt(-8, NOW - 60_000, "ETHUSDT", "testnet"));
+
+  const verdict = riskAfterRotation.evaluate({
+    nowMs: NOW,
+    currentPrice: 55000,
+    lastClosedCandle: null,
+  });
+  assert.equal(verdict.halts.length, 1);
+  assert.ok(verdict.halts[0]!.includes("daily realized loss -16.00"));
+  store.close();
+});
 
 test("utcMidnight is the UTC day boundary", () => {
   assert.equal(utcMidnight(NOW), Date.UTC(2026, 6, 11));
@@ -69,12 +113,20 @@ test("unrealized loss on held inventory uses the paired buy's actual cost", () =
     price: "55000.00",
     origQty: "0.002",
   });
-  store.applyExecution({
+  store.applyOrderState({
     clientOrderId: "g1_B_L2_x",
     status: "FILLED",
     executedQty: "0.002",
     cummulativeQuoteQty: "109.90",
-    feeQuoteDelta: 0.1,
+  });
+  store.applyTrade({
+    symbol: "BTCUSDT",
+    tradeId: 1,
+    clientOrderId: "g1_B_L2_x",
+    feeAsset: "USDT",
+    feeRaw: 0.1,
+    feeQuote: 0.1,
+    feeBase: 0,
   });
   store.recordPendingNew({
     clientOrderId: "g1_S_L3_x",

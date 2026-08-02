@@ -20,12 +20,13 @@ import { loadConfigFile, loadCredentials, writeFileAtomic, type GridBotConfig } 
 import { BinanceRest, BinanceApiError, isWouldMatchError } from "./binanceRest.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { floorToStep } from "./exchangeFilters.js";
-import { GridStore, type OrderRow } from "./state.js";
+import { GridStore, ledgerEnvironment, type LedgerEnvironment, type OrderRow } from "./state.js";
 import { reconcile, formatReconcileReport, type ExchangeOrder, type ReconcileReport } from "./reconcile.js";
 import { runFlatten } from "./flatten.js";
 import { RiskMonitor } from "./risk.js";
 import { FileLogger } from "./logger.js";
 import type { DerivedRange } from "./scanner.js";
+import { FeeConverter } from "./feeConverter.js";
 
 const META_STATE = "rotationState";
 const META_PLAN = "rotationPlan";
@@ -106,6 +107,7 @@ export class DisposalPartial extends Error {
 
 export interface RotateDeps {
   store: GridStore;
+  environment: LedgerEnvironment;
   /** True while the engine's heartbeat is fresh — rotation must refuse. */
   heartbeatFresh: () => boolean;
   /** Inventory visible before flatten cancels its protective SELLs. */
@@ -114,7 +116,7 @@ export interface RotateDeps {
   cancelAllOpen: (symbol: string) => Promise<number>;
   reconcileOldSymbol: (symbol: string) => Promise<ReconcileReport>;
   /** Maker-only disposal; resolves when sold, throws on timeout. Never MARKET. */
-  disposeInventory: (symbol: string, qty: string) => Promise<void>;
+  disposeInventory: (symbol: string, qty: string, planId: string) => Promise<void>;
   writeConfigPatch: (p: { symbol: string; lowerBound: number; upperBound: number }) => void;
   out: (line: string) => void;
   nowFn?: () => number;
@@ -134,6 +136,7 @@ export function recordMissedSellCycles(
   store: GridStore,
   sellClientOrderIds: readonly string[],
   nowMs: number,
+  environment: LedgerEnvironment,
 ): MissedSellResult {
   let recorded = 0;
   let strandedQty = 0;
@@ -156,6 +159,8 @@ export function recordMissedSellCycles(
     const fees = unitFee * executedQty + row.feeQuote;
     const sellQuote = Number(row.cummulativeQuoteQty);
     store.recordCycle({
+      symbol: row.symbol,
+      environment,
       generation: row.generation,
       level: row.level,
       qty: row.executedQty,
@@ -211,13 +216,53 @@ export async function disposeInventoryCore(
   filters: SymbolFilters,
   ops: DisposalOps,
   out: (line: string) => void,
+  durability?: { store: GridStore; planId: string },
 ): Promise<void> {
   const now = ops.nowFn ?? Date.now;
   const target = Number(floorToStep(qty, filters.stepSize));
-  let totalExecuted = 0;
+  let totalExecuted = durability
+    ? durability.store
+        .disposalsForPlan(durability.planId)
+        .reduce((sum, row) => sum + Number(row.executedQty), 0)
+    : 0;
   const tickDecimals = Math.max(0, filters.tickSize.replace(/0+$/, "").split(".")[1]?.length ?? 0);
   const isDust = (remaining: number, bid: number): boolean =>
     remaining <= 0 || remaining * bid < Number(filters.minNotional);
+
+  const settle = async (clientOrderId: string): Promise<number> => {
+    for (let poll = 0; poll < 10; poll++) {
+      await ops.sleep(3000);
+      const o = await ops.queryOrder(symbol, clientOrderId);
+      if (o === null) continue;
+      durability?.store.updateDisposal(clientOrderId, o.status, o.executedQty, now());
+      if (o.status === "FILLED") return Number(o.executedQty);
+      if (o.status !== "NEW" && o.status !== "PARTIALLY_FILLED") return Number(o.executedQty);
+    }
+    await ops.cancelOrder(symbol, clientOrderId);
+    const final = await ops.queryOrder(symbol, clientOrderId);
+    if (final === null) {
+      if (durability) {
+        throw new Error(
+          `disposal ${clientOrderId} outcome remains unknown after query/cancel — refusing another order`,
+        );
+      }
+      return 0;
+    }
+    durability?.store.updateDisposal(clientOrderId, final.status, final.executedQty, now());
+    return Number(final.executedQty);
+  };
+
+  if (durability) {
+    for (const row of durability.store.disposalsForPlan(durability.planId)) {
+      if (row.status !== "PENDING_NEW" && row.status !== "NEW" && row.status !== "PARTIALLY_FILLED") {
+        continue;
+      }
+      await settle(row.clientOrderId);
+    }
+    totalExecuted = durability.store
+      .disposalsForPlan(durability.planId)
+      .reduce((sum, row) => sum + Number(row.executedQty), 0);
+  }
 
   for (let attempt = 1; attempt <= 4; attempt++) {
     const remaining = Number(floorToStep(target - totalExecuted, filters.stepSize));
@@ -232,39 +277,30 @@ export async function disposeInventoryCore(
     const remainingStr = floorToStep(remaining, filters.stepSize);
     const tick = Number(filters.tickSize);
     const price = (Math.ceil(bid / tick) * tick + tick).toFixed(tickDecimals);
-    const clientOrderId = `rotD${now().toString(36)}${attempt}`;
+    const priorAttempts = durability?.store.disposalsForPlan(durability.planId).length ?? 0;
+    const clientOrderId = `rotD${now().toString(36)}${attempt + priorAttempts}`;
+    durability?.store.recordPendingDisposal({
+      clientOrderId,
+      planId: durability.planId,
+      symbol,
+      qty: remainingStr,
+      price,
+      now: now(),
+    });
     try {
       await ops.placeMakerSell(symbol, remainingStr, price, clientOrderId);
     } catch (e) {
-      if (e instanceof WouldMatchDisposal) continue; // book moved; retry this same attempt slot
+      if (e instanceof WouldMatchDisposal) {
+        durability?.store.updateDisposal(clientOrderId, "REJECTED", "0", now());
+        continue;
+      }
       throw e;
     }
+    durability?.store.updateDisposal(clientOrderId, "NEW", "0", now());
     out(`disposal attempt ${attempt}: SELL ${remainingStr} @ ${price} (${clientOrderId})`);
 
-    let settledThisAttempt = false;
-    for (let poll = 0; poll < 10; poll++) {
-      await ops.sleep(3000);
-      const o = await ops.queryOrder(symbol, clientOrderId);
-      if (o === null) continue; // exchange doesn't know it yet/anymore — keep polling this window
-      if (o.status === "FILLED") {
-        totalExecuted += Number(o.executedQty);
-        settledThisAttempt = true;
-        break;
-      }
-      if (o.status !== "NEW" && o.status !== "PARTIALLY_FILLED") break; // terminal, not filled — fall through to reconcile below
-    }
-    if (settledThisAttempt) {
-      if (totalExecuted >= target) return;
-      continue;
-    }
-
-    // Not filled within the polling window: cancel, then ALWAYS verify the
-    // true terminal state — a cancel racing a fill must never be assumed
-    // either way (finding #4: -2011 previously meant "treat as filled").
-    await ops.cancelOrder(symbol, clientOrderId);
-    const final = await ops.queryOrder(symbol, clientOrderId);
-    if (final !== null) totalExecuted += Number(final.executedQty);
-    if (final !== null && final.status === "FILLED" && totalExecuted >= target) return;
+    totalExecuted += await settle(clientOrderId);
+    if (totalExecuted >= target) return;
   }
 
   const remainingQty = floorToStep(Math.max(0, target - totalExecuted), filters.stepSize);
@@ -351,7 +387,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
       );
     }
     const sells = report.missedFills.filter((m) => m.side === "SELL").map((m) => m.clientOrderId);
-    const missedSells = recordMissedSellCycles(store, sells, now());
+    const missedSells = recordMissedSellCycles(store, sells, now(), deps.environment);
     if (missedSells.recorded > 0)
       out(`recorded ${missedSells.recorded} cycle(s) from sell fills that landed while the bot was down`);
     if (missedSells.strandedQty > 0) {
@@ -393,7 +429,11 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
         );
       }
       try {
-        await deps.disposeInventory(plan.fromSymbol, plan.disposeQty);
+        await deps.disposeInventory(
+          plan.fromSymbol,
+          plan.disposeQty,
+          `${plan.createdAt}:${plan.fromSymbol}:${plan.toSymbol}`,
+        );
         out(`disposed ${plan.disposeQty} base maker-only on ${plan.fromSymbol}`);
       } catch (e) {
         if (e instanceof DisposalPartial) {
@@ -527,6 +567,7 @@ export function makeRotateDeps(opts: {
   const { rest, store, out } = opts;
   return {
     store,
+    environment: ledgerEnvironment(opts.config),
     heartbeatFresh:
       opts.heartbeatFresh ??
       (() => Date.now() - Number(store.getMeta("heartbeatTs") ?? "0") < HEARTBEAT_FRESH_MS),
@@ -536,23 +577,56 @@ export function makeRotateDeps(opts: {
     }),
     maxRotateInventoryQuote: opts.config.maxRotateInventoryQuote,
     cancelAllOpen: (symbol) => runFlatten({ rest, symbol, out }),
-    reconcileOldSymbol: (symbol) =>
-      reconcile(store, {
-        openOrders: async () =>
-          (await rest.signed("GET", "/api/v3/openOrders", { symbol })) as ExchangeOrder[],
-        queryOrder: async (clientOrderId) => {
-          try {
-            return (await rest.signed("GET", "/api/v3/order", {
-              symbol,
-              origClientOrderId: clientOrderId,
-            })) as ExchangeOrder;
-          } catch (e) {
-            if (e instanceof BinanceApiError && e.binanceCode === -2013) return null;
-            throw e;
-          }
+    reconcileOldSymbol: async (symbol) => {
+      const feeConverter = new FeeConverter({ rest, quoteAsset: opts.config.quoteAsset });
+      await feeConverter.refresh(["BNB"]);
+      return reconcile(
+        store,
+        {
+          openOrders: async () =>
+            (await rest.signed("GET", "/api/v3/openOrders", { symbol })) as ExchangeOrder[],
+          queryOrder: async (clientOrderId) => {
+            try {
+              return (await rest.signed("GET", "/api/v3/order", {
+                symbol,
+                origClientOrderId: clientOrderId,
+              })) as ExchangeOrder;
+            } catch (e) {
+              if (e instanceof BinanceApiError && e.binanceCode === -2013) return null;
+              throw e;
+            }
+          },
+          tradesForOrder: async (tradeSymbol, orderId) => {
+            const rows = (await rest.signed("GET", "/api/v3/myTrades", {
+              symbol: tradeSymbol,
+              orderId,
+            })) as {
+              id: number;
+              orderId: number;
+              price: string;
+              qty: string;
+              quoteQty: string;
+              commission: string;
+              commissionAsset: string | null;
+              time: number;
+            }[];
+            return rows.map((t) => ({
+              symbol: tradeSymbol,
+              orderId: t.orderId,
+              tradeId: t.id,
+              price: t.price,
+              qty: t.qty,
+              quoteQty: t.quoteQty,
+              commission: Number(t.commission),
+              commissionAsset: t.commissionAsset,
+              time: t.time,
+            }));
+          },
         },
-      }),
-    disposeInventory: async (symbol, qty) => {
+        { quoteAsset: opts.config.quoteAsset, feeRates: feeConverter },
+      );
+    },
+    disposeInventory: async (symbol, qty, planId) => {
       const info = (await rest.publicGet("/api/v3/exchangeInfo", { symbol })) as { symbols?: unknown[] };
       const filters = parseSymbolFilters(info.symbols?.[0]);
       const ops: DisposalOps = {
@@ -596,7 +670,7 @@ export function makeRotateDeps(opts: {
         },
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       };
-      await disposeInventoryCore(symbol, qty, filters, ops, out);
+      await disposeInventoryCore(symbol, qty, filters, ops, out, { store, planId });
     },
     writeConfigPatch: (p) => {
       const path = "gridbot.config.json";

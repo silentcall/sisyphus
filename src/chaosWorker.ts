@@ -141,21 +141,54 @@ async function main(): Promise<void> {
         // Full fill; on a BUY, chain the paired SELL like replace-on-fill does.
         const filled = exch.fill(target.clientOrderId, 1);
         await sleep(rnd() * 3); // crash window: filled on exchange, report not applied
-        store.applyExecution({
+        const fee = Number(filled.cummulativeQuoteQty) * 0.00075;
+        store.applyTrade({
+          symbol: filled.symbol,
+          tradeId: filled.orderId,
           clientOrderId: filled.clientOrderId,
-          status: "FILLED",
-          executedQty: filled.executedQty,
-          cummulativeQuoteQty: filled.cummulativeQuoteQty,
-          feeQuoteDelta: Number(filled.cummulativeQuoteQty) * 0.00075,
+          feeAsset: "USDT",
+          feeRaw: fee,
+          feeQuote: fee,
+          feeBase: 0,
         });
         const local = store.getOrder(filled.clientOrderId);
         if (local && local.side === "BUY" && local.level < MAX_LEVEL) {
+          store.applyOrderStateWithPendingPair(
+            {
+              clientOrderId: filled.clientOrderId,
+              status: "FILLED",
+              executedQty: filled.executedQty,
+              cummulativeQuoteQty: filled.cummulativeQuoteQty,
+            },
+            {
+              originClientOrderId: filled.clientOrderId,
+              symbol: local.symbol,
+              side: "SELL",
+              level: local.level + 1,
+              generation: local.generation,
+              qty: filled.executedQty,
+              costBasisQuote: Number(filled.cummulativeQuoteQty) + fee,
+              createdAt: Date.now(),
+            },
+          );
           await sleep(rnd() * 3);
           const sellId = await placeOrder("SELL", local.level + 1, filled.clientOrderId);
           store.setPair(filled.clientOrderId, sellId);
+          const pending = store
+            .pendingPairs(local.symbol)
+            .find((p) => p.originClientOrderId === filled.clientOrderId);
+          if (pending) store.removePendingPair(pending.id);
         } else if (local && local.side === "SELL") {
+          store.applyOrderState({
+            clientOrderId: filled.clientOrderId,
+            status: "FILLED",
+            executedQty: filled.executedQty,
+            cummulativeQuoteQty: filled.cummulativeQuoteQty,
+          });
           store.transaction(() => {
             store.recordCycle({
+              symbol: local.symbol,
+              environment: "testnet",
               generation: 1,
               level: local.level,
               qty: filled.executedQty,
@@ -172,7 +205,7 @@ async function main(): Promise<void> {
       } else if (roll < 0.85) {
         const part = exch.fill(target.clientOrderId, 0.5);
         await sleep(rnd() * 3);
-        store.applyExecution({
+        store.applyOrderState({
           clientOrderId: part.clientOrderId,
           status: "PARTIALLY_FILLED",
           executedQty: part.executedQty,
@@ -181,7 +214,7 @@ async function main(): Promise<void> {
       } else {
         const canceled = exch.cancel(target.clientOrderId);
         await sleep(rnd() * 3); // crash window: canceled on exchange, still open locally
-        store.applyExecution({
+        store.applyOrderState({
           clientOrderId: canceled.clientOrderId,
           status: "CANCELED",
           executedQty: canceled.executedQty,
