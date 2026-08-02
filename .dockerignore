@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+env/*.env
+*.db*
+backups/
+dist/
+node_modules/
+*.log
+.git/
+.agents/
+.codex/
+PLAN.md
+AUDIT-*.md
+CODEBASE_REVIEW.md

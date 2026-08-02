@@ -453,8 +453,28 @@ export function buildConfig(raw: unknown): GridBotConfig {
   });
 }
 
-/** Load gridbot.config.json (or another path), merge over defaults, validate, freeze. */
-export function loadConfigFile(path = "gridbot.config.json"): GridBotConfig {
+/** Deployment safety pin for the canary. The mutable volume config may say
+ * live; this image-level opt-in wins and the effective config is frozen. */
+export function applyTestnetOverride<T extends { useTestnet: boolean }>(
+  config: T,
+  env: Record<string, string | undefined> = process.env,
+): T {
+  const override = env["SISYPHUS_FORCE_TESTNET"];
+  if (override === undefined) return config;
+  if (override !== "true") {
+    throw new ConfigError(['SISYPHUS_FORCE_TESTNET must be exactly "true" when set']);
+  }
+  const effective = Object.freeze({ ...config, useTestnet: true }) as T;
+  if (!effective.useTestnet) throw new Error("testnet deployment override assertion failed");
+  return effective;
+}
+
+/** Load gridbot.config.json (or another path), merge over defaults, validate,
+ * freeze, and apply deployment safety overrides for every executable. */
+export function loadConfigFile(
+  path = "gridbot.config.json",
+  env: Record<string, string | undefined> = process.env,
+): GridBotConfig {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -470,7 +490,7 @@ export function loadConfigFile(path = "gridbot.config.json"): GridBotConfig {
   } catch (e) {
     throw new ConfigError([`config file ${path} is not valid JSON: ${(e as Error).message}`]);
   }
-  return buildConfig(parsed);
+  return applyTestnetOverride(buildConfig(parsed), env);
 }
 
 /**

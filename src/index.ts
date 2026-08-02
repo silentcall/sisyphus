@@ -92,6 +92,18 @@ export function resolveWebControlToken(
   return config.webControlEnabled ? validateControlToken(env["WEB_CONTROL_TOKEN"]) : null;
 }
 
+/** Loopback remains the secure default. Containers opt into all-interface
+ * binding explicitly; Docker still publishes the host port on loopback only. */
+export function resolveWebControlBindAddress(env: Record<string, string | undefined> = process.env): string {
+  const configured = env["WEB_CONTROL_BIND_ADDRESS"];
+  if (configured === undefined) return "127.0.0.1";
+  const address = configured.trim();
+  if (address === "") throw new ConfigError(["WEB_CONTROL_BIND_ADDRESS must not be empty"]);
+  return address;
+}
+
+export { applyTestnetOverride } from "./config.js";
+
 export const LIVE_WEB_CONTROL_WARNING =
   "WARNING: WEB CONTROL IS ENABLED FOR LIVE CAPITAL — confirm TLS, proxy rate limiting, firewall, " +
   "and source-IP forwarding before leaving this process unattended";
@@ -400,6 +412,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   const fingerprint = configFingerprint(config);
   const mode = config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE";
   log(`starting ${mode} ${config.symbol} — config fingerprint ${fingerprint}`);
+  if (process.env["SISYPHUS_FORCE_TESTNET"] === "true") {
+    log("deployment testnet override asserted — effective useTestnet=true");
+  }
   // 13.1: fees are the biggest lever we control 100% — nag until it's pulled.
   if (!config.shadowMode && config.feePctPerSide > 0.00075) {
     log(
@@ -832,6 +847,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   // ---- Optional web control (Section 21 wiring) ----
   if (controlToken !== null) {
+    const bindAddress = resolveWebControlBindAddress();
     const auth = new WebAuth({
       store,
       token: controlToken,
@@ -891,13 +907,13 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     });
     await new Promise<void>((resolvePromise, reject) => {
       controlServer!.once("error", reject);
-      controlServer!.listen(config.webControlPort, "127.0.0.1", () => {
+      controlServer!.listen(config.webControlPort, bindAddress, () => {
         controlServer!.off("error", reject);
         resolvePromise();
       });
     });
     controlServer.unref();
-    log(`web control listening on http://127.0.0.1:${config.webControlPort}`);
+    log(`web control listening on http://${bindAddress}:${config.webControlPort}`);
     if (!config.useTestnet && !config.shadowMode) {
       log(LIVE_WEB_CONTROL_WARNING);
       void alerts

@@ -1,0 +1,70 @@
+name: sisyphus
+
+services:
+  live:
+    build:
+      context: .
+      target: runtime
+    image: sisyphus:local
+    restart: on-failure
+    stop_grace_period: 20m
+    env_file:
+      - env/live.env
+    environment:
+      WEB_CONTROL_BIND_ADDRESS: "0.0.0.0"
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - sisyphus-live:/var/lib/sisyphus
+      - sisyphus-backups:/var/backups/sisyphus
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  canary:
+    build:
+      context: .
+      target: runtime
+    image: sisyphus:local
+    restart: on-failure
+    stop_grace_period: 20m
+    env_file:
+      - env/canary.env
+    environment:
+      WEB_CONTROL_BIND_ADDRESS: "0.0.0.0"
+      SISYPHUS_FORCE_TESTNET: "true"
+    ports:
+      - "127.0.0.1:8788:8787"
+    volumes:
+      - sisyphus-canary:/var/lib/sisyphus
+      - sisyphus-backups:/var/backups/sisyphus
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  sisyphus-live:
+  sisyphus-canary:
+  sisyphus-backups:

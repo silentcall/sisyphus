@@ -1265,3 +1265,57 @@ dependency). No API for third parties — operator-only remote control, not
 a public API. No relaxation of Section 7's key-security rules (spot-only,
 no-withdraw, IP-whitelist) — the web UI is a new way to reach the bot's
 own controls, not a new way to reach Binance.
+
+## Amendment 2026-08-02 — Docker Compose deployment
+
+This amendment amends 19.5 and 21.7. Docker Compose replaces systemd as the
+bot process supervisor and deploys separate live and testnet-canary instances
+from one image. State and writable configuration live on per-instance named
+volumes; SQLite state must never use a Windows/WSL host bind mount. The image
+uses a shared Debian-slim Node base for build and runtime so `better-sqlite3`
+is compiled against the runtime libc. The services run the application as a
+non-root user with a read-only root filesystem, dropped capabilities,
+`no-new-privileges`, bounded memory/PIDs/logs, tmpfs `/tmp`,
+`restart: on-failure`, and `stop_grace_period: 20m`.
+
+No Docker restart policy provides both clean-stop-stays-stopped and automatic
+start after host reboot. Therefore the process-level unit from 19.5/21.7 is
+retired, but a four-directive boot unit remains: it is ordered after Docker and
+time sync and runs `docker compose up -d`. Compose handles non-zero process
+restarts; the boot unit handles reboots. An explicit Compose stop exits cleanly
+and is not resurrected during ordinary operation.
+
+This loses the old process unit's journal identity/retention integration and
+its `SystemCallFilter`, kernel-tunable, namespace, and address-family controls.
+The container controls above are partial replacements, not equivalents. A
+20-minute Compose stop grace also does not override the host's Docker shutdown
+deadline and cannot protect against power loss; startup reconciliation remains
+the recovery authority.
+
+The canary is pinned in source as well as Compose: when
+`SISYPHUS_FORCE_TESTNET=true`, startup forces and asserts effective
+`useTestnet=true` even if mutable volume JSON says otherwise. The repository
+example config remains `useTestnet: true`. This does not amend Section 2.
+
+## Amendment 2026-08-02 — Tailscale-only web control
+
+This amendment amends 21.2 and 21.3a. The control plane is no longer reachable
+from the public internet. Tailscale Serve runs on the VPS host, terminates HTTPS
+for the tailnet DNS name, applies tailnet identity/access policy, and proxies to
+the Compose ports published on host loopback. Tailscale Funnel is forbidden.
+The Caddy/nginx, public firewall-port, proxy rate-limit, and fail2ban runbook is
+retired because its public-exposure premise no longer exists.
+
+All application controls remain: shared-token/session authentication, per-IP
+lockout, login alerts, CSRF header, server-side double confirmation, CSP and
+security headers, action throttling, and generic errors. Source still defaults
+the Node listener to `127.0.0.1`; containers deliberately opt into
+`WEB_CONTROL_BIND_ADDRESS=0.0.0.0`, while Docker restricts the host publication
+to `127.0.0.1`.
+
+Tailscale Serve's implementation sets `X-Forwarded-For` from the tailnet source
+address. The existing application trusts that header only from a loopback
+socket peer. The complete Serve → host-published port → Docker NAT → Node peer
+address and browser CSP/Secure/SameSite behavior must be verified on the real
+VPS before web control is enabled for live capital; documentation or source
+inspection alone is not acceptance evidence.

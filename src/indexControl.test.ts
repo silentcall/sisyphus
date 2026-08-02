@@ -5,9 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  applyTestnetOverride,
   LIVE_WEB_CONTROL_WARNING,
   prepareManualRotation,
   redactControlToken,
+  resolveWebControlBindAddress,
   resolveWebControlToken,
   rotationInventoryRefusal,
   rotationRefusalReason,
@@ -66,6 +68,28 @@ test("web control is silent when disabled and validates its token before startup
     /too short/,
   );
   assert.equal(resolveWebControlToken({ webControlEnabled: true }, { WEB_CONTROL_TOKEN: TOKEN }), TOKEN);
+});
+
+test("web control binds to loopback unless a non-loopback address is deliberately configured", () => {
+  assert.equal(resolveWebControlBindAddress({}), "127.0.0.1");
+  assert.equal(resolveWebControlBindAddress({ WEB_CONTROL_BIND_ADDRESS: "0.0.0.0" }), "0.0.0.0");
+  assert.throws(
+    () => resolveWebControlBindAddress({ WEB_CONTROL_BIND_ADDRESS: "  " }),
+    /WEB_CONTROL_BIND_ADDRESS must not be empty/,
+  );
+});
+
+test("the deployment testnet override makes a mutable live config unable to run live", () => {
+  const live = { useTestnet: false, symbol: "BTCUSDT" };
+  assert.equal(applyTestnetOverride(live, {}).useTestnet, false);
+  const forced = applyTestnetOverride(live, { SISYPHUS_FORCE_TESTNET: "true" });
+  assert.equal(forced.useTestnet, true);
+  assert.equal(live.useTestnet, false, "the parsed config object is not mutated");
+  assert.ok(Object.isFrozen(forced));
+  assert.throws(
+    () => applyTestnetOverride(live, { SISYPHUS_FORCE_TESTNET: "false" }),
+    /SISYPHUS_FORCE_TESTNET must be exactly "true"/,
+  );
 });
 
 test("the control token cannot appear in startup text, auth serialization, or event rows", async () => {

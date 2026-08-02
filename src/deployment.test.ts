@@ -5,51 +5,156 @@ import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
 
-test("the systemd unit isolates immutable code from its writable state", () => {
-  const unit = readFileSync(join(root, "scripts", "sisyphus.service"), "utf8");
-  for (const directive of [
-    "User=sisyphus",
-    "Group=sisyphus",
-    "WorkingDirectory=/var/lib/sisyphus",
-    "EnvironmentFile=/etc/sisyphus/env",
-    "NoNewPrivileges=true",
-    "PrivateDevices=true",
-    "ProtectSystem=strict",
-    "ProtectHome=true",
-    "ReadWritePaths=/var/lib/sisyphus",
-    "RestrictNamespaces=true",
-    "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
-    "SystemCallArchitectures=native",
-    "SystemCallFilter=@system-service",
-  ]) {
-    assert.match(unit, new RegExp(`^${directive}$`, "m"), directive);
+function read(path: string): string {
+  return readFileSync(join(root, path), "utf8");
+}
+
+function serviceBlock(compose: string, name: "live" | "canary"): string {
+  const marker = `  ${name}:\n`;
+  const start = compose.indexOf(marker);
+  assert.notEqual(start, -1, `${name} service exists`);
+  const boundary = /^(?: {2}[a-z][a-z0-9_-]*:|[a-z][a-z0-9_-]*:)\s*$/gm;
+  boundary.lastIndex = start + marker.length;
+  const next = boundary.exec(compose);
+  return compose.slice(start, next?.index ?? compose.length);
+}
+
+function graceSeconds(value: string): number {
+  const match = /^(\d+)(s|m|h)$/.exec(value);
+  assert.ok(match, `supported stop_grace_period: ${value}`);
+  const amount = Number(match[1]);
+  return amount * (match[2] === "h" ? 3600 : match[2] === "m" ? 60 : 1);
+}
+
+test("compose preserves the halt ladder and clean-stop restart semantics", () => {
+  const compose = read("compose.yaml");
+  for (const name of ["live", "canary"] as const) {
+    const block = serviceBlock(compose, name);
+    const grace = /^ {4}stop_grace_period:\s*([^\s#]+).*$/m.exec(block)?.[1];
+    assert.ok(grace, `${name} stop_grace_period exists`);
+    assert.ok(graceSeconds(grace) >= 10 + 30 + 60 + 120 + 300, `${name} covers the retry ladder`);
+    assert.match(block, /^ {4}restart:\s*["']?on-failure["']?\s*$/m, `${name} restart policy`);
+    assert.doesNotMatch(block, /^ {4}restart:\s*["']?(?:always|unless-stopped)["']?\s*$/m);
   }
-  assert.match(unit, /^ExecStart=\/usr\/bin\/node \/opt\/sisyphus\/dist\/index\.js$/m);
-  assert.doesNotMatch(unit, /^MemoryDenyWriteExecute=/m);
-  assert.doesNotMatch(unit, /^Environment=.*WEB_CONTROL_TOKEN/m, "the token belongs in EnvironmentFile");
 });
 
-test("the runbook documents every external layer and the forwarded-IP contract", () => {
-  const readme = readFileSync(join(root, "README.md"), "utf8");
+test("compose publishes control ports on host loopback and uses named state volumes", () => {
+  const compose = read("compose.yaml");
+  for (const [name, hostPort, containerPort, volume] of [
+    ["live", "8787", "8787", "sisyphus-live"],
+    ["canary", "8788", "8787", "sisyphus-canary"],
+  ] as const) {
+    const block = serviceBlock(compose, name);
+    assert.match(
+      block,
+      new RegExp(`127\\.0\\.0\\.1:${hostPort}:${containerPort}`),
+      `${name} host port is loopback-only`,
+    );
+    assert.match(block, new RegExp(`- ${volume}:/var/lib/sisyphus(?:\\s|$)`), `${name} named state volume`);
+    assert.doesNotMatch(
+      block,
+      /^\s*-\s*(?:\.?\.?\/|~\/|\/mnt\/|[A-Za-z]:)[^:]*:\/var\/lib\/sisyphus/m,
+      `${name} state must not be a host path`,
+    );
+  }
+});
+
+test("canary is source-pinned to testnet and container-only bind exposure is deliberate", () => {
+  const compose = read("compose.yaml");
+  const live = serviceBlock(compose, "live");
+  const canary = serviceBlock(compose, "canary");
+  for (const block of [live, canary]) {
+    assert.match(block, /WEB_CONTROL_BIND_ADDRESS:\s*["']?0\.0\.0\.0["']?/);
+  }
+  assert.match(canary, /SISYPHUS_FORCE_TESTNET:\s*["']?true["']?/);
+  assert.doesNotMatch(live, /SISYPHUS_FORCE_TESTNET/);
+});
+
+test("image build and bootstrap keep native modules compatible and seed the mounted state", () => {
+  const dockerfile = read("Dockerfile");
+  const entrypoint = read("scripts/docker-entrypoint.sh");
+  assert.match(dockerfile, /^FROM node:[^\s]+ AS base$/m);
+  assert.match(dockerfile, /^FROM base AS builder$/m);
+  assert.match(dockerfile, /^FROM base AS runtime$/m);
+  assert.match(dockerfile, /^ENTRYPOINT \[[^\n]+\]$/m, "exec-form ENTRYPOINT");
+  assert.match(dockerfile, /^CMD \["node", "\/opt\/sisyphus\/dist\/index\.js"\]$/m);
+  assert.match(dockerfile, /tini/);
+  assert.match(entrypoint, /\/opt\/sisyphus\/defaults\/gridbot\.config\.json/);
+  assert.match(entrypoint, /state_dir=\/var\/lib\/sisyphus/);
+  assert.match(entrypoint, /state_config=\$state_dir\/gridbot\.config\.json/);
+  assert.match(entrypoint, /chown/);
+  assert.match(entrypoint, /exec gosu sisyphus/);
+});
+
+test("backup destination is a different named volume from both protected state volumes", () => {
+  const compose = read("compose.yaml");
+  assert.match(compose, /^ {2}sisyphus-backups:\s*$/m);
+  for (const name of ["live", "canary"] as const) {
+    const block = serviceBlock(compose, name);
+    assert.match(block, /- sisyphus-backups:\/var\/backups\/sisyphus/);
+  }
+  const readme = read("README.md");
+  assert.match(readme, /docker compose exec -T live node .*--dir \/var\/backups\/sisyphus\/live/);
+  assert.match(readme, /docker compose exec -T canary node .*--dir \/var\/backups\/sisyphus\/canary/);
+});
+
+test("docker build context cannot contain credentials or mutable state", () => {
+  const ignore = read(".dockerignore");
+  for (const pattern of [
+    ".env",
+    ".env.*",
+    "env/*.env",
+    "*.db*",
+    "backups/",
+    "dist/",
+    "node_modules/",
+    "*.log",
+  ]) {
+    assert.ok(ignore.split(/\r?\n/).includes(pattern), pattern);
+  }
+});
+
+test("the boot unit has only four directives and delegates startup to compose", () => {
+  const unit = read("scripts/sisyphus.service");
+  const directives = unit
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith("["));
+  assert.deepEqual(directives, [
+    "After=docker.service time-sync.target",
+    "WorkingDirectory=/opt/sisyphus",
+    "ExecStart=/usr/bin/docker compose up -d",
+    "WantedBy=multi-user.target",
+  ]);
+});
+
+test("runbook records Tailscale-only access, staged deploys, backup/restore, and container costs", () => {
+  const readme = read("README.md");
   for (const required of [
-    "Exposing control of a trading process to the public internet",
-    "openssl rand -hex 32",
-    "Caddy (primary TLS proxy)",
-    "nginx alternative",
-    "fail2ban",
-    "ufw allow 443/tcp",
-    "X-Forwarded-For",
-    "appears to come from `127.0.0.1`",
-    "cannot start a stopped process",
-    "old SELLs remain at their original prices",
+    "tailscale serve https / http://127.0.0.1:8787",
+    "Tailscale Funnel must not be enabled",
+    "docker compose up -d --no-deps --force-recreate canary",
+    "docker compose up -d --no-deps --force-recreate live",
+    "stop_grace_period",
+    "host shutdown",
+    "journal",
+    "SystemCallFilter",
+    "docker compose cp",
   ]) {
     assert.ok(readme.includes(required), required);
   }
+  assert.doesNotMatch(readme, /Caddy \(primary TLS proxy\)|nginx alternative|fail2ban|ufw allow 443\/tcp/);
+});
+
+test("BUILD_SPEC records the Docker/systemd and Tailscale/public-proxy amendments", () => {
+  const spec = read("BUILD_SPEC.md");
+  assert.match(spec, /Amendment 2026-08-02 — Docker Compose deployment/);
+  assert.match(spec, /amends 19\.5 and 21\.7/);
+  assert.match(spec, /Amendment 2026-08-02 — Tailscale-only web control/);
+  assert.match(spec, /amends 21\.2 and 21\.3a/);
 });
 
 test("runtime dependency lock remains exactly the four authorized packages", () => {
-  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
-    dependencies: Record<string, string>;
-  };
+  const pkg = JSON.parse(read("package.json")) as { dependencies: Record<string, string> };
   assert.deepEqual(Object.keys(pkg.dependencies).sort(), ["better-sqlite3", "ink", "react", "ws"]);
 });

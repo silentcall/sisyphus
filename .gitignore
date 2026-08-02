@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+env/*.env
 
 # Local state (deploy-specific; keep the .example committed instead)
 gridbot.config.json

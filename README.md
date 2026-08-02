@@ -34,17 +34,22 @@ the first live fill and warns loudly on any mismatch.
 - Node.js ≥ 22
 - A Binance account (start on the [Spot Testnet](https://testnet.binance.vision) — the bot defaults to testnet and stays there until you explicitly flip it)
 
-## Remote web control — read the risk first
+## Remote web control — Tailscale only
 
-Exposing control of a trading process to the public internet can turn one
-stolen token, proxy mistake, or unpatched host into control of resting orders
-and configuration. Use a dedicated host, a spot-only/no-withdrawal/IP-allowlisted
-Binance key, and money you can lose entirely. If TLS, the proxy limiter,
-fail2ban, the firewall, or source-IP forwarding is not verified, leave
-`webControlEnabled` false.
+The control plane is private to the tailnet. There is no public reverse proxy
+and no public control port. Tailscale Funnel must not be enabled: Funnel is the
+public-internet product and would undo the security boundary this deployment
+depends on.
 
-The Node listener is always `127.0.0.1`; `webControlPort` defaults to `8787`.
-Both of these are required to enable it:
+The source default remains `127.0.0.1`. Docker deliberately sets
+`WEB_CONTROL_BIND_ADDRESS=0.0.0.0` inside each container because published-port
+traffic arrives on the container interface, then Compose restricts the host
+side to `127.0.0.1:8787` for live and `127.0.0.1:8788` for canary. Removing the
+host IP from either `ports` entry publishes the capital-control plane on every
+host interface and may bypass host firewall expectations.
+
+Enable web control in each volume's `gridbot.config.json`; the application port
+inside both containers stays `8787`:
 
 ```json
 {
@@ -54,121 +59,56 @@ Both of these are required to enable it:
 ```
 
 ```sh
-# Add this to the service EnvironmentFile, never to gridbot.config.json.
+# Put this in env/live.env or env/canary.env, never in gridbot.config.json.
 # openssl rand -hex 32 supplies 256 random bits (64 hex characters).
-sudo install -d -m 0700 /etc/sisyphus
-sudo sh -c 'umask 077; printf "WEB_CONTROL_TOKEN=%s\n" "$(openssl rand -hex 32)" >> /etc/sisyphus/env'
-sudo chmod 0600 /etc/sisyphus/env
+umask 077
+openssl rand -hex 32
+# Add WEB_CONTROL_TOKEN=<the output> to the selected env file; chmod 0600 it.
 ```
 
 Enabling the flag without a token, or with a token shorter than 32 characters,
-refuses startup before any exchange call or order placement. To rotate the
-token, stop the service, replace only its `WEB_CONTROL_TOKEN` line with a new
-`openssl rand -hex 32` value, delete existing sessions with `sqlite3
-/var/lib/sisyphus/gridbot.db 'DELETE FROM web_sessions;'` (use the shadow DB if
-that is the active mode), then start the service. This logs every client out;
-restarting with only a new token does not invalidate an already-issued session.
-
-### Caddy (primary TLS proxy)
-
-Stock Caddy provides automatic HTTPS and safe `X-Forwarded-*` handling, but its
-standard distribution has no rate-limit handler. Install a maintained,
-version-pinned build containing
-[`github.com/mholt/caddy-ratelimit`](https://github.com/mholt/caddy-ratelimit),
-then use:
-
-```caddyfile
-control.example.com {
-    log {
-        output file /var/log/caddy/sisyphus-access.json
-        format json
-    }
-
-    rate_limit {
-        zone login {
-            match {
-                path /api/login
-                method POST
-            }
-            key {remote_host}
-            events 5
-            window 15m
-        }
-        zone per_ip {
-            key {remote_host}
-            events 60
-            window 1m
-        }
-    }
-
-    reverse_proxy 127.0.0.1:8787
-}
-```
-
-Caddy terminates TLS and, when it is the internet-facing first proxy, discards
-spoofed incoming forwarded values before setting `X-Forwarded-For`. If a CDN or
-load balancer is added, configure Caddy's `trusted_proxies` and
-`trusted_proxies_strict`; never trust all source ranges.
-
-### nginx alternative
-
-Define the zone once in the `http` block, then apply it to the TLS server. Use
-`$remote_addr`, not `$proxy_add_x_forwarded_for`: Node trusts the rightmost
-forwarded address from its loopback peer, so nginx must replace an
-attacker-supplied header rather than append to it.
-
-```nginx
-limit_req_zone $binary_remote_addr zone=sisyphus:10m rate=1r/s;
-
-server {
-    listen 443 ssl http2;
-    server_name control.example.com;
-    ssl_certificate /etc/letsencrypt/live/control.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/control.example.com/privkey.pem;
-
-    location / {
-        limit_req zone=sisyphus burst=10 nodelay;
-        limit_req_status 429;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_pass http://127.0.0.1:8787;
-    }
-}
-```
-
-This forwarded-IP contract is load-bearing. Without `X-Forwarded-For`, every
-login appears to come from `127.0.0.1`, so one attacker can trigger the shared
-application lockout and lock out the operator. If a direct non-loopback client
-somehow reaches Node, its forwarded header is ignored.
-
-Add fail2ban as an independent layer. For nginx, enable its shipped
-`nginx-limit-req` jail. For Caddy, point a local filter at
-`/var/log/caddy/sisyphus-access.json`, match repeated 401/429 responses by
-`remote_ip`, and verify the filter against a real log with `fail2ban-regex`
-before enabling the jail. Five failures in 15 minutes and a one-hour ban is a
-reasonable starting policy; tune only from observed false positives.
-
-Finally expose the proxy and nothing else. Provision certificates using a
-443/TLS-ALPN or DNS challenge so port 80 need not stay public:
+refuses startup before exchange setup. On the VPS host, configure private HTTPS
+Serve. In current Tailscale CLI syntax these are background mappings; the first
+is the topology `tailscale serve https / http://127.0.0.1:8787`:
 
 ```sh
-sudo ufw default deny incoming
-sudo ufw allow from 203.0.113.10 to any port 22 proto tcp  # replace with the management IP
-sudo ufw allow 443/tcp
-sudo ufw deny 8787/tcp
-sudo ufw enable
-sudo ss -ltnp | grep 8787   # must say 127.0.0.1:8787, never 0.0.0.0
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8787
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8788
+tailscale serve status
 ```
+
+Use `https://<host>.<tailnet>.ts.net/` for live and port `8443` for canary.
+Serve terminates TLS with the tailnet certificate, so the browser can accept
+the application's `Secure`, `HttpOnly`, `SameSite=Strict` session cookie.
+Tailnet access policy remains the outer authorization layer; the application
+token and all existing lockout, CSRF, double-confirm, CSP, and security-header
+defences remain enabled.
+
+The forwarded-IP contract is load-bearing. Current Tailscale source sets
+`X-Forwarded-For` to the tailnet client's address. `clientIp()` trusts it only
+when Node's socket peer is loopback. Docker's host-port forwarding is the last
+hop, and this repository's sandbox cannot run Docker or Tailscale to prove what
+peer Node observes. Before enabling live web control, perform this VPS check:
+
+1. Log in once from a tailnet laptop and once from a tailnet phone. Confirm the
+   Telegram new-session alerts show their two distinct tailnet IPs, not one
+   Docker bridge/gateway address. If they collapse to one address, leave web
+   control disabled; per-IP lockout is not working as designed.
+2. In browser developer tools, confirm the session cookie is `Secure`,
+   `HttpOnly`, and `SameSite=Strict`, and is sent on the next HTTPS request.
+3. Confirm every response retains the application's CSP and other security
+   headers, and a state-changing request without `X-Requested-With` is rejected.
+4. Run `tailscale serve status` and confirm it says tailnet-only. Never run
+   `tailscale funnel`; if Funnel is present, disable it before proceeding.
 
 The web UI cannot go live, change symbol without the crash-safe rotation
 machine, authorize inventory disposal, toggle Stage B, or disable the regime
 gate or risk limits. It also cannot start a stopped process: remote start is
-systemd's job (`systemctl start sisyphus`). Grid geometry is staged for the
-next restart only. A stage is refused if the current price would fail startup,
-if a pending replacement exists, or if a previous-generation SELL still
-rests. On a permitted geometry restart, old BUYs are cancelled and re-placed;
-old SELLs remain at their original prices until filled.
+an operator action (`docker compose up -d --no-deps live`). Grid geometry is
+staged for the next restart only. A stage is refused if the current price would
+fail startup, if a pending replacement exists, or if a previous-generation
+SELL still rests. On a permitted geometry restart, old BUYs are cancelled and
+re-placed; old SELLs remain at their original prices until filled.
 
 ## Creating your API key (read this before anything else)
 
@@ -224,6 +164,90 @@ Validation refuses to start (listing _all_ problems at once) if, among other thi
 
 At startup the bot logs a 12-character **config fingerprint** so every run is attributable to an exact configuration. `useTestnet` defaults to `true`; going live is an explicit, deliberate edit.
 
+## Docker deployment on the VPS
+
+Docker Compose runs two isolated instances from the same image. Mutable state
+and writable config live in named volumes; code and the root filesystem are
+read-only. The image builds `better-sqlite3` against the same Debian/Node base
+used at runtime, starts through an init for signal forwarding and child
+reaping, and drops to the non-root `sisyphus` account after the entrypoint has
+fixed fresh-volume ownership and seeded the example config from
+`/opt/sisyphus/defaults` (outside the mount).
+
+Create the credential files on the VPS. They are git-ignored, excluded from
+the Docker build context, and must stay mode 0600:
+
+```sh
+mkdir -p env
+cp .env.example env/live.env
+cp .env.example env/canary.env
+chmod 0600 env/live.env env/canary.env
+# Edit each file with that instance's Binance and Telegram credentials and
+# WEB_CONTROL_TOKEN. Do not put secrets under compose.yaml environment:.
+```
+
+Build and start once. The first entrypoint run seeds each named volume; the
+example bounds are intentionally invalid, so stop the services, copy each
+config out, set real bounds, and copy it back. Keep `useTestnet: true` while
+the promotion gates require it. The canary has a separate source-level
+`SISYPHUS_FORCE_TESTNET=true` pin and cannot become live even if its mutable
+JSON is edited incorrectly.
+
+```sh
+docker compose build
+docker compose up -d
+docker compose stop
+docker compose cp live:/var/lib/sisyphus/gridbot.config.json ./live.config.json
+docker compose cp canary:/var/lib/sisyphus/gridbot.config.json ./canary.config.json
+# Edit bounds and other instance-specific settings. Both internal web ports remain 8787.
+docker compose cp ./live.config.json live:/var/lib/sisyphus/gridbot.config.json
+docker compose cp ./canary.config.json canary:/var/lib/sisyphus/gridbot.config.json
+docker compose up -d
+docker compose logs -f canary
+```
+
+The host mappings are live `127.0.0.1:8787 -> container:8787` and canary
+`127.0.0.1:8788 -> container:8787`. Never shorten either mapping to
+`8787:8787`/`8788:8787`; that publishes on all host interfaces.
+
+### Canary-first deployment ritual
+
+Building does not change a running container, and `docker compose restart`
+would restart the old image. Deploy with these exact commands:
+
+```sh
+git pull
+docker compose build
+docker compose up -d --no-deps --force-recreate canary
+docker compose logs -f canary
+# Watch startup reconciliation, testnet assertion, web checks, and the chosen soak window.
+docker compose up -d --no-deps --force-recreate live
+docker compose logs -f live
+```
+
+Live changes only at the final explicit command. `restart: on-failure` means a
+clean operator stop stays stopped. At boot, install `scripts/sisyphus.service`;
+its only job is to run `docker compose up -d` after Docker and time sync:
+
+```sh
+sudo cp scripts/sisyphus.service /etc/systemd/system/sisyphus.service
+sudo systemctl daemon-reload
+sudo systemctl enable sisyphus.service
+sudo systemctl start sisyphus.service
+```
+
+Both services use `stop_grace_period: 20m`, covering the 10+30+60+120+300 s
+halt retry ladder plus network timeouts for an explicit Compose stop. It does
+not guarantee 20 minutes during host shutdown: the Docker daemon and system
+manager have their own host shutdown deadline, and power loss has none.
+Startup reconciliation remains the real recovery guarantee.
+
+Containerisation also costs the old unit's journal identity/retention and its
+`SystemCallFilter`, kernel-tunable, namespace, and address-family controls.
+Compose recovers part of that posture with a read-only root filesystem,
+capability drop, `no-new-privileges`, memory/PID limits, tmpfs `/tmp`, and
+capped JSON logs, but these are not identical controls.
+
 ## Running
 
 ```sh
@@ -251,7 +275,7 @@ npm run backtest   # replay historical 1m klines through the same variants
 npm run advise     # pair + position-size recommendation with historical
                    # evidence (-- --balance 1000 --riskPct 12); see below
 npm run backup     # snapshot gridbot.db to backups/ and prune old snapshots
-                   # (run it from cron, not by hand — see Backup and restore)
+                   # (local runs only; VPS cron uses docker compose exec)
 npm run digest     # weekly KPI digest to Telegram (cron; -- --force to
                    # re-send inside the same week)
 npm test           # unit tests + chaos suite
@@ -360,45 +384,41 @@ completed cycle, banked profit, the rotation state machine's position. The
 exchange knows about resting orders; it does not know your PnL history. Losing
 this file loses that.
 
-`npm run backup` takes a snapshot through SQLite's online backup API, so it is
-safe to run while the bot is trading — the copy is a consistent point in time,
-not a half-written file. Each snapshot is verified (integrity check plus a read
-of the tables a restore depends on) before old ones are pruned; a snapshot that
-fails verification is deleted and nothing else is touched.
+The `sisyphus-live` and `sisyphus-canary` volumes contain the protected state.
+Backups go to the separate `sisyphus-backups` named volume, mounted at
+`/var/backups/sisyphus`; they are never written into the volume they protect.
+The existing online SQLite backup stays safe while trading, verifies each
+snapshot before retention, and keeps 14 daily plus 4 weekly snapshots.
 
-Snapshots land in `backups/` as `gridbot-YYYYMMDD-HHMMSS.db` (UTC). Retention
-keeps **14 daily + 4 weekly** — the weeklies are chosen from snapshots older
-than the oldest kept daily, so history reaches back about six weeks. Files the
-tool did not write are never deleted.
-
-**Schedule it from cron, not from the bot.** A backup that fails or fills the
-disk must not be able to take the trading process down with it:
+Schedule host cron to execute a separate Node process in each running
+container. The destination subdirectories keep the two histories distinct:
 
 ```sh
 crontab -e
-# 03:17 daily — off the hour, so it doesn't collide with everything else
-17 3 * * * cd /path/to/sisyphus && /usr/bin/npm run backup >> backup.log 2>&1
+# Off the hour; host logs are outside every protected state volume.
+17 3 * * * cd /opt/sisyphus && /usr/bin/docker compose exec -T live node /opt/sisyphus/dist/backup.js --db /var/lib/sisyphus/gridbot.db --dir /var/backups/sisyphus/live >> /var/log/sisyphus-backup.log 2>&1
+27 3 * * * cd /opt/sisyphus && /usr/bin/docker compose exec -T canary node /opt/sisyphus/dist/backup.js --db /var/lib/sisyphus/gridbot.db --dir /var/backups/sisyphus/canary >> /var/log/sisyphus-backup.log 2>&1
 ```
 
-**Restore runbook** (rehearse this once before you trade real money — an
-unrehearsed restore is a guess):
+If a deliberately stopped container should still be backed up, use a separate
+`docker compose run --rm --no-deps` maintenance invocation instead of starting
+the bot. A failed `exec` is visible in the host cron log; it never changes the
+trading process's exit policy.
 
-1. **Stop the bot.** `q` in the dashboard, or stop the service. Confirm no
-   process is running: `pgrep -af "dist/index.js"`. Restoring under a live
-   process corrupts both copies.
-2. **Keep what's there.** `mv gridbot.db gridbot.db.before-restore` — never
-   overwrite the current state, however broken it looks; it may hold rows the
-   snapshot predates.
-3. **Copy the snapshot into place.** `cp backups/gridbot-20260731-031700.db
-gridbot.db`. Also remove any stale `gridbot.db-wal` / `gridbot.db-shm`
-   left behind by the old file — they belong to the database you just moved.
-4. **Verify before trading.** `npm run report` — it should print the cycle and
-   PnL history up to the snapshot's timestamp. If it errors, stop: restore a
-   different snapshot rather than starting on a database you cannot read.
-5. **Restart.** `npm run bot`. Startup reconciles the restored database against
-   the exchange, so any orders placed after the snapshot are detected and
-   adopted or reported. A mismatch it cannot repair mechanically prints a diff
-   and refuses to trade — that refusal is the system working.
+Restore one service at a time, and rehearse this before live trading:
+
+1. `docker compose stop live` and confirm `docker compose ps live` is stopped.
+2. Preserve the current DB outside the volume:
+   `mkdir -p restore && docker compose cp live:/var/lib/sisyphus/gridbot.db ./restore/live.before-restore.db`.
+3. Export the chosen snapshot:
+   `docker compose cp live:/var/backups/sisyphus/live/gridbot-YYYYMMDD-HHMMSS.db ./restore/gridbot.db`.
+4. Copy it into the stopped state volume:
+   `docker compose cp ./restore/gridbot.db live:/var/lib/sisyphus/gridbot.db`.
+5. Remove only the restored DB's stale sidecars:
+   `docker compose run --rm --no-deps --entrypoint sh live -c 'rm -f /var/lib/sisyphus/gridbot.db-wal /var/lib/sisyphus/gridbot.db-shm'`.
+6. Verify without starting the engine:
+   `docker compose run --rm --no-deps --entrypoint node live /opt/sisyphus/dist/report.js`.
+7. `docker compose up -d --no-deps live`, then inspect startup reconciliation.
 
 The gap between the snapshot and the failure is real: cycles completed after
 the last backup are not in the restored ledger. Reconciliation recovers the
@@ -407,64 +427,16 @@ existed in the lost file. That is the argument for a daily cadence.
 
 ## Surviving a reboot
 
-`npm run bot:supervised` restarts the bot after a crash or a hard halt — but
-only while its own shell is alive. Nothing brings it back after a power cut or
-a host reboot, and a bot that is not running is a bot that is not reconciling,
-not alerting, and not watching the orders still resting on the exchange.
+Compose owns crash recovery with `restart: on-failure`; the four-directive
+systemd unit owns boot recovery with `docker compose up -d`. This split is
+intentional: an explicit clean Compose stop stays stopped during normal
+operation, while a host boot brings both declared services up. Stopping the
+boot unit itself does not stop containers.
 
-**systemd (preferred)** — the hardened template at
-[`scripts/sisyphus.service`](scripts/sisyphus.service) runs immutable built
-code from `/opt/sisyphus` as a dedicated `sisyphus` account. Config, SQLite,
-logs, and backups live in the only writable tree, `/var/lib/sisyphus`; secrets
-live in `/etc/sisyphus/env` at mode 0600.
-
-```sh
-sudo useradd --system --home-dir /var/lib/sisyphus --create-home \
-  --shell /usr/sbin/nologin sisyphus
-npm ci
-npm test
-sudo install -d -o root -g root -m 0755 /opt/sisyphus
-sudo rsync -a --delete dist web node_modules /opt/sisyphus/
-sudo install -o sisyphus -g sisyphus -m 0600 gridbot.config.json \
-  /var/lib/sisyphus/gridbot.config.json
-sudo install -d -o root -g root -m 0700 /etc/sisyphus
-sudo install -o root -g root -m 0600 /path/to/prepared-env /etc/sisyphus/env
-sudo cp scripts/sisyphus.service /etc/systemd/system/sisyphus.service
-sudo systemctl daemon-reload
-sudo systemd-analyze verify /etc/systemd/system/sisyphus.service
-sudo systemctl enable --now sisyphus
-systemctl status sisyphus
-journalctl -u sisyphus -f      # live log
-sudo systemctl stop sisyphus   # graceful stop (resting orders are LEFT — see below)
-```
-
-The prepared env file contains the same credential names as `.env`, plus
-`WEB_CONTROL_TOKEN` when enabled; it must contain plain `NAME=value` lines and
-must never be committed. The unit runs the already-built artifact directly,
-restarts only on failure, and waits for network/time sync because Binance
-rejects signed requests whose clock has drifted. `ProtectSystem=strict`,
-`ProtectHome=true`, private devices/namespaces, an address-family allowlist,
-and `SystemCallFilter=@system-service` contain the process. The whole state
-directory is writable because atomic config replacement renames a temporary
-file inside that directory.
-
-**cron alternative**, where systemd isn't available:
-
-```sh
-crontab -e
-@reboot cd /path/to/sisyphus && /usr/bin/npm run bot:supervised >> boot.log 2>&1
-```
-
-The systemd unit expects a system-wide Node >=22 at `/usr/bin/node`; change
-`ExecStart` only after checking `command -v node`, then rerun
-`systemd-analyze verify`. Cron commands still need absolute executable and
-application paths — cron does no interactive-shell PATH setup.
-
-Either way: stopping the service does **not** cancel resting orders — that is
-the same deliberate behaviour as pressing `q`. To leave the exchange flat, run
-`npm run flatten` before stopping. And after any unexpected restart, check the
-startup reconciliation in `gridbot.log`: it is what proves the local database
-and the exchange still agree.
+A normal `docker compose stop live` leaves resting orders on the exchange,
+matching the `q` behavior. Use the separately reviewed flatten procedure before
+stopping if the exchange must be cleared. After every reboot or unexpected
+restart, inspect `docker compose logs` for successful reconciliation.
 
 ## Weekly KPI digest
 
@@ -479,7 +451,7 @@ orders and touches no config. Schedule it next to the backup:
 
 ```sh
 # Mondays 08:05 — the week's numbers, before the week's decisions
-5 8 * * 1 cd /path/to/sisyphus && /usr/bin/npm run digest >> digest.log 2>&1
+5 8 * * 1 cd /opt/sisyphus && /usr/bin/docker compose exec -T live node /opt/sisyphus/dist/weeklyDigest.js >> /var/log/sisyphus-digest.log 2>&1
 ```
 
 A once-a-week guard lives in the database, so a cron that fires twice sends
@@ -495,7 +467,7 @@ finding from catching none of the ones it did.
 ## Security posture
 
 - Credentials via environment variables only — never logged, never stored in the database, never in error messages.
-- The optional web control is off by default, binds only to `127.0.0.1`, and requires the TLS proxy, rate limit, fail2ban, firewall, and token controls documented above. With `webControlEnabled: false`, there is no inbound listener; Telegram remains outbound-only.
+- The optional web control is off by default. Source binds to `127.0.0.1` unless the container explicitly opts into `0.0.0.0`; Compose publishes only host loopback and Tailscale Serve is the only remote path. Funnel is forbidden. With `webControlEnabled: false`, there is no inbound listener; Telegram remains outbound-only.
 - Exactly four pinned runtime dependencies (`better-sqlite3`, `ink`, `react`, `ws`), lockfile committed, `npm audit` run locally. No third-party Binance wrapper — signing is done directly with `node:crypto`.
 - Market data is trusted only from Binance's own endpoints and streams. No third-party feeds, no webhooks, no signal inputs.
 

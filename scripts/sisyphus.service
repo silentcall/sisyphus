@@ -1,66 +1,7 @@
-# Hardened systemd unit for Sisyphus (BUILD_SPEC.md 21.7, step 45).
-#
-# Deployment is split deliberately: immutable code under /opt/sisyphus,
-# mutable config/state under /var/lib/sisyphus, and credentials plus the web
-# token in /etc/sisyphus/env (0600). ProtectHome=true is then honest rather
-# than a setting that quietly hides the application it is meant to protect.
-
 [Unit]
-Description=Sisyphus grid trading bot
-Documentation=https://github.com/silentcall/sisyphus
-After=network-online.target time-sync.target
-Wants=network-online.target
-
+After=docker.service time-sync.target
 [Service]
-Type=simple
-User=sisyphus
-Group=sisyphus
-WorkingDirectory=/var/lib/sisyphus
-# Install a system-wide Node >=22 here. The unit never builds in production:
-# code stays read-only, and the exact artifact tested before deploy is run.
-ExecStart=/usr/bin/node /opt/sisyphus/dist/index.js
-EnvironmentFile=/etc/sisyphus/env
-
-# The bot's own clean stop exits 0 and must stay stopped. Faults restart after
-# a full startup/reconciliation sequence; an operator stop does not respawn.
-Restart=on-failure
-RestartSec=30
-SuccessExitStatus=0
-KillSignal=SIGINT
-# A stop during halt cleanup waits for cancel-all retries to finish. Killing it
-# early can leave live orders on the exchange, so cover the retry ladder and
-# each attempt's network timeouts with headroom.
-TimeoutStopSec=20min
-
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=sisyphus
-UMask=0077
-
-# StateDirectory creates /var/lib/sisyphus owned by the dedicated account.
-# Config lives here too: atomic config replacement renames within its parent,
-# so allowing only the file would make every confirmed web edit fail.
-StateDirectory=sisyphus
-ReadWritePaths=/var/lib/sisyphus
-
-NoNewPrivileges=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictNamespaces=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-RestrictSUIDSGID=true
-RestrictRealtime=true
-LockPersonality=true
-
-# MemoryDenyWriteExecute is intentionally absent: it is incompatible with the
-# Node runtime as tested, so enabling it would turn hardening into an outage.
-
+WorkingDirectory=/opt/sisyphus
+ExecStart=/usr/bin/docker compose up -d
 [Install]
 WantedBy=multi-user.target
