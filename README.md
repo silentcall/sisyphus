@@ -29,6 +29,10 @@ slightly overstated until it's addressed. Separately, the bot cross-checks the
 BNB discount configuration (`feePctPerSide`) against the actual fee asset on
 the first live fill and warns loudly on any mismatch.
 
+**New here?** [SETUP.md](SETUP.md) is a linear walkthrough from a bare
+Windows 11 + WSL2 machine to a running bot, then on to the VPS. This file is
+the reference; that one is the order to do things in.
+
 ## Requirements
 
 - Node.js ≥ 22
