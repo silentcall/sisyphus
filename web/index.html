@@ -143,10 +143,14 @@
         </form>
 
         <div class="control-row">
+          <button id="restart" class="button" type="button">Restart the engine</button>
           <button id="stop" class="button" type="button">Stop the engine</button>
           <button id="kill" class="button button-alarm" type="button">Halt and cancel all orders</button>
         </div>
-        <p class="control-note">Stopping leaves resting orders on the exchange. Halting cancels them.</p>
+        <p class="control-note">
+          Restarting applies staged config changes and comes back on its own. Stopping stays down until you
+          start it from the host. Both leave resting orders on the exchange; halting cancels them.
+        </p>
       </section>
 
       <p id="panel-error" class="notice notice-alarm" role="alert" hidden></p>

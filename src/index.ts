@@ -131,6 +131,19 @@ export const LIVE_WEB_CONTROL_WARNING =
   "WARNING: WEB CONTROL IS ENABLED FOR LIVE CAPITAL — confirm TLS, proxy rate limiting, firewall, " +
   "and source-IP forwarding before leaving this process unattended";
 
+/**
+ * The exit code a web-requested restart uses.
+ *
+ * There is no "start" button and there cannot be one: the control server runs
+ * inside this process, so a stopped bot has nothing left listening. Restart
+ * instead reuses the supervisor that is already watching — Docker's
+ * `restart: on-failure` and run-forever.sh both respawn on a non-zero exit and
+ * both treat 0 as "the operator meant it". So restart is a normal clean stop
+ * that exits non-zero on purpose. 75 is EX_TEMPFAIL, and being distinct from 1
+ * keeps a requested restart legible against a genuine crash in the logs.
+ */
+export const RESTART_EXIT_CODE = 75;
+
 export function stopQueuedMessage(reason: string): string {
   return `${reason}: stop queued — finishing halt cleanup first (cancelling orders); the bot will exit when it completes`;
 }
@@ -769,20 +782,35 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     },
     resolveRotation,
     haltCleanupPending: () => engine.haltCleanupPending,
-    stop: (reason) => {
+    stop: (reason, restart) => {
       onEvent("shutdown", reason);
+      // Tearing down sockets makes their in-flight promises reject, and those
+      // rejections land AFTER the store is closed. The running handler would
+      // answer one by calling engine.haltNow(), which writes meta to a closed
+      // database, throws, and takes the process down with a non-zero exit —
+      // turning a deliberate stop into a supervisor respawn. There is nothing
+      // left to halt at this point, so record it and let the exit stand.
+      currentUnhandled = (e) => {
+        logger.line("shutdown", `late rejection after teardown: ${(e as Error)?.message ?? String(e)}`);
+      };
       stopAll();
       store.close();
       console.log(
         `\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`,
       );
+      if (restart) {
+        console.log(
+          `[gridbot] exiting ${RESTART_EXIT_CODE} so the supervisor restarts this process; ` +
+            `startup will reconcile against the orders still resting`,
+        );
+      }
       // Let closed streams and the flushed HTTP response drain naturally.
-      process.exitCode = 0;
+      process.exitCode = restart ? RESTART_EXIT_CODE : 0;
     },
   });
 
-  const requestStop = (reason: string): void => {
-    if (!transitions.requestStop(reason)) {
+  const requestStop = (reason: string, restart = false): void => {
+    if (!transitions.requestStop(reason, restart)) {
       onEvent(
         "shutdown",
         transitions.stopQueued
@@ -900,6 +928,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           await cleanup;
         },
         stop: requestStop,
+        restart: (reason) => requestStop(reason, true),
         requestRotation: (req): RotationRequestResult => {
           const inventoryRefusal = rotationInventoryRefusal(
             risk.unrealized(0).costQuote,

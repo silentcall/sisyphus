@@ -31,6 +31,7 @@ const CONTROL_ROUTES: Readonly<Record<string, ControlAction>> = Object.freeze({
   "/api/control/config": "config",
   "/api/control/kill": "kill",
   "/api/control/stop": "stop",
+  "/api/control/restart": "restart",
   "/api/control/rotate": "rotate",
 });
 

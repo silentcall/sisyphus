@@ -363,12 +363,11 @@ async function runPending() {
     return;
   }
   closeConfirm();
-  notice(
-    $("panel-error"),
-    action === "config"
-      ? "Config staged. Restart the bot for it to take effect."
-      : "Done. Watch the log below.",
-  );
+  const done = {
+    config: "Config staged. Restart the engine for it to take effect.",
+    restart: "Restarting. This page reconnects on its own once the engine is back.",
+  };
+  notice($("panel-error"), done[action] ?? "Done. Watch the log below.");
   $("panel-error").className = "notice notice-ok";
   await refresh();
 }
@@ -500,6 +499,10 @@ $("config-form").addEventListener("submit", async (e) => {
 
 $("stop").addEventListener("click", () => {
   void control("stop");
+});
+
+$("restart").addEventListener("click", () => {
+  void control("restart");
 });
 
 $("kill").addEventListener("click", () => {

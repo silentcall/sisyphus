@@ -537,6 +537,7 @@ function controlDeps(store: GridStore, sink: { killed: string[]; rotations: unkn
       sink.killed.push(r);
     },
     stop: () => {},
+    restart: () => {},
     requestRotation: (r) => ({ ok: true, handoff: () => sink.rotations.push(r) }),
     alert: async () => true,
     limiter: new ActionLimiter(),
@@ -642,6 +643,52 @@ test("stop flushes a complete response before invoking process teardown", async 
     assert.equal(second.status, 200);
     assert.equal(await second.text(), JSON.stringify({ ok: true, stopping: true }));
     assert.equal(stopped, 1, "teardown runs from res.end's completion callback");
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
+test("restart is a separate two-step action that never routes through stop", async () => {
+  const sink = { killed: [] as string[], rotations: [] as unknown[] };
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-")), "test.db"));
+  const control = controlDeps(store, sink);
+  let stopped = 0;
+  let restarted = 0;
+  control.stop = () => {
+    stopped += 1;
+  };
+  control.restart = () => {
+    restarted += 1;
+  };
+  const d = deps({ store, control });
+  const { call, close } = await serve(d);
+  try {
+    const cookie = await loginCookie(call);
+    const post = (body: unknown): Promise<Response> =>
+      call("/api/control/restart", {
+        method: "POST",
+        headers: { ...csrf, cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const first = await post({});
+    assert.equal(first.status, 409, "restart is destructive and needs the server's confirmation");
+    const { confirmToken, summary } = (await first.json()) as {
+      confirmToken: string;
+      summary: string[];
+    };
+    assert.ok(
+      summary.some((line) => /LEFT on the exchange/.test(line)),
+      "the operator is told the grid stays resting through the gap",
+    );
+    assert.equal(restarted, 0, "nothing happens on the unconfirmed request");
+
+    const second = await post({ confirmToken });
+    assert.equal(second.status, 200);
+    assert.equal(await second.text(), JSON.stringify({ ok: true, restarting: true }));
+    assert.equal(restarted, 1, "teardown runs from res.end's completion callback");
+    assert.equal(stopped, 0, "a restart must not exit 0, which would leave the bot down");
   } finally {
     await close();
     d.store.close();

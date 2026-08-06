@@ -65,9 +65,9 @@ export const CONFIG_REFUSED_KEYS: Readonly<Record<string, string>> = Object.free
 });
 
 /** Actions that require the server-side second confirmation (21.3a). */
-export type ControlAction = "config" | "kill" | "stop" | "rotate";
+export type ControlAction = "config" | "kill" | "stop" | "restart" | "rotate";
 
-export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = ["config", "kill", "stop", "rotate"];
+export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = ["config", "kill", "stop", "restart", "rotate"];
 
 /** 21.3a: a valid session is still capped on how often it can act. */
 export const MAX_ACTIONS = 10;
@@ -305,6 +305,8 @@ export interface ControlDeps {
   kill: (reason: string) => Promise<void>;
   /** Same graceful shutdown `q` triggers. */
   stop: (reason: string) => void;
+  /** That same shutdown, but exiting non-zero so the supervisor respawns. */
+  restart: (reason: string) => void;
   /** Validates and prepares the same rotation request Stage B raises. The
    *  returned handoff stops the engine and runs rotate.ts's state machine. */
   requestRotation: (req: { kind: "rotate" | "rerange"; toSymbol: string }) => RotationRequestResult;
@@ -388,6 +390,13 @@ export async function runControlAction(
     case "stop":
       summary = ["stop the engine; resting orders are LEFT on the exchange"];
       break;
+    case "restart":
+      summary = [
+        "restart the engine; resting orders are LEFT on the exchange and reconciled on the way back up",
+        "any staged config change takes effect now",
+        "if the config cannot start, the supervisor keeps retrying it — check the logs",
+      ];
+      break;
     case "rotate": {
       const to = typeof payload["toSymbol"] === "string" ? payload["toSymbol"] : "";
       const kind = payload["kind"] === "rerange" ? "rerange" : "rotate";
@@ -454,6 +463,15 @@ export async function runControlAction(
         status: 200,
         body: { ok: true, stopping: true },
         afterResponse: () => deps.stop("stop requested (web UI)"),
+      };
+    case "restart":
+      announce(deps, "restart requested — resting orders left on the exchange");
+      return {
+        status: 200,
+        body: { ok: true, restarting: true },
+        // Same teardown as stop; only the exit code differs, which is what
+        // tells the supervisor to bring the process back.
+        afterResponse: () => deps.restart("restart requested (web UI)"),
       };
     case "rotate": {
       const kind = payload["kind"] === "rerange" ? "rerange" : "rotate";

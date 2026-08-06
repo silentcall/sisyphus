@@ -63,6 +63,7 @@ interface Harness {
   alerts: string[];
   killed: string[];
   stopped: string[];
+  restarted: string[];
   rotations: { kind: string; toSymbol: string }[];
 }
 
@@ -72,6 +73,7 @@ function harness(over: Partial<ControlDeps> = {}): Harness {
   const alerts: string[] = [];
   const killed: string[] = [];
   const stopped: string[] = [];
+  const restarted: string[] = [];
   const rotations: { kind: string; toSymbol: string }[] = [];
   const deps: ControlDeps = {
     store,
@@ -84,6 +86,7 @@ function harness(over: Partial<ControlDeps> = {}): Harness {
       killed.push(r);
     },
     stop: (r) => stopped.push(r),
+    restart: (r) => restarted.push(r),
     requestRotation: (r) => ({ ok: true, handoff: () => rotations.push(r) }),
     alert: async (t) => {
       alerts.push(t);
@@ -94,7 +97,7 @@ function harness(over: Partial<ControlDeps> = {}): Harness {
     confirms: new ConfirmStore(),
     ...over,
   };
-  return { deps, store, written, alerts, killed, stopped, rotations };
+  return { deps, store, written, alerts, killed, stopped, restarted, rotations };
 }
 
 /** Run an action twice: once to collect the confirm token, once to execute. */

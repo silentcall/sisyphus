@@ -181,6 +181,23 @@ retrying it with backoff, so the log repeats the same block forever. That is
 expected; fix the cause and `docker compose up -d --force-recreate --no-deps
 canary`.
 
+### Starting, restarting and stopping
+
+There is no start button in the web UI and there cannot be one: the control
+server runs inside the bot process, so a stopped bot has nothing listening.
+
+| Want                  | Do                                                      |
+| --------------------- | ------------------------------------------------------- |
+| Apply a staged config | **Restart the engine** in the web UI                    |
+| Stop for a while      | **Stop the engine**, then `docker compose up -d canary` |
+| Stop and be flat      | **Halt and cancel all orders**                          |
+| Start after a stop    | `docker compose up -d --no-deps canary`                 |
+
+Restart works by exiting 75 instead of 0, so the supervisor that is already
+watching brings the process straight back. Resting orders stay at the exchange
+through the gap and startup reconciles against them. A stop exits 0, which
+both Docker and `run-forever.sh` treat as deliberate, so it stays down.
+
 ### 1.6 The web UI
 
 Open <http://127.0.0.1:8788> and sign in with the `WEB_CONTROL_TOKEN` from

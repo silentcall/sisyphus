@@ -12,7 +12,7 @@ function harness() {
       calls.push("stop-all");
     },
     resolveRotation: (value) => calls.push(`resolve:${value}`),
-    stop: (reason) => calls.push(`stop:${reason}`),
+    stop: (reason, restart) => calls.push(`${restart ? "restart" : "stop"}:${reason}`),
   });
   return { transitions, calls };
 }
@@ -44,7 +44,7 @@ test("rotation handoff waits for asynchronous engine drain", async () => {
       await drain;
     },
     resolveRotation: (value) => calls.push(`resolve:${value}`),
-    stop: (reason) => calls.push(`stop:${reason}`),
+    stop: (reason, restart) => calls.push(`${restart ? "restart" : "stop"}:${reason}`),
   });
 
   assert.equal(transitions.requestRotation("manual"), true);
@@ -119,4 +119,26 @@ test("kill remains available during rotation and is reflected in status", () => 
   assert.equal(transitions.requestStop("SIGINT"), false);
   assert.equal(transitions.stopQueued, false, "rotation must keep its existing stop refusal");
   assert.deepEqual(calls, ["safe-shutdown", "alert:stage-b", "stop-all", "resolve:stage-b"]);
+});
+
+test("a restart is a stop that carries its intent through the halt-cleanup queue", () => {
+  const { transitions, calls } = harness();
+  assert.equal(transitions.requestStop("web restart", true), true);
+  assert.deepEqual(calls, ["restart:web restart"], "the restart intent reaches the hook");
+
+  // Queued behind halt cleanup, the intent must survive the wait — otherwise a
+  // restart requested during a halt would come back as a plain stop and the
+  // bot would stay down.
+  const queued = harness();
+  let release!: () => void;
+  const cleanup = new Promise<void>((r) => {
+    release = r;
+  });
+  queued.transitions.markHalting(cleanup);
+  assert.equal(queued.transitions.requestStop("web restart", true), false);
+  assert.equal(queued.transitions.stopQueued, true);
+  release();
+  return cleanup.then(() => {
+    assert.deepEqual(queued.calls, ["restart:web restart"]);
+  });
 });

@@ -14,7 +14,9 @@ export interface SessionTransitionHooks<T> {
   stopAll: () => void | Promise<void>;
   rotationAlert: (value: T) => void;
   resolveRotation: (value: T) => void;
-  stop: (reason: string) => void;
+  /** `restart` asks the supervisor to bring the process back: the shutdown is
+   *  identical, only the exit code differs. */
+  stop: (reason: string, restart: boolean) => void;
   haltCleanupPending?: () => boolean;
 }
 
@@ -23,7 +25,7 @@ export class SessionTransitions<T> {
   #transition: SessionTransition | null = null;
   #halting = false;
   #haltCleanup: Promise<void> | null = null;
-  #queuedStopReason: string | null = null;
+  #queuedStop: { reason: string; restart: boolean } | null = null;
 
   constructor(hooks: SessionTransitionHooks<T>) {
     this.#hooks = hooks;
@@ -37,7 +39,7 @@ export class SessionTransitions<T> {
   }
 
   get stopQueued(): boolean {
-    return this.#queuedStopReason !== null;
+    return this.#queuedStop !== null;
   }
 
   /** Kill never takes the transition latch: a halt is a safety action and is never refused. */
@@ -49,11 +51,11 @@ export class SessionTransitions<T> {
       if (this.#haltCleanup !== cleanup) return;
       this.#haltCleanup = null;
       this.#halting = false;
-      if (this.#queuedStopReason !== null) {
-        const reason = this.#queuedStopReason;
-        this.#queuedStopReason = null;
+      if (this.#queuedStop !== null) {
+        const queued = this.#queuedStop;
+        this.#queuedStop = null;
         this.#transition = "stop";
-        this.#hooks.stop(reason);
+        this.#hooks.stop(queued.reason, queued.restart);
       }
     };
     void cleanup.then(clear, clear);
@@ -72,14 +74,14 @@ export class SessionTransitions<T> {
   }
 
   /** Stop is also first-writer-wins, but remains available after a completed kill. */
-  requestStop(reason: string): boolean {
+  requestStop(reason: string, restart = false): boolean {
     if (this.#transition !== null) return false;
     if (this.#halting || this.#hooks.haltCleanupPending?.()) {
-      this.#queuedStopReason ??= reason;
+      this.#queuedStop ??= { reason, restart };
       return false;
     }
     this.#transition = "stop";
-    this.#hooks.stop(reason);
+    this.#hooks.stop(reason, restart);
     return true;
   }
 }
