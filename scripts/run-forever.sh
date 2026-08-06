@@ -10,7 +10,9 @@
 # decision — it only automates re-running the command a human would type.
 #
 # A clean exit (code 0 — graceful quit via q/Ctrl+C) stops the loop instead
-# of respawning: that was an intentional stop, not a fault.
+# of respawning: that was an intentional stop, not a fault. Exit code 75 is
+# the web UI's deliberate restart request, so it respawns immediately without
+# counting as a crash.
 #
 # Backoff is per-crash-loop, not global: a failure after a long healthy run
 # resets to the fast retry; failures in quick succession back off up to 300s,
@@ -34,6 +36,12 @@ while true; do
   if [ "$code" -eq 0 ]; then
     echo "[supervisor] clean exit (code 0) after ${ran_secs}s — stopping, no restart"
     exit 0
+  fi
+
+  if [ "$code" -eq 75 ]; then
+    fails=0
+    echo "[supervisor] restart requested (code 75) after ${ran_secs}s — restarting immediately"
+    continue
   fi
 
   if [ "$ran_secs" -ge 300 ]; then

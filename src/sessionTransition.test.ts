@@ -111,6 +111,37 @@ test("two stops queued during halt cleanup run teardown only once", async () => 
   assert.deepEqual(calls, ["stop:SIGINT"]);
 });
 
+test("queued stop intent may downgrade a restart but never upgrade a stop", async () => {
+  const run = async (
+    first: { reason: string; restart: boolean },
+    second: { reason: string; restart: boolean },
+  ): Promise<string[]> => {
+    const { transitions, calls } = harness();
+    let finishCleanup!: () => void;
+    const cleanup = new Promise<void>((resolve) => {
+      finishCleanup = resolve;
+    });
+    transitions.markHalting(cleanup);
+    assert.equal(transitions.requestStop(first.reason, first.restart), false);
+    assert.equal(transitions.requestStop(second.reason, second.restart), false);
+    finishCleanup();
+    await cleanup;
+    await Promise.resolve();
+    return calls;
+  };
+
+  assert.deepEqual(
+    await run({ reason: "web restart", restart: true }, { reason: "operator stop", restart: false }),
+    ["stop:operator stop"],
+    "a later plain stop must downgrade a queued restart",
+  );
+  assert.deepEqual(
+    await run({ reason: "operator stop", restart: false }, { reason: "web restart", restart: true }),
+    ["stop:operator stop"],
+    "a queued plain stop must never be upgraded to a restart",
+  );
+});
+
 test("kill remains available during rotation and is reflected in status", () => {
   const { transitions, calls } = harness();
   assert.equal(transitions.requestRotation("stage-b"), true);

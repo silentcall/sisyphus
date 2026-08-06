@@ -4,11 +4,9 @@
  * default-src 'self', so every asset here is either local or a system stack.
  *
  * Colour carries meaning, not mood. Buys rest BELOW the price and are cool;
- * sells rest ABOVE and are warm. That maps to the grid's actual geometry
- * rather than to profit sentiment, and it stays legible to the ~8% of men who
- * would read a red/green ladder as one colour. Alarm red appears in exactly
- * one situation — the engine is halted, or is about to be — so its presence
- * on screen always means the same thing.
+ * sells rest ABOVE and are warm. Alarm surfaces and borders mean intervene;
+ * red numerals alone mean a negative financial value. LIVE uses cyan so it
+ * cannot be mistaken for a halted state.
  *
  * The page is built around one question: is the bot fine, and can I stop it.
  * So the price is the largest thing here, the ladder is an instrument rather
@@ -21,15 +19,18 @@
   --void: #0a0c11;
   --slab: #12161f;
   --slab-hi: #1a1f2b;
-  --line: #232936;
-  --line-soft: #1b2028;
+  --slab-hover: #262a3a;
+  --line: #626b7d;
+  --line-soft: #5b6476;
   --text: #eceae7;
   --text-dim: #98a0b2;
-  --text-faint: #5f6779;
+  --text-faint: #7f899d;
   --buy: #4fa3e3;
+  --buy-hover: #6faae0;
   --sell: #e2894c;
   --alarm: #ef4d4d;
   --ok: #6fbf73;
+  --live: #55c7c2;
 
   /* Monospace is the DISPLAY face here, not the code face: this panel is
      almost entirely aligned decimals, and it mirrors a terminal dashboard. */
@@ -62,6 +63,18 @@ body {
 
 [hidden] {
   display: none !important;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* Aligned decimals are the whole point of this panel; proportional digits
@@ -177,11 +190,10 @@ body {
   border-radius: var(--radius);
   padding: 0.65rem 1rem;
   cursor: pointer;
-  transition: background 120ms ease;
 }
 
 .button:hover:not(:disabled) {
-  background: #262a3a;
+  background: var(--slab-hover);
 }
 
 .button:disabled {
@@ -192,11 +204,11 @@ body {
 .button-primary {
   background: var(--buy);
   border-color: var(--buy);
-  color: #0d1016;
+  color: var(--void);
 }
 
 .button-primary:hover:not(:disabled) {
-  background: #6faae0;
+  background: var(--buy-hover);
 }
 
 .button-alarm {
@@ -205,7 +217,8 @@ body {
 }
 
 .button-alarm:hover:not(:disabled) {
-  background: rgba(239, 77, 77, 0.12);
+  color: var(--void);
+  background: var(--alarm);
 }
 
 .button-quiet {
@@ -224,6 +237,17 @@ body {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+}
+
+/* LIVE is a global operating context, not merely a chip. A fixed cyan rail
+   remains visible while the operator moves through the page. */
+.panel-live::before {
+  content: "";
+  position: fixed;
+  z-index: 8;
+  inset: 0 0 auto;
+  height: 3px;
+  background: var(--live);
 }
 
 /* Sections are objects, not paragraphs. Without a surface they all floated at
@@ -277,11 +301,11 @@ body {
   padding: 0.15rem 0.4rem;
 }
 
-/* LIVE is the one mode where a mistake costs real money. It gets the alarm
-   colour permanently, so the mode chip alone tells you which bot this is. */
+/* LIVE is distinct from alarm red: cyan means real-money operating context,
+   while an alarm surface or border always means intervene now. */
 .mode-live {
-  color: var(--alarm);
-  border-color: var(--alarm);
+  color: var(--live);
+  border-color: var(--live);
 }
 
 .readout {
@@ -341,6 +365,36 @@ body {
   color: var(--text-dim);
   margin: 0;
   max-width: 34rem;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Intervention states are solid, static and plainer than healthy chrome. */
+.verdict-alarm,
+.verdict-warn {
+  align-self: flex-start;
+  padding: 0.18rem 0.45rem;
+  border-radius: 1px;
+}
+
+.verdict-alarm {
+  color: var(--void);
+  background: var(--alarm);
+}
+
+.verdict-warn {
+  color: var(--void);
+  background: var(--sell);
+}
+
+.verdict-alarm .pulse,
+.verdict-warn .pulse {
+  border-radius: 0;
+  opacity: 1;
+  animation: none;
+  transition: none;
 }
 
 /* A dashboard that never moves is indistinguishable from one that has frozen.
@@ -352,8 +406,7 @@ body {
   border-radius: 50%;
   background: currentColor;
   flex: 0 0 auto;
-  opacity: 0.35;
-  transition: opacity 200ms ease;
+  opacity: 0.7;
 }
 
 .pulse-beat {
@@ -363,6 +416,9 @@ body {
 .pulse-stale {
   opacity: 1;
   background: var(--sell);
+  border-radius: 0;
+  animation: none;
+  transition: none;
 }
 
 @keyframes beat {
@@ -371,11 +427,11 @@ body {
     box-shadow: 0 0 0 0 currentColor;
   }
   70% {
-    opacity: 0.35;
+    opacity: 0.7;
     box-shadow: 0 0 0 0.4rem transparent;
   }
   100% {
-    opacity: 0.35;
+    opacity: 0.7;
     box-shadow: 0 0 0 0 transparent;
   }
 }
@@ -389,6 +445,33 @@ body {
    and an unbalanced one is visible before you read a single number. */
 .ladder-panel {
   padding-bottom: 1.35rem;
+}
+
+.ladder-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  margin: -0.25rem 0 0.65rem;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+
+.ladder-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 0.6rem;
+  height: 2px;
+  margin: 0 0.35rem 0.2rem 0;
+  background: var(--line);
+}
+
+.ladder-legend .legend-buy::before {
+  background: var(--buy);
+}
+
+.ladder-legend .legend-sell::before {
+  background: var(--sell);
 }
 
 .ladder {
@@ -405,10 +488,16 @@ body {
   flex-direction: column-reverse; /* lowest price at the bottom, as priced */
 }
 
+.marker-track {
+  position: absolute;
+  inset: calc(0.4rem + calc(var(--rung-gap) / 2)) 0;
+  pointer-events: none;
+}
+
 .rung {
   position: relative;
   display: grid;
-  grid-template-columns: 4.75rem 1fr 1fr 4.25rem;
+  grid-template-columns: minmax(3.5rem, 4.75rem) minmax(0, 1fr) minmax(0, 1fr) minmax(3.25rem, 4.25rem);
   align-items: center;
   gap: 0 0.6rem;
   height: var(--rung-gap);
@@ -421,6 +510,8 @@ body {
   grid-column: 1;
   text-align: right;
   color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* An occupied level earns full contrast; an empty one stays a tick on a
@@ -461,15 +552,14 @@ body {
   height: 0.62rem;
   border-radius: 1px;
   min-width: 3px;
-  transition: width 260ms ease;
 }
 
 .rung-buy .rung-bar {
-  background: linear-gradient(to left, var(--buy), rgba(79, 163, 227, 0.35));
+  background: var(--buy);
 }
 
 .rung-sell .rung-bar {
-  background: linear-gradient(to right, var(--sell), rgba(226, 137, 76, 0.35));
+  background: var(--sell);
 }
 
 /* Not yet acknowledged by the exchange: drawn as an outline, because the
@@ -485,6 +575,8 @@ body {
   font-size: 0.72rem;
   letter-spacing: 0.02em;
   color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rung-buy .rung-size {
@@ -504,14 +596,13 @@ body {
   display: flex;
   align-items: center;
   pointer-events: none;
-  transition: bottom 320ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 .marker::before {
   content: "";
   flex: 1;
   height: 1px;
-  background: linear-gradient(to right, transparent, var(--text) 12%, var(--text));
+  background: var(--text);
 }
 
 .marker-price {
@@ -529,9 +620,19 @@ body {
   background: var(--alarm);
 }
 
+.marker-out {
+  transition: none;
+}
+
 .marker-out .marker-price {
   background: var(--alarm);
-  color: #0a0c11;
+  color: var(--void);
+}
+
+#ladder-empty:not([hidden]) {
+  padding: 0.75rem;
+  color: var(--text-dim);
+  border: 1px dashed var(--line);
 }
 
 /* ---- figures ------------------------------------------------------------- */
@@ -545,8 +646,9 @@ body {
 
 .figure {
   display: flex;
-  flex-direction: column-reverse; /* value reads first, label explains it */
+  flex-direction: column;
   gap: 0.15rem;
+  min-width: 0;
 }
 
 .figure-label {
@@ -563,6 +665,26 @@ body {
   font-weight: 600;
   letter-spacing: -0.025em;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.figure-earned {
+  grid-column: span 2;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--line);
+}
+
+.figure-earned .figure-value {
+  font-size: clamp(1.8rem, 8vw, 2.4rem);
+}
+
+.figure-risk {
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--line);
+}
+
+.figure-holding .figure-value {
+  font-size: 1.15rem;
 }
 
 .figure-up {
@@ -587,12 +709,11 @@ body {
   padding: 0;
   display: flex;
   flex-direction: column;
-  max-height: 22rem;
-  overflow-y: auto;
 }
 
 .row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(2.5rem, auto) minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 0.6rem;
   padding: 0.45rem 0;
@@ -626,6 +747,7 @@ body {
 
 .row-body {
   color: var(--text-dim);
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
@@ -641,6 +763,12 @@ body {
   gap: 1.25rem;
 }
 
+.control-subtitle {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.95rem;
+}
+
 .config {
   display: flex;
   flex-direction: column;
@@ -649,7 +777,7 @@ body {
 
 .config-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   gap: 0.9rem;
 }
 
@@ -784,6 +912,53 @@ body {
 
   .confirm-backdrop {
     align-items: center;
+  }
+}
+
+/* The named-area composition is gated by height as well as width. A short or
+   zoomed viewport retains the mobile source-order flow instead of squeezing
+   operational panes into a dashboard-shaped keyhole. */
+@media (min-width: 64rem) and (min-height: 42rem) {
+  .panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 0.65fr);
+    grid-template-areas:
+      "masthead masthead"
+      "ladder figures"
+      "ladder streams"
+      "controls controls"
+      "notice notice";
+    align-items: start;
+  }
+
+  .masthead {
+    grid-area: masthead;
+  }
+
+  .ladder-panel {
+    grid-area: ladder;
+  }
+
+  .figures {
+    grid-area: figures;
+  }
+
+  .stream-pair {
+    grid-area: streams;
+    grid-template-columns: 1fr;
+  }
+
+  .controls {
+    grid-area: controls;
+  }
+
+  #panel-error {
+    grid-area: notice;
+  }
+
+  .rows {
+    max-height: 16rem;
+    overflow-y: auto;
   }
 }
 

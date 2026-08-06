@@ -1,0 +1,121 @@
+# Sisyphus control panel design
+
+This page is a dark, system-font operations surface. It has no remote assets,
+framework, or build step. Price and operational verdict lead; the ladder is the
+primary instrument; results, streams, and controls follow in one semantic DOM
+order.
+
+## Tokens and contrast
+
+The palette uses `#0a0c11` (`--void`) behind the page, `#12161f` (`--slab`)
+behind cards, and `#1a1f2b` (`--slab-hi`) for raised controls. Foregrounds are
+`#eceae7` (`--text`), `#98a0b2` (`--text-dim`), and `#7f899d`
+(`--text-faint`). The informative line token is `#626b7d`; the secondary
+separator is `#5b6476` (`--line-soft`). Both clear 3:1 against every adjacent
+surface where they are used.
+
+Ratios were calculated from sRGB relative luminance using
+`(Llighter + 0.05) / (Ldarker + 0.05)`. The two failing tokens changed as
+follows:
+
+| Pair                         |            Before |             After |     Requirement |
+| ---------------------------- | ----------------: | ----------------: | --------------: |
+| `--text-faint` / `--slab`    | `#5f6779`, 3.19:1 | `#7f899d`, 5.14:1 |      4.5:1 text |
+| `--text-faint` / `--void`    | `#5f6779`, 3.45:1 | `#7f899d`, 5.56:1 |      4.5:1 text |
+| `--text-faint` / `--slab-hi` | `#5f6779`, 2.90:1 | `#7f899d`, 4.68:1 |      4.5:1 text |
+| `--line` / `--slab`          | `#232936`, 1.24:1 | `#626b7d`, 3.38:1 | 3:1 information |
+| `--line` / `--void`          | `#232936`, 1.34:1 | `#626b7d`, 3.65:1 | 3:1 information |
+| `--line` / `--slab-hi`       | `#232936`, 1.13:1 | `#626b7d`, 3.07:1 | 3:1 information |
+
+The other text pairings in use also clear 4.5:1:
+
+| Foreground / background   |   Ratio |
+| ------------------------- | ------: |
+| `--text` / `--slab`       | 15.07:1 |
+| `--text` / `--slab-hi`    | 13.72:1 |
+| `--text` / `--slab-hover` | 11.86:1 |
+| `--text-dim` / `--slab`   |  6.90:1 |
+| `--text-faint` / `--slab` |  5.14:1 |
+| `--buy` / `--slab`        |  6.62:1 |
+| `--sell` / `--slab`       |  6.82:1 |
+| `--alarm` / `--slab`      |  5.03:1 |
+| `--alarm` / `--slab-hi`   |  4.58:1 |
+| `--alarm` / `--void`      |  5.44:1 |
+| `--ok` / `--slab`         |  8.08:1 |
+| `--ok` / `--void`         |  8.73:1 |
+| `--live` / `--void`       |  9.63:1 |
+| `--void` / `--buy`        |  7.15:1 |
+| `--void` / `--buy-hover`  |  7.92:1 |
+| `--void` / `--alarm`      |  5.44:1 |
+| `--void` / `--sell`       |  7.37:1 |
+| `--void` / `--text`       | 16.29:1 |
+
+Buy, sell, alarm, live, and focus marks also exceed 3:1 against their adjacent
+surfaces. `--line-soft` measures 3.04:1 on `--slab` and 3.29:1 on `--void`.
+The automated page test re-measures the token pairs rather than trusting this
+table.
+
+## Type and information rank
+
+System sans carries prose and controls; system monospace carries price,
+quantities, time, mode, and aligned decimals. The base is 15px/1.5. Section and
+field labels are 0.66–0.7rem uppercase, supporting data is 0.72–0.85rem, normal
+controls and verdicts are 0.9–1rem, figures begin at 1.15–1.4rem, today's net
+is 1.8–2.4rem, and market price is 3–4.5rem.
+
+The result order and scale answer three questions in sequence: what the bot
+earned, what it is risking, and what it holds. Lifetime and cycle counts stay
+secondary. Negative financial numerals remain red; category borders are
+neutral so they do not invent a health state.
+
+## Colour law and operational states
+
+| Treatment                 | Meaning                                    |
+| ------------------------- | ------------------------------------------ |
+| Red surface or border     | Intervene now, or a destructive affordance |
+| Red numerals only         | Negative financial value                   |
+| Amber                     | Degraded, paused, or stale                 |
+| Green                     | Healthy, or positive financial value       |
+| Cyan                      | LIVE real-money context                    |
+| Blue below / orange above | Buy and sell geometry in the grid          |
+
+The ladder deliberately diverges from exchange green-buy/red-sell convention.
+A grid order's side is primarily geometry: buys rest below market and extend
+left; sells rest above market and extend right. The permanent legend teaches
+that mapping and bar length. Position already provides a non-colour encoding,
+so no extra per-rung cue is added.
+
+Alarm verdicts use a flat high-contrast surface and a square, static mark.
+Out-of-range markers and stale indicators are also static. They are simpler
+than healthy chrome and never add animation. The only animation retained is
+the existing successful-poll heartbeat, and reduced-motion removes it.
+
+## Responsive composition
+
+There is one source order, designed to be useful as a phone document:
+
+```text
+masthead → ladder → figures → fills/log → controls → notice
+```
+
+Narrow and short viewports scroll as one page. Stream rows do not create nested
+scroll regions. Rows and ladder columns have explicit shrinking/wrapping or
+ellipsis policies for large values.
+
+At 64rem wide and 42rem tall, CSS Grid places whole source sections into named
+areas:
+
+```text
+┌──────────────── masthead ────────────────┐
+│ ladder                         figures   │
+│ ladder                         streams   │
+├──────────────── controls ────────────────┤
+└───────────────── notice ─────────────────┘
+```
+
+The height condition is intentional: a short or 200%-zoomed viewport keeps the
+linear composition instead of compressing panes. The desktop layout changes
+placement, not information architecture. CSS cannot create a genuinely
+different reading order without duplicated DOM or layout JavaScript; neither
+is used. Keyboard and screen-reader traversal therefore retain the single
+mobile-first source order on every viewport.

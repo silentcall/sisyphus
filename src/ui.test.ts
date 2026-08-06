@@ -58,14 +58,27 @@ test("levelRows: top level first, resting order side/status/size attached, gaps 
   const prices = ["50000.00", "51000.00", "52000.00"];
   const rows = levelRows(prices, [
     { ...openOrder(0, "BUY", "NEW"), origQty: "0.00120000" },
-    { ...openOrder(2, "SELL", "PARTIALLY_FILLED"), origQty: "0.00095000" },
+    {
+      ...openOrder(2, "SELL", "PARTIALLY_FILLED"),
+      origQty: "0.00095000",
+      executedQty: "0.00015000",
+    },
   ]);
   assert.deepEqual(rows, [
-    { index: 2, price: "52000.00", side: "SELL", status: "PARTIALLY_FILLED", qty: "0.00095000" },
+    { index: 2, price: "52000.00", side: "SELL", status: "PARTIALLY_FILLED", qty: "0.00080000" },
     // A gap carries no size, so the web ladder draws a tick rather than a bar.
     { index: 1, price: "51000.00", side: null, status: null, qty: null },
     { index: 0, price: "50000.00", side: "BUY", status: "NEW", qty: "0.00120000" },
   ]);
+});
+
+test("levelRows: non-finite order quantities do not reach the web ladder", () => {
+  const invalidOriginal = { ...openOrder(0, "BUY", "NEW"), origQty: "Infinity" };
+  const invalidExecuted = { ...openOrder(1, "SELL", "PARTIALLY_FILLED"), executedQty: "NaN" };
+  assert.deepEqual(
+    levelRows(["50000.00", "51000.00"], [invalidOriginal, invalidExecuted]).map((row) => row.qty),
+    [null, null],
+  );
 });
 
 test("fillRows: average price from cumulative quote, partial flagged, zero qty guarded", () => {

@@ -64,6 +64,23 @@ export interface LevelRowView {
   qty: string | null;
 }
 
+function remainingQty(order: OrderRow | undefined): string | null {
+  if (order === undefined || order.origQty.trim() === "" || order.executedQty.trim() === "") return null;
+  const original = Number(order.origQty);
+  const executed = Number(order.executedQty);
+  const remaining = original - executed;
+  if (!Number.isFinite(original) || !Number.isFinite(executed) || !Number.isFinite(remaining)) return null;
+
+  const precision = [order.origQty, order.executedQty].reduce<number | null>((highest, value) => {
+    if (highest === null) return null;
+    const match = /^[+-]?\d+(?:\.(\d+))?$/.exec(value.trim());
+    if (match === null) return null;
+    return Math.max(highest, match[1]?.length ?? 0);
+  }, 0);
+  const clamped = Math.max(0, remaining);
+  return precision === null || precision > 100 ? String(clamped) : clamped.toFixed(precision);
+}
+
 /** Grid table rows, TOP level first, with the resting open order per level. */
 export function levelRows(prices: readonly string[], openOrders: readonly OrderRow[]): LevelRowView[] {
   const rows: LevelRowView[] = [];
@@ -74,7 +91,7 @@ export function levelRows(prices: readonly string[], openOrders: readonly OrderR
       price: prices[i]!,
       side: order?.side ?? null,
       status: order?.status ?? null,
-      qty: order?.origQty ?? null,
+      qty: remainingQty(order),
     });
   }
   return rows;

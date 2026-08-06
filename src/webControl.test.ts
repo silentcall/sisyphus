@@ -265,6 +265,21 @@ test("a single-click destructive request never acts", async () => {
   assert.deepEqual(h.written, []);
 });
 
+test("restart confirmation warns that a halted engine resumes trading", async () => {
+  const h = harness();
+  const result = await runControlAction(h.deps, {
+    action: "restart",
+    payload: {},
+    sessionId: SESSION,
+  });
+  const summary = result.body["summary"] as string[];
+  assert.equal(result.status, 409);
+  assert.ok(
+    summary.some((line) => /halted.*resumes trading/i.test(line)),
+    "restart must plainly disclose that it overrides a prior halt",
+  );
+});
+
 test("a confirmed action runs exactly once — the token is single-use", async () => {
   const h = harness();
   const first = await runControlAction(h.deps, { action: "kill", payload: {}, sessionId: SESSION });

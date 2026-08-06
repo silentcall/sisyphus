@@ -118,6 +118,13 @@ function renderLadder(status) {
       "div",
       ["rung", side ? `rung-${side}` : "", pending ? "rung-pending" : ""].filter(Boolean).join(" "),
     );
+    rung.setAttribute("role", "listitem");
+    rung.setAttribute(
+      "aria-label",
+      side === null
+        ? `Empty grid level at ${level.price}`
+        : `${level.side} ${level.qty ?? "unknown quantity"} at ${level.price}${pending ? ", pending" : ""}`,
+    );
     rung.appendChild(el("span", "rung-price", level.price));
 
     const buyside = el("span", "rung-buyside");
@@ -127,7 +134,7 @@ function renderLadder(status) {
       buyside.appendChild(el("span", "rung-tick"));
     } else {
       const qty = Number(level.qty);
-      const share = largest > 0 && Number.isFinite(qty) && qty > 0 ? qty / largest : 1;
+      const share = largest > 0 && Number.isFinite(qty) && qty > 0 ? qty / largest : 0;
       const bar = el("span", "rung-bar");
       // A CSSOM write, not an inline style attribute parsed from markup, so
       // style-src 'self' allows it with no exception granted.
@@ -150,27 +157,19 @@ function renderLadder(status) {
   const fraction = (mid - lower) / (upper - lower);
   const outside = fraction < 0 || fraction > 1;
   const clamped = Math.min(Math.max(fraction, 0), 1);
-  // Measured from the DOM so the marker lands on the same scale the rungs
-  // were drawn on, whatever the rung height resolved to. The span runs
-  // centre-to-centre, not edge-to-edge: the lowest rung's line sits half a
-  // rung above the box's bottom, and a marker at the lower bound has to meet
-  // it rather than float below it.
-  //
-  // Setting a property through element.style is a CSSOM write. CSP's inline
-  // rules cover <style> blocks and style attributes parsed from markup, not
-  // this — so it works under style-src 'self' with no exception granted.
-  const height = rungs.getBoundingClientRect().height;
-  const rung = height / ordered.length;
-  marker.style.bottom = `${rungs.offsetTop + rung / 2 + clamped * (height - rung)}px`;
+  // The marker track spans from the centre of the lowest rung to the centre
+  // of the highest. A percentage therefore stays correct across resize,
+  // orientation and font-size changes without measuring the DOM.
+  marker.style.bottom = `${clamped * 100}%`;
   marker.className = outside ? "marker marker-out" : "marker";
   $("marker-price").textContent = outside ? `${plain(mid)} out of range` : plain(mid);
   show(marker, true);
 }
 
-function figure(label, value, tone) {
-  const wrap = el("div", "figure");
-  wrap.appendChild(el("dd", ["figure-value", tone ?? ""].filter(Boolean).join(" "), value));
+function figure(label, value, tone, rank = "secondary") {
+  const wrap = el("div", `figure figure-${rank}`);
   wrap.appendChild(el("dt", "figure-label", label));
+  wrap.appendChild(el("dd", ["figure-value", tone ?? ""].filter(Boolean).join(" "), value));
   return wrap;
 }
 
@@ -179,14 +178,16 @@ function renderFigures(status) {
   clear(list);
   const perf = status.perf ?? {};
   const tone = (n) => (typeof n !== "number" || n === 0 ? "" : n > 0 ? "figure-up" : "figure-down");
-  list.appendChild(figure("Net today", money(perf.pnlToday), tone(perf.pnlToday)));
-  list.appendChild(figure("Cycles today", perf.cyclesToday ?? "—"));
+  list.appendChild(figure("Net today", money(perf.pnlToday), tone(perf.pnlToday), "earned"));
+  list.appendChild(figure("Unrealized", money(perf.unrealized), tone(perf.unrealized), "risk"));
+  list.appendChild(
+    figure("Loss budget", `${plain(perf.unrealizedLimit)}`, "" /* a limit is not a result */, "risk"),
+  );
+  list.appendChild(figure("Inventory", `${perf.inventoryBase ?? "—"}`, "", "holding"));
+  list.appendChild(figure("Banked", plain(perf.banked), "", "holding"));
   list.appendChild(figure("Net all time", money(perf.pnlAll), tone(perf.pnlAll)));
+  list.appendChild(figure("Cycles today", perf.cyclesToday ?? "—"));
   list.appendChild(figure("Cycles all time", perf.cyclesAll ?? "—"));
-  list.appendChild(figure("Unrealized", money(perf.unrealized), tone(perf.unrealized)));
-  list.appendChild(figure("Loss budget", `${plain(perf.unrealizedLimit)}`, "" /* a limit is not a result */));
-  list.appendChild(figure("Inventory", `${perf.inventoryBase ?? "—"}`));
-  list.appendChild(figure("Banked", plain(perf.banked)));
 }
 
 function renderFills(status) {
@@ -207,7 +208,9 @@ function renderFills(status) {
 function renderEvents(events) {
   const list = $("events");
   clear(list);
-  for (const event of events) {
+  const rows = Array.isArray(events) ? events : [];
+  show($("events-empty"), rows.length === 0);
+  for (const event of rows) {
     const row = el("li", "row");
     row.appendChild(el("span", "row-time", clock(event.ts)));
     row.appendChild(el("span", "row-side", event.kind));
@@ -246,9 +249,9 @@ function renderVerdict(status) {
     because = (status.gate.reasons ?? []).join(" · ");
   }
 
-  $("verdict-text").textContent = text;
+  if ($("verdict-text").textContent !== text) $("verdict-text").textContent = text;
   verdict.className = `verdict ${tone}`;
-  detail.textContent = because;
+  if (detail.textContent !== because) detail.textContent = because;
 }
 
 /** The number the page is opened to see, plus the spread it came from. */
@@ -267,6 +270,9 @@ function renderPrice(status) {
 let lastBeatAt = 0;
 function beat() {
   lastBeatAt = Date.now();
+  if ($("feed-status").textContent !== "Live data connected.") {
+    $("feed-status").textContent = "Live data connected.";
+  }
   const pulse = $("pulse");
   pulse.classList.remove("pulse-beat", "pulse-stale");
   void pulse.offsetWidth; // restart the animation rather than let it no-op
@@ -277,12 +283,16 @@ function checkStale() {
   const pulse = $("pulse");
   const stale = lastBeatAt > 0 && Date.now() - lastBeatAt > POLL_MS * 3;
   pulse.classList.toggle("pulse-stale", stale);
+  if (stale && $("feed-status").textContent !== "Live data stale.") {
+    $("feed-status").textContent = "Live data stale.";
+  }
 }
 
 function renderStatus(status) {
   const mode = $("mode");
   mode.textContent = status.mode ?? "";
   mode.className = status.mode === "LIVE" ? "mode mode-live" : "mode";
+  $("panel").classList.toggle("panel-live", status.mode === "LIVE");
   $("symbol").textContent = status.symbol ?? "";
   renderPrice(status);
   renderVerdict(status);
@@ -309,8 +319,10 @@ function fillConfigDefaults(status) {
 // ---- the two-step confirm ---------------------------------------------------
 
 let pending = null;
+let confirmReturnFocus = null;
 
 function openConfirm(action, payload, token, summary) {
+  if ($("confirm").hidden) confirmReturnFocus = document.activeElement;
   pending = { action, payload, token };
   const body = $("confirm-body");
   clear(body);
@@ -323,6 +335,9 @@ function openConfirm(action, payload, token, summary) {
 function closeConfirm() {
   pending = null;
   show($("confirm"), false);
+  const target = confirmReturnFocus;
+  confirmReturnFocus = null;
+  if (target && target.isConnected) target.focus();
 }
 
 /**
@@ -337,6 +352,7 @@ async function control(action, payload = {}, token) {
   });
 
   if (status === 409 && body.confirmToken) {
+    $("confirm-go").disabled = false;
     openConfirm(action, payload, body.confirmToken, body.summary ?? ["Confirm this action."]);
     return null;
   }
@@ -369,7 +385,7 @@ async function runPending() {
   };
   notice($("panel-error"), done[action] ?? "Done. Watch the log below.");
   $("panel-error").className = "notice notice-ok";
-  await refresh();
+  if (action !== "stop" && action !== "restart") await refresh();
 }
 
 // ---- config form ------------------------------------------------------------
@@ -509,14 +525,48 @@ $("kill").addEventListener("click", () => {
   void control("kill");
 });
 
-$("confirm-go").addEventListener("click", () => {
-  void runPending();
+let confirmInFlight = false;
+$("confirm-go").addEventListener("click", async () => {
+  if (confirmInFlight) return;
+  confirmInFlight = true;
+  $("confirm-cancel").disabled = true;
+  try {
+    await runPending();
+  } finally {
+    confirmInFlight = false;
+    $("confirm-go").disabled = false;
+    $("confirm-cancel").disabled = false;
+  }
 });
 
 $("confirm-cancel").addEventListener("click", closeConfirm);
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("confirm").hidden) closeConfirm();
+  if ($("confirm").hidden) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    if (!confirmInFlight) closeConfirm();
+    return;
+  }
+  if (e.key !== "Tab") return;
+
+  const focusable = [...$("confirm").querySelectorAll("button:not(:disabled)")];
+  if (focusable.length === 0) {
+    e.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!$("confirm").contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+  } else if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
 });
 
 // A session cookie may already be valid from a previous visit; ask before

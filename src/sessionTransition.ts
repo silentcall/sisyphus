@@ -73,11 +73,13 @@ export class SessionTransitions<T> {
     return true;
   }
 
-  /** Stop is also first-writer-wins, but remains available after a completed kill. */
+  /** Stop remains available after a completed kill; queued requests may only become safer. */
   requestStop(reason: string, restart = false): boolean {
     if (this.#transition !== null) return false;
     if (this.#halting || this.#hooks.haltCleanupPending?.()) {
-      this.#queuedStop ??= { reason, restart };
+      if (this.#queuedStop === null || (this.#queuedStop.restart && !restart)) {
+        this.#queuedStop = { reason, restart };
+      }
       return false;
     }
     this.#transition = "stop";

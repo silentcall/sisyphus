@@ -48,12 +48,17 @@
         <div class="readout">
           <p id="price" class="price">—</p>
           <div class="readout-state">
-            <p id="verdict" class="verdict">
-              <span id="pulse" class="pulse" aria-hidden="true"></span>
-              <span id="verdict-text">Connecting…</span>
-            </p>
-            <p id="verdict-detail" class="verdict-detail"></p>
+            <div id="operational-status" role="status" aria-live="polite" aria-atomic="true">
+              <p id="verdict" class="verdict">
+                <span id="pulse" class="pulse" aria-hidden="true"></span>
+                <span id="verdict-text">Connecting…</span>
+              </p>
+              <p id="verdict-detail" class="verdict-detail"></p>
+            </div>
             <p id="spread" class="readout-meta"></p>
+            <p id="feed-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+              Waiting for live data.
+            </p>
           </div>
         </div>
       </header>
@@ -69,10 +74,23 @@
           <h2 id="ladder-title" class="section-title">Grid</h2>
           <p id="ladder-bounds" class="section-meta"></p>
         </div>
-        <div id="ladder" class="ladder" role="img" aria-label="Grid levels and current price">
-          <div id="rungs" class="rungs"></div>
-          <div id="marker" class="marker" hidden>
-            <span id="marker-price" class="marker-price"></span>
+        <p id="ladder-legend" class="ladder-legend">
+          <span class="legend-buy">Buy below</span>
+          <span class="legend-sell">Sell above</span>
+          <span>Bar length is resting size</span>
+        </p>
+        <div id="ladder" class="ladder">
+          <div
+            id="rungs"
+            class="rungs"
+            role="list"
+            aria-label="Grid levels"
+            aria-describedby="ladder-legend"
+          ></div>
+          <div class="marker-track">
+            <div id="marker" class="marker" hidden>
+              <span id="marker-price" class="marker-price"></span>
+            </div>
           </div>
         </div>
         <p id="ladder-empty" class="empty">No levels yet.</p>
@@ -97,6 +115,7 @@
             <h2 id="events-title" class="section-title">Log</h2>
           </div>
           <ol id="events" class="rows"></ol>
+          <p id="events-empty" class="empty">No events recorded yet.</p>
         </section>
       </div>
 
@@ -105,9 +124,10 @@
         <h2 id="controls-title" class="section-title">Controls</h2>
 
         <form id="config-form" class="config">
+          <h3 class="control-subtitle">Staged changes</h3>
           <p class="control-note">
-            Changes are written to the config file and take effect at the next restart. The engine keeps
-            running on its current settings until then.
+            This is a patch, not a view of every current setting. Blank fields stay unchanged. Lower and upper
+            bounds are prefilled from the running grid until you edit them.
           </p>
           <div class="config-grid">
             <label class="field">
@@ -140,6 +160,10 @@
             </label>
           </div>
           <button class="button" type="submit">Stage config changes</button>
+          <p class="control-note">
+            Staged values are written to the config file and take effect at the next restart. The engine keeps
+            running on its current settings until then.
+          </p>
         </form>
 
         <div class="control-row">
@@ -153,7 +177,7 @@
         </p>
       </section>
 
-      <p id="panel-error" class="notice notice-alarm" role="alert" hidden></p>
+      <p id="panel-error" class="notice notice-alarm" role="alert" aria-atomic="true" hidden></p>
     </main>
 
     <!-- Confirmation. Every destructive action passes through here, and the

@@ -393,6 +393,7 @@ export async function runControlAction(
     case "restart":
       summary = [
         "restart the engine; resting orders are LEFT on the exchange and reconciled on the way back up",
+        "if the engine is halted, restarting resumes trading",
         "any staged config change takes effect now",
         "if the config cannot start, the supervisor keeps retrying it — check the logs",
       ];
