@@ -54,13 +54,17 @@ function openOrder(level: number, side: "BUY" | "SELL", status: OrderRow["status
   };
 }
 
-test("levelRows: top level first, resting order side/status attached, gaps explicit", () => {
+test("levelRows: top level first, resting order side/status/size attached, gaps explicit", () => {
   const prices = ["50000.00", "51000.00", "52000.00"];
-  const rows = levelRows(prices, [openOrder(0, "BUY", "NEW"), openOrder(2, "SELL", "PARTIALLY_FILLED")]);
+  const rows = levelRows(prices, [
+    { ...openOrder(0, "BUY", "NEW"), origQty: "0.00120000" },
+    { ...openOrder(2, "SELL", "PARTIALLY_FILLED"), origQty: "0.00095000" },
+  ]);
   assert.deepEqual(rows, [
-    { index: 2, price: "52000.00", side: "SELL", status: "PARTIALLY_FILLED" },
-    { index: 1, price: "51000.00", side: null, status: null },
-    { index: 0, price: "50000.00", side: "BUY", status: "NEW" },
+    { index: 2, price: "52000.00", side: "SELL", status: "PARTIALLY_FILLED", qty: "0.00095000" },
+    // A gap carries no size, so the web ladder draws a tick rather than a bar.
+    { index: 1, price: "51000.00", side: null, status: null, qty: null },
+    { index: 0, price: "50000.00", side: "BUY", status: "NEW", qty: "0.00120000" },
   ]);
 });
 

@@ -58,6 +58,10 @@ export interface LevelRowView {
   price: string;
   side: "BUY" | "SELL" | null;
   status: string | null;
+  /** Resting size at this level, so the web ladder can draw depth. Null when
+   *  the level is empty. The TUI does not render it; the width of a terminal
+   *  column is better spent on price and status. */
+  qty: string | null;
 }
 
 /** Grid table rows, TOP level first, with the resting open order per level. */
@@ -70,6 +74,7 @@ export function levelRows(prices: readonly string[], openOrders: readonly OrderR
       price: prices[i]!,
       side: order?.side ?? null,
       status: order?.status ?? null,
+      qty: order?.origQty ?? null,
     });
   }
   return rows;

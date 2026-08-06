@@ -35,22 +35,36 @@
 
     <!-- Control panel -------------------------------------------------------->
     <main id="panel" class="panel" hidden>
+      <!-- The hero is the price, because that is what the page is opened to
+           see. The wordmark is not information and does not get the space. -->
       <header class="masthead">
-        <div class="masthead-id">
-          <span id="mode" class="mode">…</span>
-          <h1 id="symbol" class="wordmark wordmark-sm">…</h1>
+        <div class="masthead-top">
+          <div class="ident">
+            <span id="mode" class="mode">…</span>
+            <span id="symbol" class="ident-symbol">…</span>
+          </div>
+          <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
         </div>
-        <div class="masthead-state">
-          <p id="verdict" class="verdict">Connecting…</p>
-          <p id="verdict-detail" class="verdict-detail"></p>
+        <div class="readout">
+          <p id="price" class="price">—</p>
+          <div class="readout-state">
+            <p id="verdict" class="verdict">
+              <span id="pulse" class="pulse" aria-hidden="true"></span>
+              <span id="verdict-text">Connecting…</span>
+            </p>
+            <p id="verdict-detail" class="verdict-detail"></p>
+            <p id="spread" class="readout-meta"></p>
+          </div>
         </div>
-        <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
       </header>
 
-      <!-- The signature element: the grid as an actual ladder. Buys rest
-           below the price, sells above, and the marker sits where the market
-           is. Out of range, it clamps to the edge and says so. -->
-      <section class="ladder-panel" aria-labelledby="ladder-title">
+      <!-- The signature element: a depth ladder. Buys rest below the price and
+           lean cool to the left; sells rest above and lean warm to the right;
+           each bar's length is the size resting at that level. The marker is
+           laid across wherever the market actually is. Out of range it clamps
+           to the edge and turns alarm — the ladder should look wrong when the
+           situation is. -->
+      <section class="card ladder-panel" aria-labelledby="ladder-title">
         <div class="section-head">
           <h2 id="ladder-title" class="section-title">Grid</h2>
           <p id="ladder-bounds" class="section-meta"></p>
@@ -64,28 +78,30 @@
         <p id="ladder-empty" class="empty">No levels yet.</p>
       </section>
 
-      <section class="figures" aria-labelledby="figures-title">
+      <section class="card figures" aria-labelledby="figures-title">
         <h2 id="figures-title" class="section-title">Result</h2>
         <dl id="figures" class="figure-list"></dl>
       </section>
 
-      <section aria-labelledby="fills-title">
-        <div class="section-head">
-          <h2 id="fills-title" class="section-title">Fills</h2>
-        </div>
-        <ol id="fills" class="rows"></ol>
-        <p id="fills-empty" class="empty">Nothing filled yet.</p>
-      </section>
+      <div class="stream-pair">
+        <section class="card" aria-labelledby="fills-title">
+          <div class="section-head">
+            <h2 id="fills-title" class="section-title">Fills</h2>
+          </div>
+          <ol id="fills" class="rows"></ol>
+          <p id="fills-empty" class="empty">Nothing filled yet. Buys fill as the price comes down to them.</p>
+        </section>
 
-      <section aria-labelledby="events-title">
-        <div class="section-head">
-          <h2 id="events-title" class="section-title">Log</h2>
-        </div>
-        <ol id="events" class="rows"></ol>
-      </section>
+        <section class="card" aria-labelledby="events-title">
+          <div class="section-head">
+            <h2 id="events-title" class="section-title">Log</h2>
+          </div>
+          <ol id="events" class="rows"></ol>
+        </section>
+      </div>
 
       <!-- Controls last: reachable, never the first thing a thumb lands on. -->
-      <section class="controls" aria-labelledby="controls-title">
+      <section class="card controls" aria-labelledby="controls-title">
         <h2 id="controls-title" class="section-title">Controls</h2>
 
         <form id="config-form" class="config">

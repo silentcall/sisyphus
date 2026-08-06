@@ -9,27 +9,35 @@
  * would read a red/green ladder as one colour. Alarm red appears in exactly
  * one situation — the engine is halted, or is about to be — so its presence
  * on screen always means the same thing.
+ *
+ * The page is built around one question: is the bot fine, and can I stop it.
+ * So the price is the largest thing here, the ladder is an instrument rather
+ * than a diagram, and everything else is deliberately quiet.
  */
 
 :root {
-  --void: #12131a;
-  --slab: #191b24;
-  --slab-hi: #1f2230;
-  --line: #2b2e3d;
-  --text: #e8e6e3;
-  --text-dim: #9a9cab;
-  --text-faint: #6a6d7d;
-  --buy: #5b9dd9;
-  --sell: #d98b5b;
-  --alarm: #e05252;
-  --ok: #7fb069;
+  /* Deeper than the panels so surfaces can lift off it. The old base and slab
+     were three percent apart, which read as one flat wall. */
+  --void: #0a0c11;
+  --slab: #12161f;
+  --slab-hi: #1a1f2b;
+  --line: #232936;
+  --line-soft: #1b2028;
+  --text: #eceae7;
+  --text-dim: #98a0b2;
+  --text-faint: #5f6779;
+  --buy: #4fa3e3;
+  --sell: #e2894c;
+  --alarm: #ef4d4d;
+  --ok: #6fbf73;
 
   /* Monospace is the DISPLAY face here, not the code face: this panel is
      almost entirely aligned decimals, and it mirrors a terminal dashboard. */
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 
-  --rung-gap: 1.5rem;
+  --rung-gap: 1.85rem;
+  --radius: 3px;
 }
 
 * {
@@ -56,6 +64,17 @@ body {
   display: none !important;
 }
 
+/* Aligned decimals are the whole point of this panel; proportional digits
+   would make every number jitter on each poll. */
+.price,
+.rung-price,
+.rung-size,
+.figure-value,
+.marker-price,
+.readout-meta {
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---- type ---------------------------------------------------------------- */
 
 .wordmark {
@@ -64,11 +83,6 @@ body {
   font-weight: 700;
   letter-spacing: -0.04em;
   margin: 0;
-}
-
-.wordmark-sm {
-  font-size: clamp(1.25rem, 5vw, 1.6rem);
-  letter-spacing: -0.03em;
 }
 
 .section-title {
@@ -86,7 +100,7 @@ body {
   align-items: baseline;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.85rem;
 }
 
 .section-meta {
@@ -140,9 +154,9 @@ body {
   font-family: var(--mono);
   font-size: 1rem;
   color: var(--text);
-  background: var(--slab);
+  background: var(--void);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius);
   padding: 0.6rem 0.7rem;
   width: 100%;
 }
@@ -160,7 +174,7 @@ body {
   color: var(--text);
   background: var(--slab-hi);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius);
   padding: 0.65rem 1rem;
   cursor: pointer;
   transition: background 120ms ease;
@@ -191,11 +205,12 @@ body {
 }
 
 .button-alarm:hover:not(:disabled) {
-  background: rgba(224, 82, 82, 0.12);
+  background: rgba(239, 77, 77, 0.12);
 }
 
 .button-quiet {
   background: none;
+  border-color: transparent;
   color: var(--text-dim);
   font-weight: 500;
 }
@@ -203,47 +218,106 @@ body {
 /* ---- panel shell --------------------------------------------------------- */
 
 .panel {
-  max-width: 68rem;
+  max-width: 72rem;
   margin: 0 auto;
   padding: 1.25rem 1.25rem 4rem;
   display: flex;
   flex-direction: column;
-  gap: 2.5rem;
+  gap: 1.25rem;
 }
+
+/* Sections are objects, not paragraphs. Without a surface they all floated at
+   one depth and the page read as an undifferentiated wall of mono. */
+.card {
+  background: var(--slab);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 1.1rem 1.15rem;
+}
+
+/* ---- masthead and the price readout -------------------------------------- */
 
 .masthead {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 0.75rem 1rem;
-  align-items: start;
-  padding-bottom: 1.25rem;
-  border-bottom: 1px solid var(--line);
-}
-
-.masthead-id {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.9rem;
+  padding: 0.25rem 0.15rem 0.5rem;
+}
+
+.masthead-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.ident {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.ident-symbol {
+  font-family: var(--mono);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
 }
 
 .mode {
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.65rem;
   font-weight: 700;
   letter-spacing: 0.16em;
   color: var(--text-faint);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 0.15rem 0.4rem;
 }
 
+/* LIVE is the one mode where a mistake costs real money. It gets the alarm
+   colour permanently, so the mode chip alone tells you which bot this is. */
 .mode-live {
   color: var(--alarm);
+  border-color: var(--alarm);
 }
 
-.masthead-state {
-  grid-column: 1 / -1;
-  order: 3;
+.readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: last baseline;
+  gap: 0.5rem 1.5rem;
+}
+
+.price {
+  font-family: var(--mono);
+  font-size: clamp(3rem, 12vw, 4.5rem);
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  line-height: 1;
+  margin: 0;
+}
+
+.readout-state {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding-bottom: 0.2rem;
+}
+
+.readout-meta {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--text-faint);
+  margin: 0;
 }
 
 .verdict {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   font-family: var(--mono);
   font-size: 1rem;
   font-weight: 600;
@@ -265,14 +339,65 @@ body {
 .verdict-detail {
   font-size: 0.85rem;
   color: var(--text-dim);
-  margin: 0.15rem 0 0;
+  margin: 0;
+  max-width: 34rem;
+}
+
+/* A dashboard that never moves is indistinguishable from one that has frozen.
+   The pulse ticks on each successful poll and ages if data stops arriving —
+   which matters here, because stale data is a real halt condition. */
+.pulse {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+  opacity: 0.35;
+  transition: opacity 200ms ease;
+}
+
+.pulse-beat {
+  animation: beat 1.6s ease-out;
+}
+
+.pulse-stale {
+  opacity: 1;
+  background: var(--sell);
+}
+
+@keyframes beat {
+  0% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 currentColor;
+  }
+  70% {
+    opacity: 0.35;
+    box-shadow: 0 0 0 0.4rem transparent;
+  }
+  100% {
+    opacity: 0.35;
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 /* ---- the ladder (signature) ---------------------------------------------- */
 
+/* A depth ladder, the instrument this bot actually is. Levels stack in price
+   order; each resting order draws a bar whose length is the size resting
+   there. Buys lean cool and to the left of the rail, sells warm and to the
+   right — so a healthy grid reads as mass in the lower left and upper right,
+   and an unbalanced one is visible before you read a single number. */
+.ladder-panel {
+  padding-bottom: 1.35rem;
+}
+
 .ladder {
   position: relative;
-  padding: 0.5rem 0;
+  padding: 0.4rem 0;
+  /* The faintest possible statement of the same law the bars carry. */
+  background:
+    linear-gradient(to top, rgba(79, 163, 227, 0.05), transparent 42%),
+    linear-gradient(to bottom, rgba(226, 137, 76, 0.05), transparent 42%);
 }
 
 .rungs {
@@ -283,52 +408,91 @@ body {
 .rung {
   position: relative;
   display: grid;
-  grid-template-columns: 4.5rem 1fr 4.5rem;
+  grid-template-columns: 4.75rem 1fr 1fr 4.25rem;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0 0.6rem;
   height: var(--rung-gap);
   font-family: var(--mono);
   font-size: 0.8rem;
   color: var(--text-faint);
 }
 
-.rung::before {
-  content: "";
-  grid-column: 2;
-  height: 1px;
-  background: var(--line);
-}
-
-.rung-buy::before {
-  background: linear-gradient(to right, var(--buy), rgba(91, 157, 217, 0.15));
-}
-
-.rung-sell::before {
-  background: linear-gradient(to left, var(--sell), rgba(217, 139, 91, 0.15));
-}
-
 .rung-price {
   grid-column: 1;
   text-align: right;
+  color: var(--text-faint);
+}
+
+/* An occupied level earns full contrast; an empty one stays a tick on a
+   scale. The ladder should show at a glance where the orders actually are. */
+.rung-buy .rung-price,
+.rung-sell .rung-price {
   color: var(--text-dim);
 }
 
-.rung-order {
-  grid-column: 3;
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
+/* The two halves of the ladder, split by a continuous rail. */
+.rung-buyside {
+  grid-column: 2;
+  display: flex;
+  justify-content: flex-end;
+  border-right: 1px solid var(--line);
+  height: 100%;
+  align-items: center;
+  padding-right: 0.35rem;
 }
 
-.rung-buy .rung-order {
+.rung-sellside {
+  grid-column: 3;
+  display: flex;
+  justify-content: flex-start;
+  height: 100%;
+  align-items: center;
+  padding-left: 0.35rem;
+}
+
+/* Empty levels keep a hairline so the ladder still reads as a scale. */
+.rung-tick {
+  height: 1px;
+  width: 1.1rem;
+  background: var(--line);
+}
+
+.rung-bar {
+  height: 0.62rem;
+  border-radius: 1px;
+  min-width: 3px;
+  transition: width 260ms ease;
+}
+
+.rung-buy .rung-bar {
+  background: linear-gradient(to left, var(--buy), rgba(79, 163, 227, 0.35));
+}
+
+.rung-sell .rung-bar {
+  background: linear-gradient(to right, var(--sell), rgba(226, 137, 76, 0.35));
+}
+
+/* Not yet acknowledged by the exchange: drawn as an outline, because the
+   order is not resting there until it is. */
+.rung-pending .rung-bar {
+  background: none;
+  border: 1px dashed var(--text-faint);
+  height: 0.62rem;
+}
+
+.rung-size {
+  grid-column: 4;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+.rung-buy .rung-size {
   color: var(--buy);
 }
 
-.rung-sell .rung-order {
+.rung-sell .rung-size {
   color: var(--sell);
-}
-
-.rung-pending .rung-order {
-  color: var(--text-faint);
 }
 
 /* The live price: a line laid across the ladder wherever the market sits. */
@@ -340,22 +504,23 @@ body {
   display: flex;
   align-items: center;
   pointer-events: none;
+  transition: bottom 320ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 .marker::before {
   content: "";
   flex: 1;
-  height: 2px;
-  background: var(--text);
+  height: 1px;
+  background: linear-gradient(to right, transparent, var(--text) 12%, var(--text));
 }
 
 .marker-price {
   font-family: var(--mono);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 700;
   color: var(--void);
   background: var(--text);
-  padding: 0.05rem 0.4rem;
+  padding: 0.08rem 0.4rem;
   border-radius: 2px;
   white-space: nowrap;
 }
@@ -366,27 +531,27 @@ body {
 
 .marker-out .marker-price {
   background: var(--alarm);
-  color: #12131a;
+  color: #0a0c11;
 }
 
 /* ---- figures ------------------------------------------------------------- */
 
 .figure-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
-  gap: 1.25rem 1rem;
-  margin: 0.75rem 0 0;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 1.15rem 1rem;
+  margin: 0.85rem 0 0;
 }
 
 .figure {
   display: flex;
   flex-direction: column-reverse; /* value reads first, label explains it */
-  gap: 0.2rem;
+  gap: 0.15rem;
 }
 
 .figure-label {
-  font-size: 0.7rem;
-  letter-spacing: 0.08em;
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-faint);
   margin: 0;
@@ -394,9 +559,9 @@ body {
 
 .figure-value {
   font-family: var(--mono);
-  font-size: 1.35rem;
+  font-size: 1.4rem;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   margin: 0;
 }
 
@@ -410,22 +575,30 @@ body {
 
 /* ---- row lists ----------------------------------------------------------- */
 
+.stream-pair {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.25rem;
+}
+
 .rows {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
+  max-height: 22rem;
+  overflow-y: auto;
 }
 
 .row {
   display: flex;
   align-items: baseline;
   gap: 0.6rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--line);
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--line-soft);
   font-family: var(--mono);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
 }
 
 .row:last-child {
@@ -440,6 +613,7 @@ body {
 .row-side {
   flex: 0 0 2.5rem;
   font-weight: 700;
+  color: var(--text-faint);
 }
 
 .row-buy .row-side {
@@ -462,8 +636,6 @@ body {
 /* ---- controls ------------------------------------------------------------ */
 
 .controls {
-  border-top: 1px solid var(--line);
-  padding-top: 1.5rem;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
@@ -489,6 +661,8 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--line-soft);
 }
 
 .control-note {
@@ -504,7 +678,7 @@ body {
   font-size: 0.85rem;
   margin: 0;
   padding: 0.6rem 0.75rem;
-  border-radius: 2px;
+  border-radius: var(--radius);
   border-left: 2px solid var(--line);
   background: var(--slab);
 }
@@ -524,7 +698,7 @@ body {
 .confirm-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(9, 10, 14, 0.8);
+  background: rgba(5, 6, 9, 0.82);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -535,7 +709,7 @@ body {
 .confirm {
   background: var(--slab);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--radius);
   padding: 1.25rem;
   width: 100%;
   max-width: 32rem;
@@ -579,27 +753,33 @@ body {
 
 @media (min-width: 52rem) {
   :root {
-    --rung-gap: 1.7rem;
+    --rung-gap: 2.05rem;
   }
 
   .panel {
     padding: 2rem 2rem 5rem;
+    gap: 1.5rem;
+  }
+
+  .card {
+    padding: 1.35rem 1.5rem;
   }
 
   .masthead {
-    grid-template-columns: auto 1fr auto;
-    align-items: center;
+    padding: 0.5rem 0.25rem 0.75rem;
   }
 
-  .masthead-state {
-    grid-column: 2;
-    order: 0;
-    text-align: right;
+  .readout {
+    align-items: last baseline;
   }
 
   .rung {
-    grid-template-columns: 6rem 1fr 6rem;
+    grid-template-columns: 5.5rem 1fr 1fr 5rem;
     font-size: 0.85rem;
+  }
+
+  .stream-pair {
+    grid-template-columns: 1fr 1fr;
   }
 
   .confirm-backdrop {

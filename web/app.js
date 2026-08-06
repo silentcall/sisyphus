@@ -104,6 +104,13 @@ function renderLadder(status) {
   // levelRows() hands them over top-first; the ladder stacks bottom-up in CSS,
   // so reversing here puts the lowest price at the bottom where it belongs.
   const ordered = levels.slice().reverse();
+
+  // Bars are scaled against the largest resting size, so the ladder shows the
+  // shape of the book rather than absolute quantities that mean nothing
+  // without the symbol's own scale.
+  const sizes = ordered.map((l) => Number(l.qty)).filter((n) => Number.isFinite(n) && n > 0);
+  const largest = sizes.length > 0 ? Math.max(...sizes) : 0;
+
   for (const level of ordered) {
     const side = level.side === "BUY" ? "buy" : level.side === "SELL" ? "sell" : null;
     const pending = level.status === "PENDING_NEW";
@@ -112,7 +119,24 @@ function renderLadder(status) {
       ["rung", side ? `rung-${side}` : "", pending ? "rung-pending" : ""].filter(Boolean).join(" "),
     );
     rung.appendChild(el("span", "rung-price", level.price));
-    rung.appendChild(el("span", "rung-order", side ? (pending ? `${side} …` : side) : ""));
+
+    const buyside = el("span", "rung-buyside");
+    const sellside = el("span", "rung-sellside");
+    if (side === null) {
+      // An empty level still marks the scale, so the gaps stay readable.
+      buyside.appendChild(el("span", "rung-tick"));
+    } else {
+      const qty = Number(level.qty);
+      const share = largest > 0 && Number.isFinite(qty) && qty > 0 ? qty / largest : 1;
+      const bar = el("span", "rung-bar");
+      // A CSSOM write, not an inline style attribute parsed from markup, so
+      // style-src 'self' allows it with no exception granted.
+      bar.style.width = `${Math.max(8, share * 100)}%`;
+      (side === "buy" ? buyside : sellside).appendChild(bar);
+    }
+    rung.appendChild(buyside);
+    rung.appendChild(sellside);
+    rung.appendChild(el("span", "rung-size", side === null ? "" : pending ? "…" : (level.qty ?? "")));
     rungs.appendChild(rung);
   }
 
@@ -222,9 +246,37 @@ function renderVerdict(status) {
     because = (status.gate.reasons ?? []).join(" · ");
   }
 
-  verdict.textContent = text;
+  $("verdict-text").textContent = text;
   verdict.className = `verdict ${tone}`;
   detail.textContent = because;
+}
+
+/** The number the page is opened to see, plus the spread it came from. */
+function renderPrice(status) {
+  const mid = (status.bid + status.ask) / 2;
+  $("price").textContent = mid > 0 ? plain(mid) : "—";
+  $("spread").textContent =
+    status.bid > 0 && status.ask > 0 ? `bid ${plain(status.bid)} · ask ${plain(status.ask)}` : "";
+}
+
+/**
+ * Beat once per successful poll. A page that never changes looks identical to
+ * one whose connection died, and this bot halts on stale data — so "the data
+ * is still arriving" is status, not decoration.
+ */
+let lastBeatAt = 0;
+function beat() {
+  lastBeatAt = Date.now();
+  const pulse = $("pulse");
+  pulse.classList.remove("pulse-beat", "pulse-stale");
+  void pulse.offsetWidth; // restart the animation rather than let it no-op
+  pulse.classList.add("pulse-beat");
+}
+
+function checkStale() {
+  const pulse = $("pulse");
+  const stale = lastBeatAt > 0 && Date.now() - lastBeatAt > POLL_MS * 3;
+  pulse.classList.toggle("pulse-stale", stale);
 }
 
 function renderStatus(status) {
@@ -232,6 +284,7 @@ function renderStatus(status) {
   mode.textContent = status.mode ?? "";
   mode.className = status.mode === "LIVE" ? "mode mode-live" : "mode";
   $("symbol").textContent = status.symbol ?? "";
+  renderPrice(status);
   renderVerdict(status);
   renderLadder(status);
   renderFigures(status);
@@ -363,9 +416,12 @@ async function refresh() {
     return;
   }
   renderStatus(status.body);
+  beat();
   const events = await api("/api/events?limit=20");
   if (events.status === 200) renderEvents(events.body.events ?? []);
 }
+
+let staleTimer = null;
 
 function toPanel() {
   show($("gate"), false);
@@ -374,12 +430,17 @@ function toPanel() {
   timer = setInterval(() => {
     void refresh();
   }, POLL_MS);
+  if (staleTimer) clearInterval(staleTimer);
+  staleTimer = setInterval(checkStale, 1000);
   void refresh();
 }
 
 function toGate(message) {
   if (timer) clearInterval(timer);
   timer = null;
+  if (staleTimer) clearInterval(staleTimer);
+  staleTimer = null;
+  lastBeatAt = 0;
   closeConfirm();
   show($("panel"), false);
   show($("gate"), true);
