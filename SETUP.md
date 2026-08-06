@@ -215,8 +215,20 @@ load-bearing one:
 If both logins report the same address, `X-Forwarded-For` is not surviving the
 Docker NAT hop, the per-IP lockout is filing every request under one address,
 and one attacker could lock you out of your own bot. **Leave web control
-disabled until that is resolved.** This has not been verified on real
-hardware by anyone yet.
+disabled until that is resolved.**
+
+The NAT hop itself was measured on 2026-08-06: a published port does arrive from
+the bridge gateway rather than loopback, which is why `compose.yaml` sets
+`WEB_TRUST_PROXY_GATEWAY: "true"` on both services. The startup log states which
+gateway it trusted:
+
+```
+web control trusts X-Forwarded-For from gateway 172.18.0.1
+```
+
+If that line is missing, or reads `WARNING: WEB_TRUST_PROXY_GATEWAY is set but
+no default route was found`, the two-device check above will fail — fix it
+before enabling live web control.
 
 ### 2.5 Reboot recovery
 
@@ -277,7 +289,7 @@ canary-first real rather than theatre.
 | `REFUSING TO START: WEB_CONTROL_TOKEN is not set` | `webControlEnabled: true` without a token in the env file.                                                                           |
 | Binance error `-1021`                             | WSL clock drifted after sleep. `sudo hwclock -s`.                                                                                    |
 | Web UI unreachable                                | Container binds `0.0.0.0` internally and Docker publishes to host loopback — check `docker compose ps` shows `127.0.0.1:8788->8787`. |
-| Both logins show one IP                           | The `X-Forwarded-For` problem in 2.4. Disable web control.                                                                           |
+| Both logins show one IP                           | The `X-Forwarded-For` problem in 2.4. Check the startup log names a trusted gateway; if not, disable web control.                    |
 | Bot down, orders resting                          | `npm run flatten` equivalent: `docker compose exec live node /opt/sisyphus/dist/flatten.js`.                                         |
 
 **Before wiping any database, flatten first.** Deleting the DB cancels

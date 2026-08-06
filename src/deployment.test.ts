@@ -65,6 +65,14 @@ test("canary is source-pinned to testnet and container-only bind exposure is del
   const canary = serviceBlock(compose, "canary");
   for (const block of [live, canary]) {
     assert.match(block, /WEB_CONTROL_BIND_ADDRESS:\s*["']?0\.0\.0\.0["']?/);
+    // Verified against a running daemon: a published port arrives from the
+    // bridge gateway, not loopback. Without this the proxy's X-Forwarded-For
+    // is discarded and the per-IP lockout becomes a global one.
+    assert.match(
+      block,
+      /WEB_TRUST_PROXY_GATEWAY:\s*["']?true["']?/,
+      "published-port NAT means XFF must be trusted from the gateway",
+    );
   }
   assert.match(canary, /SISYPHUS_FORCE_TESTNET:\s*["']?true["']?/);
   assert.doesNotMatch(live, /SISYPHUS_FORCE_TESTNET/);

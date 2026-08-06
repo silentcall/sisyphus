@@ -50,7 +50,7 @@ import {
   type RotationRefusalReason,
   type RotationRequestResult,
 } from "./webControl.js";
-import { createControlServer } from "./webServer.js";
+import { createControlServer, parseDefaultGateway } from "./webServer.js";
 import { SessionTransitions } from "./sessionTransition.js";
 
 // ---------------------------------------------------------------------------
@@ -100,6 +100,29 @@ export function resolveWebControlBindAddress(env: Record<string, string | undefi
   const address = configured.trim();
   if (address === "") throw new ConfigError(["WEB_CONTROL_BIND_ADDRESS must not be empty"]);
   return address;
+}
+
+/**
+ * Startup step 4b: the socket peer whose X-Forwarded-For may be trusted on top
+ * of loopback.
+ *
+ * Opt-in via WEB_TRUST_PROXY_GATEWAY, because it is only correct behind
+ * Docker's published-port NAT, where the peer is the bridge gateway and the
+ * proxy's XFF would otherwise be discarded — collapsing the per-IP lockout
+ * into a global one. Safe there only because the host publishes to 127.0.0.1,
+ * so nothing but a host-local process can reach the port to forge a header.
+ * Returns undefined when off or when there is no default route to read.
+ */
+export function resolveTrustedProxyPeer(
+  env: Record<string, string | undefined> = process.env,
+  readRoute: () => string = () => readFileSync("/proc/net/route", "utf8"),
+): string | undefined {
+  if ((env["WEB_TRUST_PROXY_GATEWAY"] ?? "").trim().toLowerCase() !== "true") return undefined;
+  try {
+    return parseDefaultGateway(readRoute()) ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export { applyTestnetOverride } from "./config.js";
@@ -848,6 +871,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // ---- Optional web control (Section 21 wiring) ----
   if (controlToken !== null) {
     const bindAddress = resolveWebControlBindAddress();
+    const trustedProxyPeer = resolveTrustedProxyPeer();
     const auth = new WebAuth({
       store,
       token: controlToken,
@@ -861,6 +885,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       status: getModel,
       phase: () => transitions.phase,
       staticDir: resolve(import.meta.dirname, "..", "web"),
+      ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),
       log: (message) => logger.line("web", redactControlToken(message, controlToken)),
       control: {
         store,
@@ -914,6 +939,14 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     });
     controlServer.unref();
     log(`web control listening on http://${bindAddress}:${config.webControlPort}`);
+    if (trustedProxyPeer !== undefined) {
+      log(`web control trusts X-Forwarded-For from gateway ${trustedProxyPeer}`);
+    } else if ((process.env["WEB_TRUST_PROXY_GATEWAY"] ?? "").trim().toLowerCase() === "true") {
+      log(
+        "WARNING: WEB_TRUST_PROXY_GATEWAY is set but no default route was found — " +
+          "X-Forwarded-For stays untrusted and the per-IP lockout will apply globally",
+      );
+    }
     if (!config.useTestnet && !config.shadowMode) {
       log(LIVE_WEB_CONTROL_WARNING);
       void alerts

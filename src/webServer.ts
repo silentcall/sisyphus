@@ -117,20 +117,50 @@ export function safeStaticPath(root: string, urlPath: string): string | null {
   return target;
 }
 
+/** Strip the IPv4-mapped IPv6 prefix so a peer compares equal either way. */
+function unmapIpv4(addr: string): string {
+  return addr.startsWith("::ffff:") ? addr.slice("::ffff:".length) : addr;
+}
+
+/**
+ * The container's default gateway, parsed from /proc/net/route contents.
+ *
+ * Under Docker, a published port arrives from the bridge gateway rather than
+ * loopback, so without this the proxy's X-Forwarded-For is discarded and every
+ * request files under one address. Compose allocates network subnets
+ * dynamically, so the gateway must be discovered at runtime and never
+ * hardcoded. Returns null when there is no default route to read.
+ */
+export function parseDefaultGateway(procNetRoute: string): string | null {
+  for (const line of procNetRoute.split("\n").slice(1)) {
+    const f = line.trim().split(/\s+/);
+    const dest = f[1];
+    const gw = f[2];
+    if (dest !== "00000000" || gw === undefined || gw === "00000000") continue;
+    if (!/^[0-9A-Fa-f]{8}$/.test(gw)) continue;
+    // Little-endian hex: 010012AC is 172.18.0.1.
+    const octets = [gw.slice(6, 8), gw.slice(4, 6), gw.slice(2, 4), gw.slice(0, 2)];
+    return octets.map((o) => parseInt(o, 16)).join(".");
+  }
+  return null;
+}
+
 /**
  * The client's address for rate-limiting purposes.
  *
- * X-Forwarded-For is trusted ONLY when the socket peer is loopback, i.e. the
- * reverse proxy 21.2 requires. Trusting it unconditionally would let anyone
- * spoof a header and walk around the per-IP lockout; ignoring it entirely
- * would lump every request under 127.0.0.1 and lock the operator out on
- * someone else's brute force. The rightmost entry is the address the trusted
- * proxy itself observed.
+ * X-Forwarded-For is trusted ONLY when the socket peer is loopback (the
+ * reverse proxy 21.2 requires) or `trustedPeer`, the opt-in Docker gateway.
+ * Trusting it unconditionally would let anyone spoof a header and walk around
+ * the per-IP lockout; ignoring it entirely would lump every request under one
+ * address and lock the operator out on someone else's brute force. The
+ * rightmost entry is the address the trusted proxy itself observed.
  */
-export function clientIp(req: IncomingMessage): string {
+export function clientIp(req: IncomingMessage, trustedPeer?: string): string {
   const peer = req.socket.remoteAddress ?? "unknown";
-  const loopback = peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1";
-  if (!loopback) return peer;
+  const bare = unmapIpv4(peer);
+  const loopback = bare === "127.0.0.1" || peer === "::1";
+  const trusted = trustedPeer !== undefined && trustedPeer !== "" && bare === unmapIpv4(trustedPeer);
+  if (!loopback && !trusted) return peer;
   const raw = req.headers["x-forwarded-for"];
   const header = Array.isArray(raw) ? raw[raw.length - 1] : raw;
   if (header === undefined || header.trim() === "") return peer;
@@ -186,6 +216,10 @@ export interface WebServerDeps {
   staticDir: string;
   /** false only for local plaintext testing; production is always true. */
   secureCookies?: boolean;
+  /** Socket peer whose X-Forwarded-For is trusted in addition to loopback —
+   *  the Docker bridge gateway, opt-in via WEB_TRUST_PROXY_GATEWAY. Unset
+   *  outside a container, where loopback alone is correct. */
+  trustedProxyPeer?: string;
   now?: () => number;
   /** Detailed diagnostics; never sent to a client. */
   log?: (s: string) => void;
@@ -260,7 +294,7 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
   const method = req.method ?? "GET";
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname;
-  const ip = clientIp(req);
+  const ip = clientIp(req, deps.trustedProxyPeer);
 
   // ---- login: the only unauthenticated API route --------------------------
   if (path === "/api/login") {

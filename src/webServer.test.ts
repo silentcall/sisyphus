@@ -8,6 +8,7 @@ import { connect } from "node:net";
 
 import {
   clientIp,
+  parseDefaultGateway,
   contentTypeFor,
   createControlServer,
   errorResponse,
@@ -409,6 +410,65 @@ test("X-Forwarded-For is trusted only from a loopback peer", () => {
   );
   assert.equal(clientIp(make("127.0.0.1")), "127.0.0.1");
   assert.equal(clientIp(make("127.0.0.1", "  ")), "127.0.0.1", "an empty header is not an address");
+});
+
+test("the Docker gateway is trusted only when explicitly named", () => {
+  const make = (peer: string, xff?: string): IncomingMessage =>
+    ({
+      socket: { remoteAddress: peer },
+      headers: xff === undefined ? {} : { "x-forwarded-for": xff },
+    }) as unknown as IncomingMessage;
+
+  // The defect this fixes: through Docker's published-port NAT the peer is the
+  // bridge gateway, so without the opt-in every request files under one
+  // address and the per-IP lockout becomes global.
+  assert.equal(
+    clientIp(make("172.18.0.1", "100.64.0.9")),
+    "172.18.0.1",
+    "off by default: behaviour outside a container is unchanged",
+  );
+  assert.equal(
+    clientIp(make("172.18.0.1", "100.64.0.9"), "172.18.0.1"),
+    "100.64.0.9",
+    "the proxy's observation, once the gateway is trusted",
+  );
+  assert.equal(
+    clientIp(make("172.18.0.9", "100.64.0.9"), "172.18.0.1"),
+    "172.18.0.9",
+    "another container on the same bridge is not the gateway and cannot spoof",
+  );
+  assert.equal(
+    clientIp(make("::ffff:172.18.0.1", "100.64.0.9"), "172.18.0.1"),
+    "100.64.0.9",
+    "an IPv4-mapped peer is the same address",
+  );
+  assert.equal(
+    clientIp(make("127.0.0.1", "100.64.0.9"), "172.18.0.1"),
+    "100.64.0.9",
+    "loopback stays trusted alongside the gateway",
+  );
+  assert.equal(
+    clientIp(make("172.18.0.1", "100.64.0.9"), ""),
+    "172.18.0.1",
+    "an empty trusted peer trusts nothing",
+  );
+});
+
+test("the default gateway is parsed from /proc/net/route, little-endian", () => {
+  const route =
+    "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n" +
+    "eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n" +
+    "eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";
+  assert.equal(parseDefaultGateway(route), "172.18.0.1");
+
+  const noDefault = "Iface\tDestination\tGateway\tFlags\n" + "eth0\t000012AC\t00000000\t0001\n";
+  assert.equal(parseDefaultGateway(noDefault), null, "no default route is not a gateway");
+  assert.equal(parseDefaultGateway(""), null);
+  assert.equal(
+    parseDefaultGateway("Iface\tDestination\tGateway\neth0\t00000000\tZZZZZZZZ\n"),
+    null,
+    "a malformed gateway is refused, not coerced",
+  );
 });
 
 test("the status payload mirrors the dashboard, reports phase, and carries no secrets", () => {

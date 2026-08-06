@@ -10,6 +10,7 @@ import {
   prepareManualRotation,
   redactControlToken,
   resolveWebControlBindAddress,
+  resolveTrustedProxyPeer,
   resolveWebControlToken,
   rotationInventoryRefusal,
   rotationRefusalReason,
@@ -76,6 +77,24 @@ test("web control binds to loopback unless a non-loopback address is deliberatel
   assert.throws(
     () => resolveWebControlBindAddress({ WEB_CONTROL_BIND_ADDRESS: "  " }),
     /WEB_CONTROL_BIND_ADDRESS must not be empty/,
+  );
+});
+
+test("gateway trust is off unless opted in, and degrades to loopback-only when unreadable", () => {
+  const route = "Iface\tDestination\tGateway\tFlags\n" + "eth0\t00000000\t010012AC\t0003\n";
+  const ok = (): string => route;
+  const missing = (): string => {
+    throw new Error("ENOENT");
+  };
+
+  assert.equal(resolveTrustedProxyPeer({}, ok), undefined, "off by default");
+  assert.equal(resolveTrustedProxyPeer({ WEB_TRUST_PROXY_GATEWAY: "false" }, ok), undefined);
+  assert.equal(resolveTrustedProxyPeer({ WEB_TRUST_PROXY_GATEWAY: "true" }, ok), "172.18.0.1");
+  assert.equal(resolveTrustedProxyPeer({ WEB_TRUST_PROXY_GATEWAY: " TRUE " }, ok), "172.18.0.1");
+  assert.equal(
+    resolveTrustedProxyPeer({ WEB_TRUST_PROXY_GATEWAY: "true" }, missing),
+    undefined,
+    "an unreadable route table falls back to loopback-only rather than trusting everything",
   );
 });
 

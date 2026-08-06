@@ -12,6 +12,7 @@ services:
       - env/live.env
     environment:
       WEB_CONTROL_BIND_ADDRESS: "0.0.0.0"
+      WEB_TRUST_PROXY_GATEWAY: "true"
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
@@ -43,6 +44,7 @@ services:
       - env/canary.env
     environment:
       WEB_CONTROL_BIND_ADDRESS: "0.0.0.0"
+      WEB_TRUST_PROXY_GATEWAY: "true"
       SISYPHUS_FORCE_TESTNET: "true"
     ports:
       - "127.0.0.1:8788:8787"

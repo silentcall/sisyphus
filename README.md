@@ -89,10 +89,29 @@ token and all existing lockout, CSRF, double-confirm, CSP, and security-header
 defences remain enabled.
 
 The forwarded-IP contract is load-bearing. Current Tailscale source sets
-`X-Forwarded-For` to the tailnet client's address. `clientIp()` trusts it only
-when Node's socket peer is loopback. Docker's host-port forwarding is the last
-hop, and this repository's sandbox cannot run Docker or Tailscale to prove what
-peer Node observes. Before enabling live web control, perform this VPS check:
+`X-Forwarded-For` to the tailnet client's address, and `clientIp()` trusts that
+header only from a socket peer it has been told to trust.
+
+Docker's host-port forwarding is the last hop, and it was measured on 2026-08-06
+against a real daemon: a published port arrives from the **bridge gateway**
+(`172.17.0.1` on the default bridge, `172.18.0.1` on the user-defined network
+Compose creates), never from loopback. Left unhandled, `X-Forwarded-For` would
+be discarded, every request would file under that one address, and the per-IP
+lockout would become a global one — five bad tokens from any tailnet device
+would lock the operator out of the kill switch for fifteen minutes.
+
+`WEB_TRUST_PROXY_GATEWAY=true` resolves that. At startup the container reads its
+own default gateway from `/proc/net/route` and trusts `X-Forwarded-For` from
+exactly that address, in addition to loopback. Compose sets it on both services.
+It is **off by default**, so behaviour outside a container is unchanged, and it
+is safe inside one only because the host publishes to `127.0.0.1` — nothing but
+a host-local process can reach the port to forge a header. Compose reallocates
+subnets, so the address is discovered at runtime and never hardcoded; if the
+route table cannot be read, it degrades to loopback-only rather than trusting
+anything. Startup logs the gateway it trusted, or warns if the flag is set and
+no default route was found.
+
+Before enabling live web control, confirm it end-to-end on the VPS:
 
 1. Log in once from a tailnet laptop and once from a tailnet phone. Confirm the
    Telegram new-session alerts show their two distinct tailnet IPs, not one
