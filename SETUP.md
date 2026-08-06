@@ -141,6 +141,7 @@ docker compose run --rm --entrypoint sh canary -c 'cat > /var/lib/sisyphus/gridb
   "quotePerOrder": 12,
   "totalQuoteCapital": 120,
   "feePctPerSide": 0.00075,
+  "telegramEnabled": false,
   "webControlEnabled": true,
   "webControlPort": 8787
 }
@@ -148,9 +149,37 @@ EOF
 docker compose up -d --force-recreate --no-deps canary
 ```
 
+`telegramEnabled` defaults to **true**, and startup refuses when the token and
+chat id are empty — so leaving it out here, with the 1.3 template's blank
+Telegram values, produces a `REFUSING TO START` loop rather than a running bot.
+Set it false for the local run, or fill in real Telegram credentials.
+
+For Part 2 it must be **true**: the login alerts are how the 2.4 two-device
+check is performed, and they are your only notification that the bot halted.
+
 **Checkpoint:** the log shows `starting TESTNET <symbol>`, then a grid arming
 with BUY orders below the price, then
 `web control listening on http://0.0.0.0:8787`.
+
+Startup works through the checks in order, so the last line tells you what to
+fix next:
+
+```
+starting TESTNET LINKUSDT — config fingerprint 41807a3ee323
+deployment testnet override asserted — effective useTestnet=true
+filters ok: tick 0.00100000, step 0.01000000, minNotional 5
+price 8.20 inside [7.8, 8.55] with margin
+gate seeded with 500 candles (361 required)
+```
+
+`Binance HTTP 401 (code -2014) ... API-key format invalid` at this point means
+everything but your credentials is right — `env/canary.env` still holds
+placeholders.
+
+A refusal is a **permanent** failure, but `restart: on-failure` will keep
+retrying it with backoff, so the log repeats the same block forever. That is
+expected; fix the cause and `docker compose up -d --force-recreate --no-deps
+canary`.
 
 ### 1.6 The web UI
 

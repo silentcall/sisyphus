@@ -17,6 +17,15 @@ if [ "$(id -u)" -eq 0 ]; then
   exec gosu sisyphus "$@"
 fi
 
+# The normal path: the image sets USER sisyphus, and a fresh named volume
+# inherits the image directory's sisyphus ownership, so seeding needs no
+# privilege. Doing it here rather than in the root branch above is what keeps
+# the container compatible with cap_drop: ALL.
+if [ ! -e "$state_config" ]; then
+  cp "$seed_config" "$state_config"
+  chmod 0600 "$state_config"
+fi
+
 if [ ! -r "$state_config" ]; then
   echo "sisyphus: state config is missing or unreadable: $state_config" >&2
   exit 1

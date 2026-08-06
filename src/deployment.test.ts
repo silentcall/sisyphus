@@ -90,8 +90,23 @@ test("image build and bootstrap keep native modules compatible and seed the moun
   assert.match(entrypoint, /\/opt\/sisyphus\/defaults\/gridbot\.config\.json/);
   assert.match(entrypoint, /state_dir=\/var\/lib\/sisyphus/);
   assert.match(entrypoint, /state_config=\$state_dir\/gridbot\.config\.json/);
-  assert.match(entrypoint, /chown/);
-  assert.match(entrypoint, /exec gosu sisyphus/);
+  // Verified by running the image: compose sets cap_drop: ALL, which removes
+  // CAP_CHOWN and CAP_DAC_OVERRIDE. A root process could then neither chown the
+  // state volume nor traverse it, since the image creates it 0700 sisyphus —
+  // so a root bootstrap crash-loops. Privilege must be dropped in the image,
+  // and seeding must work without it.
+  assert.match(dockerfile, /^USER sisyphus$/m, "the image must not run as root");
+  assert.match(
+    dockerfile,
+    /install -d -o sisyphus -g sisyphus[^\n]*\/var\/lib\/sisyphus/,
+    "a fresh named volume inherits this ownership; that is what makes root unnecessary",
+  );
+  const afterRootBranch = entrypoint.slice(entrypoint.indexOf("exec gosu sisyphus"));
+  assert.match(
+    afterRootBranch,
+    /cp "\$seed_config" "\$state_config"/,
+    "the non-root path must seed the config, not merely require it",
+  );
 });
 
 test("backup destination is a different named volume from both protected state volumes", () => {
