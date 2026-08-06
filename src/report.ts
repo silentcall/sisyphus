@@ -11,6 +11,7 @@ import { BinanceRest } from "./binanceRest.js";
 import { computeDailyStats, type DayKline, type DailyStats } from "./dailyStats.js";
 import { parseGateTransitions } from "./scan.js";
 import { utcMidnight } from "./risk.js";
+import { auditFees, formatFeeAudit, makerRejectStats } from "./feeAudit.js";
 
 // ---------------------------------------------------------------------------
 // Pure aggregation helpers (exported for tests)
@@ -138,6 +139,8 @@ export function formatReport(input: {
   orderCounts: readonly { symbol: string; side: string; status: string; n: number }[];
   totalQuoteCapital: number;
   feesRecordedZero: boolean;
+  /** The configured assumption the measured rate is judged against. */
+  feePctPerSide: number;
   bankedQuote?: number;
 }): string {
   const lines: string[] = [];
@@ -188,6 +191,17 @@ export function formatReport(input: {
     bySymbol.set(c.symbol, bucket);
   }
   for (const [sym, parts] of bySymbol) lines.push(`  ${sym}: ${parts.join(", ")}`);
+  lines.push("");
+
+  // feePctPerSide is an assumption the step floor and capture ratio are both
+  // computed from. Measuring it against what was actually charged is the only
+  // way a wrong one ever surfaces.
+  lines.push(
+    formatFeeAudit(
+      auditFees(input.cycles, input.feePctPerSide),
+      makerRejectStats(input.orderCounts, input.symbol),
+    ),
+  );
   lines.push("");
 
   if (days !== null && all.cycles > 0) {
@@ -358,6 +372,7 @@ async function main(): Promise<void> {
         dbPath,
         nowMs: Date.now(),
         firstActivityMs: firstEventTs,
+        feePctPerSide: config.feePctPerSide,
         cycles,
         holds: holdMinutes(cycles, getOrder),
         inventory: openInventory(open, getOrder),

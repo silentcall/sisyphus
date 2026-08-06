@@ -149,6 +149,7 @@ test("formatReport: run rate, per-day rows, and the zero-fee warning", () => {
     orderCounts: [{ symbol: "AVAXUSDT", side: "BUY", status: "FILLED", n: 2 }],
     totalQuoteCapital: 120,
     feesRecordedZero: true,
+    feePctPerSide: 0.00075,
   });
   assert.match(text, /all-time: 1 cycle\(s\), net \+0\.0900/);
   assert.match(text, /2026-07-12: 1 cycle\(s\)/);
