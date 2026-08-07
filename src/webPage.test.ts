@@ -262,3 +262,39 @@ test("the design record publishes the measured contrast and honest layout limita
   assert.match(design, /one source order/i);
   assert.match(design, /cannot create a genuinely\s+different reading order/i);
 });
+
+// ---- deferred behavioural defects, closed 2026-08-07 ----
+
+test("polling is single-flight and discards a superseded response", () => {
+  // A 5s interval does not bound a request. Overlapping polls resolve in
+  // whatever order the network decides, so a stalled response could repaint
+  // the panel with a stale price and a grid that no longer exists.
+  assert.match(jsCode, /let polling = false/);
+  assert.match(jsCode, /if \(polling\) return/, "a second poll never starts while one is in flight");
+  assert.match(jsCode, /seq !== pollSeq/, "a late response is dropped rather than rendered");
+  assert.match(jsCode, /finally \{\s*polling = false/, "the guard clears even when a poll throws");
+});
+
+test("a lifecycle transition is shown, and gates the actions the server would refuse", () => {
+  for (const phase of ["stopping", "halting", "rotating"]) {
+    assert.match(jsCode, new RegExp(`status\\.phase === "${phase}"`), `${phase} is rendered`);
+  }
+  assert.match(jsCode, /function gateControls/);
+  assert.match(jsCode, /\["restart", "stop", "config-submit"\]/, "the refusable actions are gated");
+  assert.match(html, /id="config-submit"/);
+  assert.match(html, /id="phase-note"[^>]*role="status"/);
+  // The kill switch is a safety action the server never refuses; gating it
+  // would remove the control exactly when something is already wrong.
+  const gate = jsCode.slice(jsCode.indexOf("function gateControls"));
+  assert.ok(!/"kill"/.test(gate.slice(0, gate.indexOf("\n}"))), "the kill switch is never disabled");
+});
+
+test("config fields are validated against config.ts's own rules, no stricter", () => {
+  assert.match(jsCode, /numGrids: \{ positive: true, integer: true, min: 2, max: 200 \}/);
+  assert.match(jsCode, /must be greater than zero/);
+  assert.match(jsCode, /must be a whole number/);
+  assert.match(jsCode, /lowerBound must be below upperBound/);
+  // Only checked when BOTH are supplied: staging one half of a range against
+  // the running value is legitimate and the server judges that pair.
+  assert.match(jsCode, /payload\.lowerBound !== undefined && payload\.upperBound !== undefined/);
+});

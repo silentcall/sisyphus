@@ -159,12 +159,14 @@
               <input class="field-input" type="text" inputmode="decimal" name="maxUnrealizedLossQuote" />
             </label>
           </div>
-          <button class="button" type="submit">Stage config changes</button>
+          <button id="config-submit" class="button" type="submit">Stage config changes</button>
           <p class="control-note">
             Staged values are written to the config file and take effect at the next restart. The engine keeps
             running on its current settings until then.
           </p>
         </form>
+
+        <p id="phase-note" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
 
         <div class="control-row">
           <button id="restart" class="button" type="button">Restart the engine</button>

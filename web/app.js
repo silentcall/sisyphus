@@ -231,7 +231,22 @@ function renderVerdict(status) {
   let tone = "verdict-ok";
   let because = "";
 
-  if (status.halted) {
+  // A lifecycle transition outranks the trading verdict: while the engine is
+  // halting, rotating or stopping, "Trading" is simply not what is happening,
+  // and the server will refuse most actions until it settles.
+  if (status.phase === "stopping") {
+    text = "Stopping";
+    tone = "verdict-warn";
+    because = "The engine is shutting down. Resting orders are left on the exchange.";
+  } else if (status.phase === "halting") {
+    text = "Halting";
+    tone = "verdict-alarm";
+    because = "Cancelling every resting order. This retries and can take minutes.";
+  } else if (status.phase === "rotating") {
+    text = "Rotating";
+    tone = "verdict-warn";
+    because = "Flatten, reconcile and restart on the new range are in progress.";
+  } else if (status.halted) {
     text = "Halted";
     tone = "verdict-alarm";
     because = status.haltReason ?? "";
@@ -252,6 +267,30 @@ function renderVerdict(status) {
   if ($("verdict-text").textContent !== text) $("verdict-text").textContent = text;
   verdict.className = `verdict ${tone}`;
   if (detail.textContent !== because) detail.textContent = because;
+}
+
+/**
+ * Gate the controls the server would refuse anyway.
+ *
+ * Once a transition owns the session, SessionTransitions rejects a second one,
+ * so offering live-looking Stop and Restart buttons during a halt or rotation
+ * invites a click that silently does nothing. The kill switch is deliberately
+ * NEVER gated: a halt is a safety action the server never refuses, and the one
+ * moment it must work is the moment something else is already going wrong.
+ */
+function gateControls(status) {
+  const settled = status.phase === undefined || status.phase === "running";
+  for (const id of ["restart", "stop", "config-submit"]) {
+    const el = $(id);
+    if (el) el.disabled = !settled;
+  }
+  const note = $("phase-note");
+  if (note) {
+    note.textContent = settled
+      ? ""
+      : `${status.phase} — stop, restart and config changes are unavailable until this finishes. The kill switch still works.`;
+    show(note, !settled);
+  }
 }
 
 /** The number the page is opened to see, plus the spread it came from. */
@@ -296,6 +335,7 @@ function renderStatus(status) {
   $("symbol").textContent = status.symbol ?? "";
   renderPrice(status);
   renderVerdict(status);
+  gateControls(status);
   renderLadder(status);
   renderFigures(status);
   renderFills(status);
@@ -400,6 +440,34 @@ const NUMERIC_FIELDS = [
   "maxUnrealizedLossQuote",
 ];
 
+/**
+ * Rules mirrored from config.ts's own `num()` calls, deliberately no stricter.
+ * The server stays authoritative and its errors are what the operator sees on
+ * anything subtle; this exists so an obvious slip is caught at the field that
+ * caused it, instead of coming back as one line at the bottom of the page.
+ * A client rule stricter than the server's would refuse a config the bot would
+ * happily run, so these only reject what config.ts definitely rejects.
+ */
+const FIELD_RULES = {
+  lowerBound: { positive: true },
+  upperBound: { positive: true },
+  numGrids: { positive: true, integer: true, min: 2, max: 200 },
+  quotePerOrder: { positive: true },
+  totalQuoteCapital: { positive: true },
+  maxDailyLossQuote: { positive: true },
+  maxUnrealizedLossQuote: { positive: true },
+};
+
+function fieldError(name, value) {
+  const rule = FIELD_RULES[name];
+  if (!Number.isFinite(value)) return "must be a number";
+  if (rule?.positive && value <= 0) return "must be greater than zero";
+  if (rule?.integer && !Number.isInteger(value)) return "must be a whole number";
+  if (rule?.min !== undefined && value < rule.min) return `must be at least ${rule.min}`;
+  if (rule?.max !== undefined && value > rule.max) return `must be at most ${rule.max}`;
+  return null;
+}
+
 /** Only fields the operator actually filled in are sent. Everything else is
  *  left alone — a blank box means "don't touch this", not "set it to zero". */
 function configPayload() {
@@ -409,8 +477,16 @@ function configPayload() {
     const raw = (form.elements[name]?.value ?? "").trim();
     if (raw === "") continue;
     const value = Number(raw);
-    if (!Number.isFinite(value)) return { error: `${name} must be a number.` };
+    const problem = fieldError(name, value);
+    if (problem !== null) return { error: `${name} ${problem}.`, field: name };
     payload[name] = value;
+  }
+  // Checked only when the operator supplied both: staging one half of a range
+  // against the running value is legitimate, and the server judges that pair.
+  if (payload.lowerBound !== undefined && payload.upperBound !== undefined) {
+    if (payload.lowerBound >= payload.upperBound) {
+      return { error: "lowerBound must be below upperBound.", field: "lowerBound" };
+    }
   }
   return { payload };
 }
@@ -419,21 +495,43 @@ function configPayload() {
 
 let timer = null;
 
+/**
+ * Polling is single-flight, and late responses are discarded.
+ *
+ * The interval is 5s but a request has no such bound. Without the guard a slow
+ * poll and a fresh one overlap, and whichever RESOLVES last wins — so a stalled
+ * response can land after a newer one and repaint the panel with a stale price,
+ * a stale verdict, and a grid that no longer exists. On a page whose job is to
+ * tell you whether the bot is fine, showing old state as current is worse than
+ * showing nothing.
+ */
+let polling = false;
+let pollSeq = 0;
+
 async function refresh() {
-  const status = await api("/api/status");
-  if (status.status === 401) {
-    toGate("Your session ended. Sign in again.");
-    return;
+  if (polling) return; // a poll is already in flight; the next tick will do
+  polling = true;
+  const seq = ++pollSeq;
+  try {
+    const status = await api("/api/status");
+    if (seq !== pollSeq) return; // superseded while awaiting
+    if (status.status === 401) {
+      toGate("Your session ended. Sign in again.");
+      return;
+    }
+    if (status.status !== 200) {
+      notice($("panel-error"), "Cannot reach the bot. Retrying.");
+      $("panel-error").className = "notice notice-alarm";
+      return;
+    }
+    renderStatus(status.body);
+    beat();
+    const events = await api("/api/events?limit=20");
+    if (seq !== pollSeq) return;
+    if (events.status === 200) renderEvents(events.body.events ?? []);
+  } finally {
+    polling = false;
   }
-  if (status.status !== 200) {
-    notice($("panel-error"), "Cannot reach the bot. Retrying.");
-    $("panel-error").className = "notice notice-alarm";
-    return;
-  }
-  renderStatus(status.body);
-  beat();
-  const events = await api("/api/events?limit=20");
-  if (events.status === 200) renderEvents(events.body.events ?? []);
 }
 
 let staleTimer = null;

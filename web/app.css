@@ -816,6 +816,13 @@ body {
   color: var(--alarm);
 }
 
+/* Warm, not alarm: a lifecycle transition is degraded operation, not an
+   emergency, and red has to keep meaning "intervene now". */
+.notice-warn {
+  border-left-color: var(--sell);
+  color: var(--sell);
+}
+
 .notice-ok {
   border-left-color: var(--ok);
   color: var(--ok);
