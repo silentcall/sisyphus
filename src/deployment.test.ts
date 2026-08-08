@@ -101,12 +101,29 @@ test("image build and bootstrap keep native modules compatible and seed the moun
     /install -d -o sisyphus -g sisyphus[^\n]*\/var\/lib\/sisyphus/,
     "a fresh named volume inherits this ownership; that is what makes root unnecessary",
   );
-  const afterRootBranch = entrypoint.slice(entrypoint.indexOf("exec gosu sisyphus"));
   assert.match(
-    afterRootBranch,
+    entrypoint,
     /cp "\$seed_config" "\$state_config"/,
-    "the non-root path must seed the config, not merely require it",
+    "seeding must work without privilege, not merely be required",
   );
+  // gosu only ever existed to drop privilege from a root entrypoint. With
+  // USER sisyphus it became unreachable, while still shipping a 2024 Go
+  // stdlib that accounted for 4 critical and 29 high CVEs — every golang
+  // finding in the image.
+  // Comments are prose, not behaviour: the entrypoint has to be able to record
+  // WHY gosu was removed without that explanation failing the check.
+  const entrypointCode = entrypoint.replace(/^\s*#.*$/gm, "");
+  const dockerfileCode = dockerfile.replace(/^\s*#.*$/gm, "");
+  assert.ok(!/gosu/.test(entrypointCode), "the entrypoint must not re-exec through gosu");
+  assert.ok(!/gosu/.test(dockerfileCode), "gosu must not be installed");
+  assert.ok(!/\bid -u\b/.test(entrypointCode), "there is one code path, not a root branch");
+  // npm, npx, corepack and yarn are build-time tools. They ship in the base
+  // image with their own bundled dependency tree (tar, brace-expansion,
+  // ip-address, undici), which is the whole remaining npm-side CVE surface,
+  // and the runtime runs `node dist/index.js` and nothing else.
+  assert.match(dockerfile, /rm -rf \/usr\/local\/lib\/node_modules\/npm/, "npm is stripped at runtime");
+  assert.match(dockerfile, /\/usr\/local\/bin\/npx/);
+  assert.match(dockerfile, /corepack/);
 });
 
 test("backup destination is a different named volume from both protected state volumes", () => {

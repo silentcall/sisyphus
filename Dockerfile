@@ -1,7 +1,16 @@
-FROM node:24-bookworm-slim AS base
+# Debian 13 (trixie) rather than 12 (bookworm): bookworm-slim ships perl, whose
+# 5.36 packaging carried the last 2 critical and 2 high CVEs in this image.
+# trixie-slim does not install perl at all. Both stages share this base, so the
+# glibc better-sqlite3 compiles against always matches the one it runs against.
+FROM node:24-trixie-slim AS base
 
+# No gosu. It exists to drop privilege from a root entrypoint, and this image
+# has not run as root since USER sisyphus was added — so it was dead weight
+# carrying a Go stdlib from 2024 with 4 critical and 29 high CVEs, which was
+# every golang finding in the image. tini stays: it is C, and it is what makes
+# Node PID 1 handle signals and reap children.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates gosu tini \
+    && apt-get install -y --no-install-recommends ca-certificates tini \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 sisyphus \
     && useradd --system --uid 10001 --gid sisyphus --home-dir /var/lib/sisyphus --shell /usr/sbin/nologin sisyphus
@@ -31,6 +40,16 @@ COPY package.json package-lock.json /opt/sisyphus/
 COPY web /opt/sisyphus/web
 COPY gridbot.config.example.json /opt/sisyphus/defaults/gridbot.config.json
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/sisyphus-entrypoint
+
+# The runtime runs `node dist/index.js` and nothing else — npm, npx, corepack
+# and yarn are build-time tools that only ship here because the base image
+# carries them. They bring their own bundled dependency tree (tar,
+# brace-expansion, ip-address, undici), which is the entire remaining npm-side
+# CVE surface. Removing them changes nothing the container can do.
+RUN rm -rf /usr/local/lib/node_modules/npm \
+    /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 
 # Drop privilege in the image, not in the entrypoint. compose.yaml sets
 # cap_drop: ALL, which removes CAP_CHOWN and CAP_DAC_OVERRIDE — so a root
