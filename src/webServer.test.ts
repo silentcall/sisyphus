@@ -773,6 +773,42 @@ test("the candidates panel is session-gated, read-only, and serves the persisted
   }
 });
 
+test("the report route is session-gated, GET-only, and absent when unwired", async () => {
+  // Omitted dep = 404 rather than a half-wired route that throws.
+  const bare = deps();
+  const b = await serve(bare);
+  try {
+    const cookie = await loginCookie(b.call);
+    assert.equal((await b.call("/api/report", { headers: { cookie } })).status, 404);
+  } finally {
+    await b.close();
+    bare.store.close();
+  }
+
+  let calls = 0;
+  const d = deps({
+    report: () => {
+      calls += 1;
+      return "GridBot report — TESTNET LINKUSDT";
+    },
+  });
+  const { call, close } = await serve(d);
+  try {
+    assert.equal((await call("/api/report")).status, 401, "a session is required");
+    assert.equal(calls, 0, "an unauthenticated request must not run the query");
+
+    const cookie = await loginCookie(call);
+    assert.equal((await call("/api/report", { method: "POST", headers: { ...csrf, cookie } })).status, 405);
+
+    const res = await call("/api/report", { headers: { cookie } });
+    assert.equal(res.status, 200);
+    assert.match(((await res.json()) as { text: string }).text, /GridBot report/);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
 test("the static page is served, and it is the only thing served unauthenticated", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-webroot-"));
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>t</title>");

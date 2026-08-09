@@ -635,6 +635,21 @@ $("login").addEventListener("submit", async (e) => {
   );
 });
 
+// The report is fetched only when opened. It is the heaviest read on the page
+// and most visits never need it.
+let reportShown = false;
+$("report-toggle").addEventListener("click", async () => {
+  reportShown = !reportShown;
+  const toggle = $("report-toggle");
+  toggle.textContent = reportShown ? "Hide" : "Show";
+  toggle.setAttribute("aria-expanded", String(reportShown));
+  show($("report"), reportShown);
+  if (!reportShown) return;
+  $("report").textContent = "Loading…";
+  const res = await api("/api/report");
+  $("report").textContent = res.status === 200 ? (res.body.text ?? "") : "Could not load the report.";
+});
+
 $("sign-out").addEventListener("click", async () => {
   await api("/api/logout", { method: "POST", body: {} });
   toGate(null);

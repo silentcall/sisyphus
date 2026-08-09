@@ -697,6 +697,21 @@ export class GridStore {
   }
 
   /** Order counts by symbol/side/status (offline reporting). */
+  /**
+   * Timestamp of the earliest recorded event, or null when there are none.
+   *
+   * The report needs "when did this deployment start" and used to get it with
+   * recentEvents(1_000_000).at(-1) — loading a million rows to read one field.
+   * Harmless in a CLI run, but the web report serves from the process running
+   * the engine, so it has to be cheap. Events are append-only in time order and
+   * id is the autoincrement rowid, so ORDER BY id LIMIT 1 is an index seek.
+   */
+  firstEventTs(): number | null {
+    const row = this.#db.prepare(`SELECT ts FROM events ORDER BY id LIMIT 1`).get() as
+      { ts: number } | undefined;
+    return row?.ts ?? null;
+  }
+
   orderCounts(): { symbol: string; side: "BUY" | "SELL"; status: OrderStatus; n: number }[] {
     return this.#db
       .prepare(`SELECT symbol, side, status, COUNT(*) AS n FROM orders GROUP BY symbol, side, status`)

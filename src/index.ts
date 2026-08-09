@@ -51,6 +51,7 @@ import {
   type RotationRequestResult,
 } from "./webControl.js";
 import { createControlServer, parseDefaultGateway } from "./webServer.js";
+import { buildReportText } from "./report.js";
 import { SessionTransitions } from "./sessionTransition.js";
 
 // ---------------------------------------------------------------------------
@@ -490,7 +491,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   log(`gate seeded with ${gate.candleCount} candles (${gate.requiredCandles} required)`);
 
   // State, alerts, risk.
-  const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const store = new GridStore(dbPath);
   // A half-finished rotation means the config and the exchange may disagree —
   // starting the engine there would trade on a broken map (Section 11.7).
   const rotationState = store.getMeta("rotationState");
@@ -914,6 +916,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       phase: () => transitions.phase,
       staticDir: resolve(import.meta.dirname, "..", "web"),
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
+      report: () => buildReportText(store, config, Date.now(), dbPath),
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),
       log: (message) => logger.line("web", redactControlToken(message, controlToken)),
       control: {

@@ -118,6 +118,19 @@
         </p>
       </section>
 
+      <!-- The same artifact `npm run report` prints, from the database only.
+           No network: the daily ledger stays CLI-only because it fetches
+           klines, and this renders inside the process holding live orders. -->
+      <section class="card" aria-labelledby="report-title">
+        <div class="section-head">
+          <h2 id="report-title" class="section-title">Report</h2>
+          <button id="report-toggle" class="button button-quiet" type="button" aria-expanded="false">
+            Show
+          </button>
+        </div>
+        <pre id="report" class="report" hidden></pre>
+      </section>
+
       <div class="stream-pair">
         <section class="card" aria-labelledby="fills-title">
           <div class="section-head">

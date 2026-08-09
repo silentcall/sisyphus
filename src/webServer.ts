@@ -221,6 +221,9 @@ export interface WebServerDeps {
   /** How old the persisted scan may be before the candidates panel calls it
    *  stale. Derived from scanIntervalHours; display only, never a refusal. */
   scanMaxAgeMs?: number;
+  /** Renders the same report `npm run report` prints, from the database only.
+   *  Omitted = the route 404s rather than existing half-wired. */
+  report?: () => string;
   /** Socket peer whose X-Forwarded-For is trusted in addition to loopback —
    *  the Docker bridge gateway, opt-in via WEB_TRUST_PROXY_GATEWAY. Unset
    *  outside a container, where loopback alone is correct. */
@@ -382,6 +385,12 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     const now = (deps.now ?? Date.now)();
     const maxAge = deps.scanMaxAgeMs ?? 6 * 3_600_000;
     return json(200, candidatesPayload(deps.store.latestScanRows(), now, maxAge));
+  }
+
+  if (path === "/api/report") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.report === undefined) return errorResponse(404, "not found");
+    return json(200, { text: deps.report() });
   }
 
   // ---- control actions (step 43) ------------------------------------------

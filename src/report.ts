@@ -349,6 +349,40 @@ export async function buildDailyStats(
   return rows;
 }
 
+/**
+ * The core report as text, from the database alone.
+ *
+ * Deliberately excludes the daily ledger: buildDailyStats fetches klines, and
+ * this runs inside the process holding live orders when the web panel asks for
+ * it. Network in a request handler on the trading event loop is not a trade
+ * worth making. The CLI prints the ledger separately, after this.
+ */
+export function buildReportText(
+  store: GridStore,
+  config: GridBotConfig,
+  nowMs: number,
+  dbPath: string,
+): string {
+  const environment = ledgerEnvironment(config);
+  const cycles = store.allCycles({ symbol: config.symbol, environment });
+  const getOrder = (id: string): OrderRow | undefined => store.getOrder(id);
+  return formatReport({
+    mode: config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE",
+    symbol: config.symbol,
+    dbPath,
+    nowMs,
+    firstActivityMs: store.firstEventTs(),
+    feePctPerSide: config.feePctPerSide,
+    cycles,
+    holds: holdMinutes(cycles, getOrder),
+    inventory: openInventory(store.openOrders(), getOrder),
+    orderCounts: store.orderCounts(),
+    totalQuoteCapital: config.totalQuoteCapital,
+    feesRecordedZero: cycles.length > 0 && cycles.every((c) => c.feeQuote === 0),
+    bankedQuote: store.bankedTotal(environment),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -358,30 +392,8 @@ async function main(): Promise<void> {
   const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
   const store = new GridStore(dbPath);
   try {
-    const environment = ledgerEnvironment(config);
-    const cycles = store.allCycles({ symbol: config.symbol, environment });
     const allCycleBuckets = cyclesByLedgerBucket(store.allCycles());
-    const counts = store.orderCounts();
-    const open = store.openOrders();
-    const getOrder = (id: string): OrderRow | undefined => store.getOrder(id);
-    const firstEventTs = store.recentEvents(1_000_000).at(-1)?.ts ?? null;
-    console.log(
-      formatReport({
-        mode: config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE",
-        symbol: config.symbol,
-        dbPath,
-        nowMs: Date.now(),
-        firstActivityMs: firstEventTs,
-        feePctPerSide: config.feePctPerSide,
-        cycles,
-        holds: holdMinutes(cycles, getOrder),
-        inventory: openInventory(open, getOrder),
-        orderCounts: counts,
-        totalQuoteCapital: config.totalQuoteCapital,
-        feesRecordedZero: cycles.length > 0 && cycles.every((c) => c.feeQuote === 0),
-        bankedQuote: store.bankedTotal(environment),
-      }),
-    );
+    console.log(buildReportText(store, config, Date.now(), dbPath));
     if (allCycleBuckets.length > 0) {
       console.log("\nCycle ledger buckets (environment/symbol)");
       for (const bucket of allCycleBuckets) {

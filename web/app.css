@@ -818,6 +818,23 @@ body {
 
 /* Warm, not alarm: a lifecycle transition is degraded operation, not an
    emergency, and red has to keep meaning "intervene now". */
+/* The report is a text artifact, shown as one. It scrolls inside its own box
+   so a long ledger cannot make the page scroll sideways. */
+.report {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  color: var(--text-dim);
+  background: var(--void);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+  margin: 0;
+  max-height: 30rem;
+  overflow: auto;
+  white-space: pre;
+}
+
 .section-meta-warn {
   color: var(--sell);
 }
