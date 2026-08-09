@@ -9,6 +9,7 @@ import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js
 import { BinanceRest, type RequestParams } from "./binanceRest.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { GridStore, ledgerEnvironment } from "./state.js";
+import { fetchAdvisories, formatAdvisories, incumbentWarning } from "./advisories.js";
 import { RiskMonitor } from "./risk.js";
 import {
   sMinFraction,
@@ -417,6 +418,27 @@ export async function performScan(
         ? `  UNHEALTHY:\n${health.reasons.map((r) => `    ${r}`).join("\n")}`
         : "  healthy — all H rules green",
     );
+    // Advisories: exchange announcements as facts, printed beside the numbers.
+    // Outside every decision loop — no rule below consults them, and an
+    // unreachable feed is reported and then ignored. The incumbent warning
+    // comes first: a removal notice for the pair we are trading RIGHT NOW
+    // outranks any suggestion about what to trade next.
+    // The asset universe comes from the SAME exchangeInfo this scan used, so
+    // matching is environment-dependent: on testnet, assets that exist only on
+    // live (AEUR, say) cannot be matched and their notices fall into the
+    // "further notices" count instead. That is the conservative direction —
+    // unmatched is reported as unmatched, never attributed to the wrong coin.
+    const baseAssetOf = (sym: Record<string, unknown> | undefined): string =>
+      typeof sym?.["baseAsset"] === "string" ? sym["baseAsset"] : "";
+    const knownAssets = new Set(info.symbols.map((sym) => baseAssetOf(sym)).filter((a) => a !== ""));
+    const advisory = await fetchAdvisories(knownAssets);
+    const incumbentBase = baseAssetOf(incumbentInfo);
+    const warning =
+      incumbentBase === "" ? null : incumbentWarning(advisory.advisories, incumbentBase, cfg.symbol);
+    if (warning !== null) out(`\n${warning}`);
+    const advisoryBlock = formatAdvisories(advisory.advisories, advisory.unreachable);
+    if (advisoryBlock !== "") out(`\n${advisoryBlock}`);
+
     out(`\n=== rotation checklist ===`);
     for (const r of rules) out(`  ${r.ok ? "PASS" : "no  "} ${r.name}: ${r.detail}`);
     const allPass = rules.every((r) => r.ok);
