@@ -101,6 +101,23 @@
         <dl id="figures" class="figure-list"></dl>
       </section>
 
+      <!-- Candidates: the latest PERSISTED scan, never a fresh one. Read-only;
+           nothing here places, cancels or rotates anything. -->
+      <section class="card" aria-labelledby="candidates-title">
+        <div class="section-head">
+          <h2 id="candidates-title" class="section-title">Candidates</h2>
+          <p id="candidates-age" class="section-meta"></p>
+        </div>
+        <ol id="candidates" class="rows"></ol>
+        <p id="candidates-empty" class="empty">
+          No scan snapshot yet. Run <code>npm run scan</code>; this panel shows what it recorded.
+        </p>
+        <p class="control-note">
+          Ranked by the scanner&rsquo;s own score. This panel never scans and never trades &mdash; switching
+          symbol is a rotation, which flattens the current grid.
+        </p>
+      </section>
+
       <div class="stream-pair">
         <section class="card" aria-labelledby="fills-title">
           <div class="section-head">

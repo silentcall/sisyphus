@@ -913,6 +913,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       status: getModel,
       phase: () => transitions.phase,
       staticDir: resolve(import.meta.dirname, "..", "web"),
+      scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),
       log: (message) => logger.line("web", redactControlToken(message, controlToken)),
       control: {

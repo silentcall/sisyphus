@@ -716,6 +716,63 @@ test("a config write over the wire returns startup's own validation errors", asy
   }
 });
 
+test("the candidates panel is session-gated, read-only, and serves the persisted scan", async () => {
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-")), "test.db"));
+  store.addScanRow({
+    ts: 1_000,
+    symbol: "LINKUSDT",
+    role: "incumbent",
+    eligible: true,
+    unhealthy: false,
+    score: 3.2,
+    inputs: JSON.stringify({ range: { lowerBound: 8.07, upperBound: 8.6, stepPctAtTop: 0.9 } }),
+  });
+  store.addScanRow({
+    ts: 1_000,
+    symbol: "BICOUSDT",
+    role: "candidate",
+    eligible: false,
+    unhealthy: null,
+    score: 40.2,
+    inputs: JSON.stringify({ reasons: ["testnet liveness 32% < 50%"] }),
+  });
+  const d = deps({ store, now: () => 1_000 + 60_000 });
+  const { call, close } = await serve(d);
+  try {
+    assert.equal((await call("/api/candidates")).status, 401, "a session is required");
+
+    const cookie = await loginCookie(call);
+    assert.equal(
+      (await call("/api/candidates", { method: "POST", headers: { ...csrf, cookie } })).status,
+      405,
+      "read-only: there is no write side to this route",
+    );
+
+    const res = await call("/api/candidates", { headers: { cookie } });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      incumbent: string;
+      stale: boolean;
+      ageMs: number;
+      candidates: { symbol: string }[];
+      rejected: { symbol: string; reasons: string[] }[];
+    };
+    assert.equal(body.incumbent, "LINKUSDT");
+    assert.equal(body.ageMs, 60_000);
+    assert.equal(body.stale, false);
+    assert.deepEqual(
+      body.candidates.map((c) => c.symbol),
+      ["LINKUSDT"],
+    );
+    // The rejected half is the more useful one: BICOUSDT outscores the
+    // incumbent and is still ineligible, and the reason says why.
+    assert.deepEqual(body.rejected[0]!.reasons, ["testnet liveness 32% < 50%"]);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
 test("the static page is served, and it is the only thing served unauthenticated", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-webroot-"));
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>t</title>");

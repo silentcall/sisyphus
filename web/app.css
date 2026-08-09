@@ -818,6 +818,25 @@ body {
 
 /* Warm, not alarm: a lifecycle transition is degraded operation, not an
    emergency, and red has to keep meaning "intervene now". */
+.section-meta-warn {
+  color: var(--sell);
+}
+
+/* The incumbent is the pair being traded right now; a rejected row is shown
+   with its reason rather than silently omitted. */
+.row-incumbent .row-side {
+  color: var(--ok);
+}
+
+.row-rejected {
+  color: var(--text-faint);
+}
+
+.row-rejected .row-side,
+.row-rejected .row-body {
+  color: var(--text-faint);
+}
+
 .notice-warn {
   border-left-color: var(--sell);
   color: var(--sell);

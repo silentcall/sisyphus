@@ -24,6 +24,7 @@ import type { GridStore } from "./state.js";
 import type { DashboardModel } from "./ui.js";
 import { clearedSessionCookie, hasCsrfHeader, sessionCookie, WebAuth, SESSION_TTL_MS } from "./webAuth.js";
 import { runControlAction, type ControlAction, type ControlDeps } from "./webControl.js";
+import { candidatesPayload } from "./candidates.js";
 import type { ControlPhase } from "./sessionTransition.js";
 
 /** The write surface, enumerated. A path not in this map is not an action. */
@@ -217,6 +218,9 @@ export interface WebServerDeps {
   staticDir: string;
   /** false only for local plaintext testing; production is always true. */
   secureCookies?: boolean;
+  /** How old the persisted scan may be before the candidates panel calls it
+   *  stale. Derived from scanIntervalHours; display only, never a refusal. */
+  scanMaxAgeMs?: number;
   /** Socket peer whose X-Forwarded-For is trusted in addition to loopback —
    *  the Docker bridge gateway, opt-in via WEB_TRUST_PROXY_GATEWAY. Unset
    *  outside a container, where loopback alone is correct. */
@@ -366,6 +370,18 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     const raw = Number(url.searchParams.get("limit") ?? "50");
     const limit = Number.isFinite(raw) ? Math.min(200, Math.max(1, Math.trunc(raw))) : 50;
     return json(200, { events: deps.store.recentEvents(limit) });
+  }
+
+  // Read-only: the LATEST PERSISTED scan, never a fresh one. A scan fetches
+  // exchangeInfo, tickers and klines for the whole universe, and this server
+  // shares an event loop and an API weight budget with the engine placing
+  // orders — so scanning on request would make the control page compete with
+  // the trading loop.
+  if (path === "/api/candidates") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    const now = (deps.now ?? Date.now)();
+    const maxAge = deps.scanMaxAgeMs ?? 6 * 3_600_000;
+    return json(200, candidatesPayload(deps.store.latestScanRows(), now, maxAge));
   }
 
   // ---- control actions (step 43) ------------------------------------------

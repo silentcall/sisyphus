@@ -327,6 +327,52 @@ function checkStale() {
   }
 }
 
+/**
+ * The latest PERSISTED scan. Read-only: this panel never scans and never
+ * trades. Its age is always shown, because a stale snapshot presented as
+ * current is worse than no snapshot at all.
+ */
+function renderCandidates(payload) {
+  const list = $("candidates");
+  clear(list);
+  const rows = Array.isArray(payload.candidates) ? payload.candidates : [];
+  const rejected = Array.isArray(payload.rejected) ? payload.rejected : [];
+  show($("candidates-empty"), payload.scanTs === null);
+
+  const age = $("candidates-age");
+  if (payload.scanTs === null) {
+    age.textContent = "";
+  } else {
+    const mins = Math.round((payload.ageMs ?? 0) / 60000);
+    const when = mins < 60 ? `${mins}m ago` : `${Math.round(mins / 60)}h ago`;
+    age.textContent = payload.stale ? `${when} — stale` : when;
+    age.className = payload.stale ? "section-meta section-meta-warn" : "section-meta";
+  }
+
+  for (const c of rows) {
+    const row = el("li", `row${c.symbol === payload.incumbent ? " row-incumbent" : ""}`);
+    row.appendChild(el("span", "row-time", c.score.toFixed(1)));
+    row.appendChild(el("span", "row-side", c.symbol === payload.incumbent ? "NOW" : ""));
+    const range =
+      c.lowerBound === null || c.upperBound === null
+        ? "no derived range"
+        : `${c.lowerBound} – ${c.upperBound}` +
+          (c.stepPctAtTop === null ? "" : ` · step ${c.stepPctAtTop.toFixed(2)}%`);
+    row.appendChild(el("span", "row-body", `${c.symbol}  ${range}`));
+    list.appendChild(row);
+  }
+
+  // The rejected half is often the more useful one: it says WHY, in the
+  // scanner's own words, rather than leaving a symbol silently absent.
+  for (const c of rejected.slice(0, 5)) {
+    const row = el("li", "row row-rejected");
+    row.appendChild(el("span", "row-time", c.score.toFixed(1)));
+    row.appendChild(el("span", "row-side", "no"));
+    row.appendChild(el("span", "row-body", `${c.symbol}  ${c.reasons.join(" · ") || "not eligible"}`));
+    list.appendChild(row);
+  }
+}
+
 function renderStatus(status) {
   const mode = $("mode");
   mode.textContent = status.mode ?? "";
@@ -529,6 +575,9 @@ async function refresh() {
     const events = await api("/api/events?limit=20");
     if (seq !== pollSeq) return;
     if (events.status === 200) renderEvents(events.body.events ?? []);
+    const candidates = await api("/api/candidates");
+    if (seq !== pollSeq) return;
+    if (candidates.status === 200) renderCandidates(candidates.body);
   } finally {
     polling = false;
   }
