@@ -276,6 +276,20 @@ If that line is missing, or reads `WARNING: WEB_TRUST_PROXY_GATEWAY is set but
 no default route was found`, the two-device check above will fail — fix it
 before enabling live web control.
 
+### Chaos drills and a running bot
+
+`npm run chaos-drill` flattens and cancels as part of exercising the rotation
+machine. It refuses to start when the exchange holds open orders its own
+database does not recognise, because that means a second bot is trading the
+same symbol on the same API key and the drill would cancel that bot's grid.
+
+This is not hypothetical. On 2026-08-08 the drill ran on the host against the
+same testnet key as the containerised canary, cancelled the canary's live grid,
+and left its own orders behind for the canary to adopt. The engine recovered
+correctly — it recognised a stale generation, cancelled the orphans and
+re-armed, with the ledger intact — but on a live key that would not have been
+a near-miss. Drill against a key no other bot is using.
+
 ### 2.5 Reboot recovery
 
 ```bash

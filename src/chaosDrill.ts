@@ -18,13 +18,16 @@
 //
 // usage: npm run chaos-drill -- [--window <name>|all] [--count N]
 // Refuses to run unless useTestnet is true, shadowMode is false, no rotation
-// is pending, and no bot heartbeat is fresh.
+// is pending, no bot heartbeat is fresh, and the exchange is carrying no open
+// orders this drill's database does not recognise (another bot on the same
+// API key — see foreignOrderRefusal).
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-import { loadConfigFile, type GridBotConfig } from "./config.js";
+import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
+import { BinanceRest } from "./binanceRest.js";
 import { GridStore } from "./state.js";
 import { FileLogger } from "./logger.js";
 
@@ -61,6 +64,37 @@ export function drillRefusal(config: Pick<GridBotConfig, "useTestnet" | "shadowM
   if (config.shadowMode)
     return "shadowMode places no real orders — there is nothing to reconcile; drill on testnet instead";
   return null;
+}
+
+/**
+ * Refuse when the exchange is carrying orders this drill's database has never
+ * seen — the signature of a SECOND bot trading the same symbol on the same API
+ * key.
+ *
+ * Every other preflight check reads the local database, which cannot see
+ * another instance at all. That gap bit for real on 2026-08-08: the drill ran
+ * on the host against the same testnet key as the containerised canary, and
+ * its `flatten` step cancelled the canary's live grid, then left its own
+ * orders behind for the canary to adopt. The engine recovered cleanly — it
+ * recognised a stale generation and re-armed — but the drill had reached into
+ * another bot's position, and on a live key that is not a near-miss.
+ *
+ * Orders the drill placed itself ARE in its database, so a resumed or repeated
+ * drill is never blocked by its own leftovers.
+ */
+export function foreignOrderRefusal(
+  exchangeClientOrderIds: readonly string[],
+  knownLocally: (clientOrderId: string) => boolean,
+  symbol: string,
+): string | null {
+  const foreign = exchangeClientOrderIds.filter((id) => !knownLocally(id));
+  if (foreign.length === 0) return null;
+  return (
+    `${foreign.length} open ${symbol} order(s) on the exchange are not in this drill's database ` +
+    `(${foreign.slice(0, 3).join(", ")}${foreign.length > 3 ? ", …" : ""}) — another bot is using ` +
+    `these API keys. The drill flattens and cancels, so it would reach into that bot's position. ` +
+    `Stop it, or point the drill at a different key or symbol.`
+  );
 }
 
 export interface DrillProc {
@@ -304,6 +338,25 @@ async function main(): Promise<void> {
   if (store.getMeta("rotationState")) {
     throw new Error("a rotation is in progress — finish it with npm run rotate before drilling");
   }
+
+  // The only check that can see a second bot on the same API key: ask the
+  // exchange what is actually resting, and refuse anything this database does
+  // not recognise.
+  const credentials = loadCredentials(config);
+  const rest = new BinanceRest({
+    apiKey: credentials.apiKey,
+    apiSecret: credentials.apiSecret,
+    useTestnet: config.useTestnet,
+  });
+  const open = (await rest.signed("GET", "/api/v3/openOrders", {
+    symbol: config.symbol,
+  })) as { clientOrderId?: string }[];
+  const foreign = foreignOrderRefusal(
+    open.map((o) => o.clientOrderId ?? "").filter((id) => id !== ""),
+    (id) => store.getOrder(id) !== undefined,
+    config.symbol,
+  );
+  if (foreign) throw new Error(foreign);
 
   const deps: DrillDeps = {
     spawnBot: () => realProc(process.execPath, ["--env-file-if-exists=.env", "dist/index.js"]),

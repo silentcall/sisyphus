@@ -5,6 +5,7 @@ import {
   runDrill,
   runDrillSeries,
   drillRefusal,
+  foreignOrderRefusal,
   waitForLine,
   MARKERS,
   ALL_WINDOWS,
@@ -295,4 +296,31 @@ test("runDrillSeries: one events row per drill, verdicts recorded, order preserv
 
 test("ALL_WINDOWS covers exactly the four spec windows", () => {
   assert.deepEqual([...ALL_WINDOWS], ["mid-order", "mid-reconcile", "mid-rotation", "mid-rerange"]);
+});
+
+test("foreignOrderRefusal: a second bot on the same API key blocks the drill", () => {
+  // The real incident (2026-08-08): the drill ran on the host against the same
+  // testnet key as the containerised canary. Its flatten step cancelled the
+  // canary's live grid and left its own orders behind to be adopted. Every
+  // other preflight check reads the local database and cannot see this.
+  const mine = new Set(["g1_B_L0_aaa", "g1_B_L1_bbb"]);
+  const known = (id: string): boolean => mine.has(id);
+
+  assert.equal(
+    foreignOrderRefusal([...mine], known, "LINKUSDT"),
+    null,
+    "the drill's own resting orders never block it — a resumed drill must still run",
+  );
+  assert.equal(foreignOrderRefusal([], known, "LINKUSDT"), null, "a flat exchange is safe");
+
+  const refusal = foreignOrderRefusal(["g1_B_L0_aaa", "g9_B_L5_zzz"], known, "LINKUSDT");
+  assert.ok(refusal !== null);
+  assert.match(refusal, /1 open LINKUSDT order\(s\)/);
+  assert.match(refusal, /g9_B_L5_zzz/, "the offending id is named so it can be traced");
+  assert.match(refusal, /another bot is using these API keys/);
+  assert.match(refusal, /reach into that bot's position/, "the consequence is stated, not just the fact");
+
+  // Long lists stay readable rather than dumping every id.
+  const many = foreignOrderRefusal(["a", "b", "c", "d", "e"], () => false, "LINKUSDT");
+  assert.match(many ?? "", /5 open LINKUSDT order\(s\) .*\(a, b, c, …\)/);
 });
