@@ -118,6 +118,50 @@
         </p>
       </section>
 
+      <!-- A calculator, not a control. Balance is typed in because 20.2/20.6
+           keep it manual; nothing here reads an account or writes config. -->
+      <section class="card" aria-labelledby="sizing-title">
+        <div class="section-head">
+          <h2 id="sizing-title" class="section-title">Sizing</h2>
+        </div>
+        <form id="sizing-form" class="config">
+          <div class="config-grid">
+            <label class="field">
+              <span class="field-label">Balance</span>
+              <input id="sizing-balance" class="field-input" type="text" inputmode="decimal" name="balance" />
+            </label>
+            <label class="field">
+              <span class="field-label">Risk %</span>
+              <input
+                id="sizing-risk"
+                class="field-input"
+                type="text"
+                inputmode="decimal"
+                name="riskPct"
+                value="100"
+              />
+            </label>
+            <label class="field">
+              <span class="field-label">Grid levels</span>
+              <input
+                id="sizing-grids"
+                class="field-input"
+                type="text"
+                inputmode="numeric"
+                name="numGrids"
+                value="10"
+              />
+            </label>
+          </div>
+          <button class="button" type="submit">Work it out</button>
+        </form>
+        <pre id="sizing-out" class="report" hidden></pre>
+        <p class="control-note">
+          Suggests numbers and says what would break. It never edits the config &mdash; type the result into
+          Staged changes yourself.
+        </p>
+      </section>
+
       <!-- The same artifact `npm run report` prints, from the database only.
            No network: the daily ledger stays CLI-only because it fetches
            klines, and this renders inside the process holding live orders. -->

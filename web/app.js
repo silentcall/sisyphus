@@ -635,6 +635,33 @@ $("login").addEventListener("submit", async (e) => {
   );
 });
 
+/** Sizing: a calculator. It shows numbers and never applies them. */
+$("sizing-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const out = $("sizing-out");
+  show(out, true);
+  out.textContent = "Working…";
+  const q = new URLSearchParams({
+    balance: $("sizing-balance").value.trim(),
+    riskPct: $("sizing-risk").value.trim(),
+    numGrids: $("sizing-grids").value.trim(),
+  });
+  const res = await api(`/api/advise?${q.toString()}`);
+  if (res.status !== 200) {
+    out.textContent = res.body.error ?? "Could not work that out.";
+    return;
+  }
+  const a = res.body.advice ?? {};
+  const lines = [
+    `balance ${a.balanceQuote} x ${a.riskPct}% = totalQuoteCapital ${a.totalQuoteCapital}`,
+    `${a.totalQuoteCapital} / ${a.numGrids} grids = quotePerOrder ${a.quotePerOrder}`,
+    `floor ${a.perOrderFloor} per order — this capital funds up to ${a.maxGrids} grids`,
+  ];
+  if (a.gate) lines.push(`gate ${a.gate}: ceiling ${a.gateCeilingQuote}`);
+  for (const w of a.warnings ?? []) lines.push(`! ${w}`);
+  out.textContent = lines.join("\n");
+});
+
 // The report is fetched only when opened. It is the heaviest read on the page
 // and most visits never need it.
 let reportShown = false;

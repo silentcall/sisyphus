@@ -809,6 +809,46 @@ test("the report route is session-gated, GET-only, and absent when unwired", asy
   }
 });
 
+test("sizing advice is a session-gated calculator that never touches an account", async () => {
+  const seen: { balanceQuote: number; riskPct: number; numGrids: number }[] = [];
+  const d = deps({
+    advise: (input) => {
+      if (!(input.balanceQuote > 0)) throw new Error("--balance must be a positive number");
+      seen.push(input);
+      return { balanceQuote: input.balanceQuote, quotePerOrder: 12, warnings: [] };
+    },
+  });
+  const { call, close } = await serve(d);
+  try {
+    assert.equal((await call("/api/advise?balance=120")).status, 401);
+    assert.equal(seen.length, 0, "an unauthenticated request must not compute anything");
+
+    const cookie = await loginCookie(call);
+    assert.equal(
+      (await call("/api/advise?balance=120", { method: "POST", headers: { ...csrf, cookie } })).status,
+      405,
+      "read-only: a calculator has no write side",
+    );
+
+    const ok = await call("/api/advise?balance=120&riskPct=50&numGrids=8", { headers: { cookie } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(seen.at(-1), { balanceQuote: 120, riskPct: 50, numGrids: 8 });
+
+    // Defaults let the operator supply only the balance, as the CLI does.
+    await call("/api/advise?balance=200", { headers: { cookie } });
+    assert.deepEqual(seen.at(-1), { balanceQuote: 200, riskPct: 100, numGrids: 10 });
+
+    // adviseSizing writes its messages for the operator; pass them through
+    // rather than inventing a vaguer one.
+    const bad = await call("/api/advise?balance=0", { headers: { cookie } });
+    assert.equal(bad.status, 400);
+    assert.match(((await bad.json()) as { error: string }).error, /--balance must be a positive number/);
+  } finally {
+    await close();
+    d.store.close();
+  }
+});
+
 test("the static page is served, and it is the only thing served unauthenticated", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-webroot-"));
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>t</title>");

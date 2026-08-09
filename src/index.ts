@@ -52,6 +52,7 @@ import {
 } from "./webControl.js";
 import { createControlServer, parseDefaultGateway } from "./webServer.js";
 import { buildReportText } from "./report.js";
+import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
 
 // ---------------------------------------------------------------------------
@@ -917,6 +918,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       staticDir: resolve(import.meta.dirname, "..", "web"),
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
       report: () => buildReportText(store, config, Date.now(), dbPath),
+      advise: (input) => adviseSizing({ ...input, filters }),
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),
       log: (message) => logger.line("web", redactControlToken(message, controlToken)),
       control: {

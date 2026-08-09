@@ -224,6 +224,9 @@ export interface WebServerDeps {
   /** Renders the same report `npm run report` prints, from the database only.
    *  Omitted = the route 404s rather than existing half-wired. */
   report?: () => string;
+  /** Pure sizing calculator (20.2). Balance is an INPUT the operator supplies,
+   *  exactly as `--balance` is on the CLI — nothing here reads an account. */
+  advise?: (input: { balanceQuote: number; riskPct: number; numGrids: number }) => unknown;
   /** Socket peer whose X-Forwarded-For is trusted in addition to loopback —
    *  the Docker bridge gateway, opt-in via WEB_TRUST_PROXY_GATEWAY. Unset
    *  outside a container, where loopback alone is correct. */
@@ -391,6 +394,31 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     if (method !== "GET") return errorResponse(405, "method not allowed");
     if (deps.report === undefined) return errorResponse(404, "not found");
     return json(200, { text: deps.report() });
+  }
+
+  // Sizing advice. Pure arithmetic over exchange filters already in memory:
+  // no exchange call, no config write, no order. Balance is supplied by the
+  // operator because 20.2/20.6 deliberately keep it manual.
+  if (path === "/api/advise") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.advise === undefined) return errorResponse(404, "not found");
+    const numeric = (key: string, fallback: number): number => {
+      const raw = url.searchParams.get(key);
+      if (raw === null || raw.trim() === "") return fallback;
+      return Number(raw);
+    };
+    const input = {
+      balanceQuote: numeric("balance", NaN),
+      riskPct: numeric("riskPct", 100),
+      numGrids: numeric("numGrids", 10),
+    };
+    try {
+      return json(200, { advice: deps.advise(input) });
+    } catch (e) {
+      // adviseSizing throws on out-of-range input; its message is written for
+      // the operator, so pass it through rather than inventing a new one.
+      return errorResponse(400, (e as Error).message);
+    }
   }
 
   // ---- control actions (step 43) ------------------------------------------
