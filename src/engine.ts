@@ -17,7 +17,7 @@
 import { bankableAmount } from "./bank.js";
 import type { GridBotConfig } from "./config.js";
 import type { SymbolFilters } from "./exchangeFilters.js";
-import { floorToStep, qtyForQuote, validateOrder } from "./exchangeFilters.js";
+import { floorToStep, qtyForQuote, sellableBuyObligation, validateOrder } from "./exchangeFilters.js";
 import { buildClientOrderId, computeGridLevels, makeOrderIdSuffix, type OrderSide } from "./grid.js";
 import type { GateStatus, Candle } from "./regime.js";
 import type { RiskMonitor } from "./risk.js";
@@ -390,18 +390,21 @@ export class Engine {
       };
       const terminal = r.status === "FILLED" || r.status === "CANCELED" || r.status === "EXPIRED";
       const current = this.#d.store.getOrder(r.clientOrderId)!;
+      const pairLevel = Math.min(current.level + 1, this.levels.length - 1);
       const known =
         terminal && current.side === "BUY" && Number(r.executedQty) > 0
           ? this.#d.store.applyOrderStateWithPendingPair(state, {
               originClientOrderId: r.clientOrderId,
               symbol: r.symbol,
               side: "SELL",
-              level: Math.min(current.level + 1, this.levels.length - 1),
+              level: pairLevel,
               generation: current.generation,
-              qty: floorToStep(
-                Math.max(Number(r.executedQty) - current.feeBase, 0),
-                this.#d.filters.stepSize,
-              ),
+              qty: sellableBuyObligation(
+                r.executedQty,
+                current.feeBase,
+                this.levels[pairLevel]!,
+                this.#d.filters,
+              ).sellableQty,
               costBasisQuote: Number(r.cummulativeQuoteQty) + current.feeQuote,
               createdAt: this.#d.nowFn(),
             })
@@ -483,10 +486,12 @@ export class Engine {
         return;
       }
       const sellLevel = originLevel + 1;
-      const sellable = floorToStep(
-        Math.max(Number(row.executedQty) - row.feeBase, 0),
-        this.#d.filters.stepSize,
-      );
+      const sellable = sellableBuyObligation(
+        row.executedQty,
+        row.feeBase,
+        this.levels[Math.min(sellLevel, this.levels.length - 1)]!,
+        this.#d.filters,
+      ).sellableQty;
       if (Number(sellable) <= 0) {
         this.#d.onEvent(
           "warn",

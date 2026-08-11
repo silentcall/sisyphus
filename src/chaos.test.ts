@@ -11,7 +11,27 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { GridStore, isOpenStatus } from "./state.js";
-import { reconcile, formatReconcileReport, type ExchangeOrder, type ExchangeView } from "./reconcile.js";
+import {
+  reconcile as reconcileWithOptions,
+  formatReconcileReport,
+  type ExchangeOrder,
+  type ExchangeView,
+} from "./reconcile.js";
+import { parseSymbolFilters } from "./exchangeFilters.js";
+
+const FILTERS = parseSymbolFilters({
+  symbol: "BTCUSDT",
+  baseAsset: "BTC",
+  quoteAsset: "USDT",
+  filters: [
+    { filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "1000000", tickSize: "0.01" },
+    { filterType: "LOT_SIZE", minQty: "0.00001", maxQty: "9000", stepSize: "0.00001" },
+    { filterType: "NOTIONAL", minNotional: "5" },
+  ],
+});
+
+const reconcile = (store: GridStore, exchange: ExchangeView) =>
+  reconcileWithOptions(store, exchange, { filters: FILTERS });
 
 const WORKER = fileURLToPath(new URL("./chaosWorker.js", import.meta.url));
 

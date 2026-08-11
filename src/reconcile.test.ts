@@ -5,7 +5,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { GridStore } from "./state.js";
-import { reconcile, formatReconcileReport, type ExchangeOrder, type ExchangeView } from "./reconcile.js";
+import {
+  reconcile as reconcileWithOptions,
+  formatReconcileReport,
+  type ExchangeOrder,
+  type ExchangeView,
+  type ReconcileOptions,
+} from "./reconcile.js";
+import { parseSymbolFilters } from "./exchangeFilters.js";
+
+const FILTERS = parseSymbolFilters({
+  symbol: "BTCUSDT",
+  baseAsset: "BTC",
+  quoteAsset: "USDT",
+  filters: [
+    { filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "1000000", tickSize: "0.01" },
+    { filterType: "LOT_SIZE", minQty: "0.00001", maxQty: "9000", stepSize: "0.00001" },
+    { filterType: "NOTIONAL", minNotional: "5" },
+  ],
+});
+
+function reconcile(
+  store: GridStore,
+  exchange: ExchangeView,
+  opts: Omit<ReconcileOptions, "filters"> = {},
+) {
+  return reconcileWithOptions(store, exchange, { ...opts, filters: FILTERS });
+}
 
 function freshStore(): GridStore {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-reconcile-"));

@@ -580,6 +580,8 @@ export function makeRotateDeps(opts: {
     reconcileOldSymbol: async (symbol) => {
       const feeConverter = new FeeConverter({ rest, quoteAsset: opts.config.quoteAsset });
       await feeConverter.refresh(["BNB"]);
+      const info = (await rest.publicGet("/api/v3/exchangeInfo", { symbol })) as { symbols?: unknown[] };
+      const filters = parseSymbolFilters(info.symbols?.[0]);
       return reconcile(
         store,
         {
@@ -623,7 +625,7 @@ export function makeRotateDeps(opts: {
             }));
           },
         },
-        { quoteAsset: opts.config.quoteAsset, feeRates: feeConverter },
+        { quoteAsset: opts.config.quoteAsset, feeRates: feeConverter, filters },
       );
     },
     disposeInventory: async (symbol, qty, planId) => {

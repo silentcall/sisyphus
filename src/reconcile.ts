@@ -13,6 +13,7 @@
 import { parseClientOrderId } from "./grid.js";
 import { GridStore, isOpenStatus, type OrderRow, type OrderStatus } from "./state.js";
 import type { FeeRateSource } from "./feeConverter.js";
+import { sellableBuyObligation, type SymbolFilters } from "./exchangeFilters.js";
 
 /** An order as the exchange reports it (REST openOrders / query order). */
 export interface ExchangeOrder {
@@ -73,6 +74,7 @@ export interface ReconcileReport {
 }
 
 export interface ReconcileOptions {
+  filters: SymbolFilters;
   quoteAsset?: string;
   feeRates?: FeeRateSource;
 }
@@ -95,7 +97,7 @@ function toRowStatus(s: OrderStatus): OrderStatus {
 export async function reconcile(
   store: GridStore,
   exchange: ExchangeView,
-  opts: ReconcileOptions = {},
+  opts: ReconcileOptions,
 ): Promise<ReconcileReport> {
   const report: ReconcileReport = {
     ok: false,
@@ -268,7 +270,7 @@ export async function reconcile(
         side: "SELL",
         level: row.level + 1,
         generation: row.generation,
-        qty: String(Math.max(Number(eo.executedQty) - withFees.feeBase, 0)),
+        qty: sellableBuyObligation(eo.executedQty, withFees.feeBase, eo.price, opts.filters).sellableQty,
         costBasisQuote: Number(eo.cummulativeQuoteQty) + withFees.feeQuote,
         createdAt: Date.now(),
       });

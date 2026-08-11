@@ -12,6 +12,7 @@ import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import type { ExecutionReport } from "./binanceWs.js";
 import type { Candle } from "./regime.js";
+import { reconcile, type ExchangeOrder } from "./reconcile.js";
 
 const CONFIG = buildConfig({ lowerBound: 50000, upperBound: 60000 });
 const FILTERS = parseSymbolFilters({
@@ -118,6 +119,92 @@ function report(over: Partial<ExecutionReport> & { clientOrderId: string }): Exe
     ...over,
   };
 }
+
+test("live fill and reconciliation create identical sell obligations with base commission", async () => {
+  const clientOrderId = "g1_B_L3_same1";
+  const executedQty = "0.000169";
+  const quoteQty = "8.957";
+  const commission = 0.000003;
+  const buy = {
+    symbol: "BTCUSDT",
+    side: "BUY" as const,
+    generation: 1,
+    level: 3,
+    price: "53000.00",
+    origQty: executedQty,
+  };
+
+  const live = build();
+  live.gateway.rejectWouldMatch = () => true;
+  live.store.recordPendingNew({
+    ...buy,
+    clientOrderId,
+  });
+  live.store.ackOrder(clientOrderId, 501);
+  await live.engine.onExecutionReport(
+    report({
+      clientOrderId,
+      orderId: 501,
+      executedQty,
+      cummulativeQuoteQty: quoteQty,
+      lastExecutedQty: executedQty,
+      lastExecutedPrice: "53000.00",
+      commission,
+      commissionAsset: "BTC",
+    }),
+  );
+
+  const recovered = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-equivalence-")), "test.db"));
+  recovered.recordPendingNew({ ...buy, clientOrderId });
+  recovered.ackOrder(clientOrderId, 501);
+  const terminal: ExchangeOrder = {
+    clientOrderId,
+    orderId: 501,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    price: "53000.00",
+    origQty: executedQty,
+    executedQty,
+    cummulativeQuoteQty: quoteQty,
+    status: "FILLED",
+  };
+  await reconcile(recovered, {
+    openOrders: async () => [],
+    queryOrder: async () => terminal,
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 501,
+        tradeId: 991,
+        price: "53000.00",
+        qty: executedQty,
+        quoteQty,
+        commission,
+        commissionAsset: "BTC",
+        time: 1234,
+      },
+    ],
+  }, { quoteAsset: "USDT", filters: FILTERS });
+
+  const obligation = (store: GridStore) => {
+    const pending = store.pendingPairs("BTCUSDT");
+    assert.equal(pending.length, 1);
+    const row = pending[0]!;
+    return {
+      originClientOrderId: row.originClientOrderId,
+      symbol: row.symbol,
+      side: row.side,
+      level: row.level,
+      generation: row.generation,
+      qty: row.qty,
+      costBasisQuote: row.costBasisQuote,
+    };
+  };
+  assert.deepEqual(obligation(recovered), obligation(live.store));
+
+  live.store.close();
+  recovered.close();
+});
 
 const CANDLE_IN_RANGE: Candle = { openTime: 0, open: 55000, high: 55100, low: 54900, close: 55000 };
 

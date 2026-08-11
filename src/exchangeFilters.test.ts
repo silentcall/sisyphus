@@ -10,6 +10,7 @@ import {
   quoteFloorViolation,
   decimalsOf,
   FilterError,
+  sellableBuyObligation,
 } from "./exchangeFilters.js";
 
 // Realistic BTCUSDT entry from GET /api/v3/exchangeInfo (fields we care about).
@@ -80,6 +81,31 @@ test("floorToStep de-dusts float noise near a boundary instead of dropping a who
   // 0.3/0.1 = 2.9999999999999996 in floating point; the intended value is 3.
   assert.equal(floorToStep(0.3 / 0.1, "1.00000000"), "3");
   assert.equal(floorToStep(0.1 + 0.2, "0.10000000"), "0.3");
+});
+
+test("sellableBuyObligation exposes base-fee step dust and a placeable quantity", () => {
+  assert.deepEqual(sellableBuyObligation("0.000169", "0.000003", "53000.00", F), {
+    sellableQty: "0.00016",
+    remainderQty: "0.000006",
+    placeable: true,
+    violations: [],
+  });
+});
+
+test("sellableBuyObligation identifies a valid step quantity that is still notional dust", () => {
+  const result = sellableBuyObligation("0.000099", "0.000003", "53000.00", F);
+  assert.equal(result.sellableQty, "0.00009");
+  assert.equal(result.remainderQty, "0.000006");
+  assert.equal(result.placeable, false);
+  assert.ok(result.violations.some((v) => v.includes("minNotional")));
+});
+
+test("sellableBuyObligation remainder uses a canonical storage-safe decimal", () => {
+  assert.equal(sellableBuyObligation("0.00016", 0, "53000", F).remainderQty, "0");
+  assert.equal(
+    sellableBuyObligation("1100", 0, "1", { ...F, stepSize: "1000", minQty: "1000" }).remainderQty,
+    "100",
+  );
 });
 
 test("roundPriceToTick rounds to nearest tick", () => {

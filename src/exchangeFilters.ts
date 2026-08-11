@@ -71,6 +71,49 @@ export function floorToStep(value: number | string, step: string): string {
   return fromUnits((vU / sU) * sU, decimalsOf(step));
 }
 
+export interface SellableBuyObligation {
+  /** Base quantity representable on the symbol's LOT_SIZE grid. */
+  sellableQty: string;
+  /**
+   * Net acquired base below one step, as a canonical storage-safe decimal:
+   * plain base-10, up to 12 fractional digits, no trailing fractional zeroes
+   * or decimal point, and exactly "0" for zero. Equality comparisons are
+   * stable; numeric ordering must not use lexicographic string ordering.
+   */
+  remainderQty: string;
+  /** Whether sellableQty passes the symbol filters at the supplied price. */
+  placeable: boolean;
+  /** Empty exactly when placeable is true. */
+  violations: string[];
+}
+
+/**
+ * Decompose a filled BUY into the quantity a SELL can represent and the
+ * sub-step base remainder. This is the sole authority for the economic
+ * `cumulative executed base - accumulated base commission` calculation.
+ */
+export function sellableBuyObligation(
+  cumulativeExecutedBase: number | string,
+  accumulatedBaseCommission: number | string,
+  price: number | string,
+  filters: SymbolFilters,
+): SellableBuyObligation {
+  const executedU = toUnits(cumulativeExecutedBase);
+  const commissionU = toUnits(accumulatedBaseCommission);
+  const netU = executedU > commissionU ? executedU - commissionU : 0n;
+  const stepU = toUnits(filters.stepSize);
+  if (stepU <= 0n) throw new FilterError(`step must be positive, got ${JSON.stringify(filters.stepSize)}`);
+  const sellableU = (netU / stepU) * stepU;
+  const sellableQty = fromUnits(sellableU, decimalsOf(filters.stepSize));
+  const remainderFixed = fromUnits(netU - sellableU, SCALE);
+  let end = remainderFixed.length;
+  while (end > 0 && remainderFixed[end - 1] === "0") end--;
+  if (end > 0 && remainderFixed[end - 1] === ".") end--;
+  const remainderQty = end === 0 ? "0" : remainderFixed.slice(0, end);
+  const violations = validateOrder(filters, String(price), sellableQty);
+  return { sellableQty, remainderQty, placeable: violations.length === 0, violations };
+}
+
 /** Round a price to the nearest tick (half away from zero); API-ready string. */
 export function roundPriceToTick(price: number | string, filters: Pick<SymbolFilters, "tickSize">): string {
   const vU = toUnits(price);

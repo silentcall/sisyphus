@@ -614,6 +614,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     const report = await reconcile(store, view, {
       quoteAsset: filters.quoteAsset,
       feeRates: feeConverter ?? undefined,
+      filters,
     });
     console.log(formatReconcileReport(report));
     logger.line("reconcile", formatReconcileReport(report));
@@ -636,6 +637,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       const report = await reconcile(store, view, {
         quoteAsset: filters.quoteAsset,
         feeRates: feeConverter ?? undefined,
+        filters,
       });
       logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
       if (!report.ok) {
