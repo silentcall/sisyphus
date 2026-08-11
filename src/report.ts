@@ -130,7 +130,9 @@ const q = (n: number): string => `${n >= 0 ? "+" : ""}${n.toFixed(4)}`;
 export function formatReport(input: {
   mode: string;
   symbol: string;
-  dbPath: string;
+  /** CLI-only provenance. HTTP callers omit it because client responses must
+   *  never disclose host filesystem layout (21.3a). */
+  dbPath?: string;
   nowMs: number;
   firstActivityMs: number | null;
   cycles: readonly CycleRow[];
@@ -150,7 +152,9 @@ export function formatReport(input: {
       ? Math.max((input.nowMs - input.firstActivityMs) / 86_400_000, 1 / 24)
       : null;
 
-  lines.push(`GridBot report — ${input.mode} ${input.symbol} (${input.dbPath})`);
+  lines.push(
+    `GridBot report — ${input.mode} ${input.symbol}` + (input.dbPath === undefined ? "" : ` (${input.dbPath})`),
+  );
   if (days !== null)
     lines.push(`period: ${new Date(input.firstActivityMs!).toISOString()} -> now (${days.toFixed(1)} days)`);
   lines.push("");
@@ -361,7 +365,7 @@ export function buildReportText(
   store: GridStore,
   config: GridBotConfig,
   nowMs: number,
-  dbPath: string,
+  dbPath?: string,
 ): string {
   const environment = ledgerEnvironment(config);
   const cycles = store.allCycles({ symbol: config.symbol, environment });

@@ -37,6 +37,39 @@ test("busy_timeout is set on the connection (19.2)", () => {
   impatient.close();
 });
 
+test("event history indexes cover kind history and timestamp windows", () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "gridbot-state-")), "events.db");
+  const store = new GridStore(dbPath);
+  store.close();
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const indexes = db.pragma("index_list('events')") as { name: string }[];
+    assert.ok(indexes.some((row) => row.name === "idx_events_kind_id"));
+    assert.ok(indexes.some((row) => row.name === "idx_events_kind_ts"));
+
+    const byKindPlan = db
+      .prepare(`EXPLAIN QUERY PLAN SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?`)
+      .all("gate", 100) as { detail: string }[];
+    assert.match(byKindPlan.map((row) => row.detail).join("\n"), /idx_events_kind_id/);
+
+    const betweenPlan = db
+      .prepare(`EXPLAIN QUERY PLAN SELECT * FROM events WHERE kind = ? AND ts >= ? AND ts < ? ORDER BY ts`)
+      .all("halt", 0, 1) as { detail: string }[];
+    assert.match(betweenPlan.map((row) => row.detail).join("\n"), /idx_events_kind_ts/);
+
+    // The INTEGER PRIMARY KEY is the rowid B-tree. SQLite rewinds directly
+    // to its first leaf and stops after LIMIT 1; no scan sort or temp table is
+    // introduced even though EXPLAIN QUERY PLAN labels the access "SCAN".
+    const firstEventOps = db.prepare(`EXPLAIN SELECT ts FROM events ORDER BY id LIMIT 1`).all() as {
+      opcode: string;
+    }[];
+    assert.ok(firstEventOps.some((row) => row.opcode === "Rewind"));
+    assert.ok(!firstEventOps.some((row) => row.opcode === "Sort" || row.opcode === "SorterOpen"));
+  } finally {
+    db.close();
+  }
+});
+
 /** Spawns the lock worker and resolves once it holds the write lock. */
 async function holdWriteLock(dbPath: string, holdMs: number): Promise<Worker> {
   const worker = new Worker(new URL("./dbLockWorker.js", import.meta.url), {

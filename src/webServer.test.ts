@@ -16,6 +16,7 @@ import {
   safeStaticPath,
   statusPayload,
   MAX_BODY_BYTES,
+  MAX_CONNECTIONS,
   SECURITY_HEADERS,
   type WebServerDeps,
 } from "./webServer.js";
@@ -96,6 +97,20 @@ async function serve(d: WebServerDeps): Promise<{
 }
 
 const csrf = { [CSRF_HEADER]: CSRF_HEADER_VALUE };
+
+test("the server caps concurrent sockets with a test-overridable limit", () => {
+  const d = deps();
+  const server = createControlServer(d);
+  const overridden = createControlServer(d, { maxConnections: 7 });
+  try {
+    assert.equal(server.maxConnections, MAX_CONNECTIONS);
+    assert.equal(overridden.maxConnections, 7);
+  } finally {
+    // Neither server listened, so there is no socket or event-loop handle to
+    // close; close() on a never-started Node server emits ERR_SERVER_NOT_RUNNING.
+    d.store.close();
+  }
+});
 
 async function loginCookie(call: (p: string, i?: RequestInit) => Promise<Response>): Promise<string> {
   const res = await call("/api/login", {

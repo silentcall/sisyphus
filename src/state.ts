@@ -241,6 +241,11 @@ CREATE TABLE IF NOT EXISTS events (
   kind    TEXT NOT NULL,
   message TEXT NOT NULL
 );
+-- These match the two report/digest access paths. Including id after kind
+-- lets newest-first history stop at its LIMIT; kind+ts bounds weekly windows
+-- without scanning unrelated audit rows.
+CREATE INDEX IF NOT EXISTS idx_events_kind_id ON events (kind, id DESC);
+CREATE INDEX IF NOT EXISTS idx_events_kind_ts ON events (kind, ts);
 
 CREATE TABLE IF NOT EXISTS bank (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -952,6 +957,12 @@ export class GridStore {
   /** Sliding TTL: activity extends the session (21.3). */
   touchWebSession(hashedId: string, nowMs: number): void {
     this.#db.prepare(`UPDATE web_sessions SET lastSeenAt = ? WHERE id = ?`).run(nowMs, hashedId);
+  }
+
+  /** Settle a roaming session on its newly observed address. This accepts
+   *  only the cookie hash so the raw bearer credential never reaches disk. */
+  updateWebSessionIp(hashedId: string, ip: string): void {
+    this.#db.prepare(`UPDATE web_sessions SET ip = ? WHERE id = ?`).run(ip, hashedId);
   }
 
   deleteWebSession(hashedId: string): void {

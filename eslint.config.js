@@ -65,6 +65,9 @@ export default tseslint.config(
         clearInterval: "readonly",
         setTimeout: "readonly",
         clearTimeout: "readonly",
+        // Built into every supported browser; declaring it keeps the lint
+        // environment aligned with the no-bundler control page's real host.
+        URLSearchParams: "readonly",
       },
     },
   },

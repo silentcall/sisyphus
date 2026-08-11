@@ -39,6 +39,11 @@ export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
  *  internet — refuse it at startup rather than discover it in an incident. */
 export const MIN_TOKEN_LENGTH = 32;
 
+/** Repetition can satisfy a character count without providing comparable
+ *  search space. Eight distinct characters rejects simple repeated phrases,
+ *  while leaving ample headroom for the documented 64-character hex token. */
+export const MIN_TOKEN_DISTINCT_CHARS = 8;
+
 /** 21.3: CSRF defence, alongside SameSite=Strict. A cross-origin form POST
  *  cannot set a custom header without a preflight this server never allows. */
 export const CSRF_HEADER = "x-requested-with";
@@ -72,6 +77,12 @@ export function validateControlToken(token: string | undefined): string {
     throw new Error(
       `WEB_CONTROL_TOKEN is too short (${token.length} chars, minimum ${MIN_TOKEN_LENGTH}) — ` +
         "this endpoint is reachable from the internet. Generate one with: openssl rand -hex 32",
+    );
+  }
+  if (new Set(token).size < MIN_TOKEN_DISTINCT_CHARS) {
+    throw new Error(
+      `WEB_CONTROL_TOKEN must contain at least ${MIN_TOKEN_DISTINCT_CHARS} distinct characters — ` +
+        "repeated text does not provide enough entropy. Generate one with: openssl rand -hex 32",
     );
   }
   return token;
@@ -283,11 +294,10 @@ export class WebAuth {
     const now = this.#now();
     const state = this.#limiter.check(ip, now);
     if (state.locked) {
-      this.#store.addEvent(
-        "web-auth",
-        `login refused from ${ip}: locked out for another ${Math.ceil(state.retryAfterMs / 1000)}s`,
-        now,
-      );
+      // `lockedUntil` in the limiter already records that this lockout was
+      // announced at onset. Staying silent here makes the lockout a write
+      // barrier too: an unauthenticated client cannot grow the trading DB by
+      // continuing to send guesses during the cooldown.
       return { ok: false, reason: "locked", retryAfterMs: state.retryAfterMs };
     }
 
@@ -325,7 +335,7 @@ export class WebAuth {
    * expired sessions — the caller cannot tell those apart, and neither can a
    * client. Activity slides the TTL (21.3).
    */
-  authenticate(cookieHeader: string | undefined): Session | null {
+  authenticate(cookieHeader: string | undefined, requestIp: string): Session | null {
     const raw = parseCookies(cookieHeader)[SESSION_COOKIE];
     if (raw === undefined || raw === "") return null;
     const hashedId = sha256Hex(raw);
@@ -336,8 +346,20 @@ export class WebAuth {
       this.#store.deleteWebSession(hashedId);
       return null;
     }
+    if (row.ip !== requestIp) {
+      // Alert once per observed transition, then settle the session on the
+      // new address. Roaming operators retain the emergency controls, while
+      // a stolen cookie still trips the alarm without flooding Telegram on
+      // every subsequent request from the same address.
+      this.#store.updateWebSessionIp(hashedId, requestIp);
+      this.#store.addEvent("web-auth", `session IP changed from ${row.ip} to ${requestIp}`, now);
+      this.#alertQuietly(
+        `web UI: session IP changed from ${row.ip} to ${requestIp} at ${new Date(now).toISOString()} — ` +
+          "if this was not you, rotate WEB_CONTROL_TOKEN and revoke web sessions now.",
+      );
+    }
     this.#store.touchWebSession(hashedId, now);
-    return { hashedId, ip: row.ip, createdAtMs: row.createdAt, lastSeenAtMs: now };
+    return { hashedId, ip: requestIp, createdAtMs: row.createdAt, lastSeenAtMs: now };
   }
 
   logout(cookieHeader: string | undefined): void {

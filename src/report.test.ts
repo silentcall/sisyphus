@@ -158,4 +158,23 @@ test("formatReport: run rate, per-day rows, and the zero-fee warning", () => {
   assert.match(text, /1\.55000000 base across 1 resting sell\(s\)/);
   assert.match(text, /%\/month on 120 capital/);
   assert.match(text, /testnet charges no commission/);
+  assert.match(text, /GridBot report — TESTNET AVAXUSDT \(gridbot\.db\)/, "the CLI keeps DB provenance");
+});
+
+test("formatReport omits the database path when the HTTP caller does not supply it", () => {
+  const text = formatReport({
+    mode: "TESTNET",
+    symbol: "AVAXUSDT",
+    nowMs: 0,
+    firstActivityMs: null,
+    cycles: [],
+    holds: [],
+    inventory: { base: 0, costQuote: 0, sells: 0 },
+    orderCounts: [],
+    totalQuoteCapital: 120,
+    feesRecordedZero: false,
+    feePctPerSide: 0.00075,
+  });
+  assert.match(text, /^GridBot report — TESTNET AVAXUSDT$/m);
+  assert.doesNotMatch(text, /gridbot\.db|\/home\/|\\Users\\/, "a served report carries no filesystem path");
 });

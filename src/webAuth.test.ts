@@ -19,13 +19,14 @@ import {
   CSRF_HEADER_VALUE,
   LOCKOUT_MS,
   MAX_FAILED_ATTEMPTS,
+  MIN_TOKEN_DISTINCT_CHARS,
   MIN_TOKEN_LENGTH,
   SESSION_COOKIE,
   SESSION_TTL_MS,
 } from "./webAuth.js";
 import { GridStore } from "./state.js";
 
-const TOKEN = "a".repeat(64);
+const TOKEN = "0123456789abcdef".repeat(4);
 const NOW = Date.UTC(2026, 6, 31, 12, 0, 0);
 
 function freshStore(): GridStore {
@@ -63,6 +64,20 @@ test("a missing or short token is refused at startup, and never echoed", () => {
     assert.ok(!msg.includes(short), "the error must never quote the token value");
   }
   assert.equal(validateControlToken(TOKEN), TOKEN);
+});
+
+test("a repetitive token is refused while openssl-style hex passes", () => {
+  const repetitive = "hunter2".repeat(6);
+  try {
+    validateControlToken(repetitive);
+    assert.fail("should have thrown");
+  } catch (e) {
+    const msg = (e as Error).message;
+    assert.match(msg, new RegExp(`at least ${MIN_TOKEN_DISTINCT_CHARS} distinct characters`));
+    assert.match(msg, /openssl rand -hex 32/);
+    assert.ok(!msg.includes(repetitive), "the error must never quote any part of the token");
+  }
+  assert.equal(validateControlToken("0123456789abcdef".repeat(4)), "0123456789abcdef".repeat(4));
 });
 
 test("secret comparison is length-safe and value-correct", () => {
@@ -177,16 +192,37 @@ test("a wrong token is refused, logs the attempt, and issues nothing", async () 
 });
 
 test("repeated failures lock the IP out and alert the operator", async () => {
-  const { auth: a, sent } = auth();
+  const { auth: a, store, sent } = auth();
   for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) await a.login("wrong-token-value-here", "203.0.113.7");
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /5 failed logins from 203\.0\.113\.7/);
   assert.match(sent[0]!, /rotate WEB_CONTROL_TOKEN now/);
+  const rowsAtOnset = store.eventsByKind("web-auth", 100);
+  assert.equal(rowsAtOnset.filter((e) => e.message.includes("IP now locked out")).length, 1);
 
   // Even the RIGHT token is refused while locked — and says nothing about it.
   const r = await a.login(TOKEN, "203.0.113.7");
   assert.equal(r.ok, false);
   assert.equal(r.ok === false && r.reason, "locked");
+  assert.equal(store.eventsByKind("web-auth", 100).length, rowsAtOnset.length, "lockout requests write no rows");
+});
+
+test("a lockout is announced again only after it expires and retriggers", async () => {
+  const store = freshStore();
+  let now = NOW;
+  const { auth: a, sent } = auth({ store, now: () => now });
+  for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) await a.login("wrong", "203.0.113.7");
+  const firstLockoutRows = store.eventsByKind("web-auth", 100).length;
+  await a.login("wrong", "203.0.113.7");
+  assert.equal(store.eventsByKind("web-auth", 100).length, firstLockoutRows);
+
+  now += LOCKOUT_MS;
+  for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) await a.login("wrong", "203.0.113.7");
+  assert.equal(sent.length, 2, "each distinct lockout onset alerts exactly once");
+  assert.equal(
+    store.eventsByKind("web-auth", 100).filter((e) => e.message.includes("IP now locked out")).length,
+    2,
+  );
 });
 
 test("a Telegram outage does not block the login, nor crash the trading process", async () => {
@@ -216,12 +252,29 @@ test("a valid cookie authenticates and slides the TTL", async () => {
   const cookie = `${SESSION_COOKIE}=${r.sessionId}`;
 
   now = NOW + SESSION_TTL_MS - 1000;
-  assert.ok(a.authenticate(cookie), "still inside the TTL");
+  assert.ok(a.authenticate(cookie, "203.0.113.7"), "still inside the TTL");
 
   // That access sat at TTL-1s, so an access another TTL-1s later still works:
   // the window runs from last activity, not from login.
   now = NOW + 2 * SESSION_TTL_MS - 3000;
-  assert.ok(a.authenticate(cookie), "activity extends the session");
+  assert.ok(a.authenticate(cookie, "203.0.113.7"), "activity extends the session");
+});
+
+test("a session IP change alerts once, records it, updates the DB, and still authenticates", async () => {
+  const { auth: a, store, sent } = auth();
+  const r = await a.login(TOKEN, "203.0.113.7");
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  const cookie = `${SESSION_COOKIE}=${r.sessionId}`;
+
+  const moved = a.authenticate(cookie, "198.51.100.9");
+  assert.equal(moved?.ip, "198.51.100.9", "the emergency request is allowed through");
+  assert.equal(store.webSessions()[0]!.ip, "198.51.100.9");
+  assert.match(sent[1]!, /session IP changed from 203\.0\.113\.7 to 198\.51\.100\.9/);
+  assert.match(store.recentEvents(1)[0]!.message, /session IP changed from 203\.0\.113\.7 to 198\.51\.100\.9/);
+
+  assert.ok(a.authenticate(cookie, "198.51.100.9"));
+  assert.equal(sent.length, 2, "the settled address must not flood Telegram");
 });
 
 test("missing, unknown, tampered and expired cookies all fail alike", async () => {
@@ -232,21 +285,21 @@ test("missing, unknown, tampered and expired cookies all fail alike", async () =
   assert.ok(r.ok);
   if (!r.ok) return;
 
-  assert.equal(a.authenticate(undefined), null);
-  assert.equal(a.authenticate(""), null);
-  assert.equal(a.authenticate(`${SESSION_COOKIE}=`), null);
-  assert.equal(a.authenticate(`${SESSION_COOKIE}=notasession`), null);
+  assert.equal(a.authenticate(undefined, "203.0.113.7"), null);
+  assert.equal(a.authenticate("", "203.0.113.7"), null);
+  assert.equal(a.authenticate(`${SESSION_COOKIE}=`, "203.0.113.7"), null);
+  assert.equal(a.authenticate(`${SESSION_COOKIE}=notasession`, "203.0.113.7"), null);
   // Flip the last hex digit to a DIFFERENT one. Appending a fixed character
   // would leave the cookie unchanged whenever the id already ended in it —
   // a 1-in-16 chance of this assertion silently testing the valid session.
   const last = r.sessionId.slice(-1);
   const tampered = r.sessionId.slice(0, -1) + (last === "0" ? "1" : "0");
   assert.notEqual(tampered, r.sessionId, "the tampered cookie must actually differ");
-  assert.equal(a.authenticate(`${SESSION_COOKIE}=${tampered}`), null, "tampered");
-  assert.equal(a.authenticate(`other=${r.sessionId}`), null, "wrong cookie name");
+  assert.equal(a.authenticate(`${SESSION_COOKIE}=${tampered}`, "203.0.113.7"), null, "tampered");
+  assert.equal(a.authenticate(`other=${r.sessionId}`, "203.0.113.7"), null, "wrong cookie name");
 
   now = NOW + SESSION_TTL_MS;
-  assert.equal(a.authenticate(`${SESSION_COOKIE}=${r.sessionId}`), null, "expired");
+  assert.equal(a.authenticate(`${SESSION_COOKIE}=${r.sessionId}`, "203.0.113.7"), null, "expired");
   assert.equal(store.webSessions().length, 0, "an expired session is deleted, not left to rot");
 });
 
@@ -257,7 +310,7 @@ test("logout invalidates the session server-side, not just in the browser", asyn
   if (!r.ok) return;
   const cookie = `${SESSION_COOKIE}=${r.sessionId}`;
   a.logout(cookie);
-  assert.equal(a.authenticate(cookie), null, "a stolen cookie is dead after logout");
+  assert.equal(a.authenticate(cookie, "1.2.3.4"), null, "a stolen cookie is dead after logout");
   assert.equal(store.webSessions().length, 0);
   a.logout(cookie); // idempotent
 });

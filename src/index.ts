@@ -917,7 +917,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       phase: () => transitions.phase,
       staticDir: resolve(import.meta.dirname, "..", "web"),
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
-      report: () => buildReportText(store, config, Date.now(), dbPath),
+      // The CLI report keeps DB provenance; 21.3a forbids serving filesystem
+      // paths to an HTTP client, so the in-process web report omits it.
+      report: () => buildReportText(store, config, Date.now()),
       advise: (input) => adviseSizing({ ...input, filters }),
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),
       log: (message) => logger.line("web", redactControlToken(message, controlToken)),

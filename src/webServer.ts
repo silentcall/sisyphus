@@ -46,6 +46,12 @@ export const HEADERS_TIMEOUT_MS = 10_000;
 export const REQUEST_TIMEOUT_MS = 20_000;
 export const KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
+/** A browser uses only a handful of parallel keep-alive sockets. 128 leaves
+ *  ample room for an operator's phone and desktop reconnecting together, but
+ *  rejects a flood hundreds of descriptors before it can approach the
+ *  process or host fd limit shared with the live-order engine. */
+export const MAX_CONNECTIONS = 128;
+
 /**
  * How often Node sweeps connections for expired timeouts. The default is 30s,
  * which would let a stalled request sit for headersTimeout + 30s before being
@@ -353,7 +359,7 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
   }
 
   // ---- everything below requires a valid session --------------------------
-  const session = deps.auth.authenticate(req.headers.cookie);
+  const session = deps.auth.authenticate(req.headers.cookie, ip);
   if (session === null) return errorResponse(401, "unauthorized");
 
   if (path === "/api/logout") {
@@ -468,6 +474,7 @@ export interface ServerTimeouts {
   requestMs?: number;
   keepAliveMs?: number;
   checkIntervalMs?: number;
+  maxConnections?: number;
 }
 
 export function createControlServer(deps: WebServerDeps, timeouts: ServerTimeouts = {}): Server {
@@ -493,6 +500,7 @@ export function createControlServer(deps: WebServerDeps, timeouts: ServerTimeout
   server.headersTimeout = timeouts.headersMs ?? HEADERS_TIMEOUT_MS;
   server.requestTimeout = timeouts.requestMs ?? REQUEST_TIMEOUT_MS;
   server.keepAliveTimeout = timeouts.keepAliveMs ?? KEEP_ALIVE_TIMEOUT_MS;
+  server.maxConnections = timeouts.maxConnections ?? MAX_CONNECTIONS;
   server.maxRequestsPerSocket = 0;
   return server;
 }
