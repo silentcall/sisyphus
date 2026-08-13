@@ -76,9 +76,11 @@ test("cancels every open order on the symbol, including foreign ones", async () 
   const printed = lines.join("\n");
   assert.ok(printed.includes("g1_B_L2_a"));
   assert.ok(printed.includes("web_manual_1"), "kill switch lists foreign orders it cancels too");
+  assert.match(printed, /unknown order ownership/i);
   assert.ok(printed.includes("Local DB was not touched"));
   assert.equal(alerted.length, 1);
   assert.ok(alerted[0]!.includes("3 open order(s) canceled"));
+  assert.match(alerted[0]!, /unknown order ownership/i);
 });
 
 test("nothing open: reports and never issues a cancel", async () => {
@@ -109,6 +111,19 @@ test("alert failure does not fail the flatten (orders are already canceled)", as
     symbol: "BTCUSDT",
     out: () => {},
     alert: async () => false, // Telegram down — send() resolves false, never throws
+  });
+  assert.equal(n, 3);
+});
+
+test("a rejected alert is also best-effort and cannot fail an already-completed cancel", async () => {
+  const { rest } = mockRest(ORDERS);
+  const n = await runFlatten({
+    rest,
+    symbol: "BTCUSDT",
+    out: () => {},
+    alert: async () => {
+      throw new Error("telegram unavailable");
+    },
   });
   assert.equal(n, 3);
 });

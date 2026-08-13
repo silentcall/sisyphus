@@ -114,6 +114,8 @@ export interface RotateDeps {
   /** Inventory visible before flatten cancels its protective SELLs. */
   inventoryBeforeFlatten: () => { openSellQty: number; costQuote: number };
   maxRotateInventoryQuote: number;
+  /** Current exchange snapshot used only for authorized-ledger ownership. */
+  openOrdersForOwnership: (symbol: string) => Promise<readonly { clientOrderId: string }[]>;
   cancelAllOpen: (symbol: string) => Promise<number>;
   reconcileOldSymbol: (symbol: string) => Promise<ReconcileReport>;
   /** Maker-only disposal; resolves when sold, throws on timeout. Never MARKET. */
@@ -121,6 +123,23 @@ export interface RotateDeps {
   writeConfigPatch: (p: { symbol: string; lowerBound: number; upperBound: number }) => void;
   out: (line: string) => void;
   nowFn?: () => number;
+}
+
+/** IDs, naming grammar and prefixes prove nothing; only an authorized ledger
+ *  row explains an exchange order. Disposal rows are first-class ownership. */
+export function unexplainedOpenOrderIds(
+  store: GridStore,
+  symbol: string,
+  open: readonly { clientOrderId: string }[],
+): string[] {
+  const unexplained: string[] = [];
+  for (const order of open) {
+    const authorized = store.getAuthorizedOrder(order.clientOrderId);
+    if (authorized === undefined || authorized.row.symbol !== symbol) {
+      unexplained.push(order.clientOrderId);
+    }
+  }
+  return unexplained;
 }
 
 export interface MissedSellResult {
@@ -415,6 +434,15 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
       plan = { ...plan, disposeQty: String(inventory.openSellQty) };
       persist(store, state, plan);
     }
+
+    const exchangeOpen = await deps.openOrdersForOwnership(plan.fromSymbol);
+    const unexplained = unexplainedOpenOrderIds(store, plan.fromSymbol, exchangeOpen);
+    if (unexplained.length > 0) {
+      throw new RotationStop(
+        `unexplained open order(s) on ${plan.fromSymbol}: ${unexplained.join(", ")} — ` +
+          "rotation refused before cancel-all; import or remove them, then resume",
+      );
+    }
   }
 
   if (!done("FLATTENED")) {
@@ -641,6 +669,8 @@ export function makeRotateDeps(opts: {
       costQuote: new RiskMonitor(opts.config, store).unrealized(0).costQuote,
     }),
     maxRotateInventoryQuote: opts.config.maxRotateInventoryQuote,
+    openOrdersForOwnership: async (symbol) =>
+      (await rest.signed("GET", "/api/v3/openOrders", { symbol })) as ExchangeOrder[],
     cancelAllOpen: (symbol) => runFlatten({ rest, symbol, out }),
     reconcileOldSymbol: async (symbol) => {
       const feeConverter = new FeeConverter({ rest, quoteAsset: opts.config.quoteAsset });

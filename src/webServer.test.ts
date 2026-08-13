@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { connect } from "node:net";
+import { Readable } from "node:stream";
 
 import {
   clientIp,
@@ -12,6 +13,7 @@ import {
   contentTypeFor,
   createControlServer,
   errorResponse,
+  handleRequest,
   parseJsonBody,
   safeStaticPath,
   statusPayload,
@@ -20,14 +22,23 @@ import {
   SECURITY_HEADERS,
   type WebServerDeps,
 } from "./webServer.js";
-import { CSRF_HEADER, CSRF_HEADER_VALUE, SESSION_COOKIE, WebAuth } from "./webAuth.js";
+import {
+  CONTROL_TOKEN_HASH_META,
+  CSRF_HEADER,
+  CSRF_HEADER_VALUE,
+  SESSION_COOKIE,
+  synchronizeControlToken,
+  WebAuth,
+} from "./webAuth.js";
 import { GridStore } from "./state.js";
 import { ActionLimiter, ConfirmStore, type ControlDeps } from "./webControl.js";
 import type { DashboardModel } from "./ui.js";
 import type { IncomingMessage } from "node:http";
-import { rangeMarginViolation } from "./index.js";
+import { rangeMarginViolation, synchronizeControlTokenAtStartup } from "./index.js";
+import { FileLogger } from "./logger.js";
 
 const TOKEN = "a".repeat(64);
+const ROTATED_TOKEN = "0123456789abcdef".repeat(4);
 const WEB_DIR = join(import.meta.dirname, "..", "web");
 
 function model(over: Partial<DashboardModel> = {}): DashboardModel {
@@ -121,6 +132,16 @@ async function loginCookie(call: (p: string, i?: RequestInit) => Promise<Respons
   assert.equal(res.status, 200);
   const setCookie = res.headers.get("set-cookie") ?? "";
   return setCookie.split(";")[0]!;
+}
+
+function directGet(path: string, cookie: string): IncomingMessage {
+  const req = Readable.from([]) as unknown as IncomingMessage;
+  Object.assign(req, { method: "GET", url: path, headers: { cookie } });
+  Object.defineProperty(req, "socket", {
+    value: { remoteAddress: "127.0.0.1" },
+    configurable: true,
+  });
+  return req;
 }
 
 // ---- path traversal (21.6) ----
@@ -226,6 +247,78 @@ test("read endpoints require a session; login provides one", async () => {
   } finally {
     await close();
     d.store.close();
+  }
+});
+
+test("the persisted control-token hash never enters events, logs, or web response bodies", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "gridbot-hash-disclosure-")), "test.db");
+  const originalToken = "fedcba9876543210".repeat(4);
+  const before = new GridStore(path);
+  synchronizeControlToken(before, originalToken);
+  const oldHash = before.getMeta(CONTROL_TOKEN_HASH_META);
+  assert.match(oldHash ?? "", /^[0-9a-f]{64}$/);
+  const oldAuth = new WebAuth({ store: before, token: originalToken, alert: async () => true });
+  assert.ok((await oldAuth.login(originalToken, "127.0.0.1")).ok);
+  before.close();
+
+  const rotationEvents: Array<{ kind: string; message: string; ts: number | undefined }> = [];
+  const startupLogs: string[] = [];
+  const addEventDescriptor = Object.getOwnPropertyDescriptor(GridStore.prototype, "addEvent");
+  const fileLogDescriptor = Object.getOwnPropertyDescriptor(FileLogger.prototype, "line");
+  assert.ok(addEventDescriptor?.value);
+  assert.ok(fileLogDescriptor?.value);
+  const originalAddEvent = addEventDescriptor.value as GridStore["addEvent"];
+  const originalConsoleLog = console.log;
+  GridStore.prototype.addEvent = function (kind: string, message: string, ts?: number): void {
+    rotationEvents.push({ kind, message, ts });
+    originalAddEvent.call(this, kind, message, ts);
+  };
+  FileLogger.prototype.line = function (kind: string, message: string): void {
+    startupLogs.push(`${kind}: ${message}`);
+  };
+  console.log = (...args: unknown[]): void => {
+    startupLogs.push(args.map(String).join(" "));
+  };
+  try {
+    synchronizeControlTokenAtStartup(path, { webControlEnabled: true }, { WEB_CONTROL_TOKEN: ROTATED_TOKEN });
+  } finally {
+    Object.defineProperty(GridStore.prototype, "addEvent", addEventDescriptor);
+    Object.defineProperty(FileLogger.prototype, "line", fileLogDescriptor);
+    console.log = originalConsoleLog;
+  }
+
+  const store = new GridStore(path);
+  const rotatedHash = store.getMeta(CONTROL_TOKEN_HASH_META);
+  assert.match(rotatedHash ?? "", /^[0-9a-f]{64}$/);
+  assert.notEqual(rotatedHash, oldHash, "the startup under observation performed a token rotation");
+  assert.equal(store.webSessions().length, 0, "the startup under observation revoked the old session");
+
+  const d = deps({
+    store,
+    auth: new WebAuth({ store, token: ROTATED_TOKEN, alert: async () => true }),
+  });
+  try {
+    const login = await d.auth.login(ROTATED_TOKEN, "127.0.0.1");
+    assert.ok(login.ok);
+    if (!login.ok) return;
+    const cookie = `${SESSION_COOKIE}=${login.sessionId}`;
+    const status = await handleRequest(d, directGet("/api/status", cookie));
+    const events = await handleRequest(d, directGet("/api/events", cookie));
+    assert.equal(status.status, 200);
+    assert.equal(events.status, 200);
+    const surfaces = {
+      "status response": status.body.toString(),
+      "events response": events.body.toString(),
+      "addEvent rows during rotation": JSON.stringify(rotationEvents),
+      "startup log lines during rotation": startupLogs.join("\n"),
+    };
+    for (const hash of [oldHash!, rotatedHash!]) {
+      for (const [surface, value] of Object.entries(surfaces)) {
+        assert.ok(!value.includes(hash), `${surface} exposed a persisted control-token hash value`);
+      }
+    }
+  } finally {
+    store.close();
   }
 });
 

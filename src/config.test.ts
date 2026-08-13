@@ -79,6 +79,25 @@ test("Stage B precondition: autopilotEnabled requires pauseBuysOnRangeExit", () 
   assert.equal(ok.autopilotEnabled, true);
 });
 
+test("BUILD_SPEC 11.14 refuses Stage B autopilot on live and accumulates the error", () => {
+  const errs = errorsOf(() =>
+    buildConfig({
+      ...VALID,
+      useTestnet: false,
+      autopilotEnabled: true,
+      pauseBuysOnRangeExit: false,
+    }),
+  );
+  assert.ok(errs.some((e) => e.includes("11.14") && e.includes("live")), errs.join(" | "));
+  assert.ok(
+    errs.some((e) => e.includes("autopilotEnabled requires pauseBuysOnRangeExit")),
+    "the live guard must accumulate alongside sibling config errors",
+  );
+
+  const liveManual = buildConfig({ ...VALID, useTestnet: false, autopilotEnabled: false });
+  assert.equal(liveManual.useTestnet, false);
+});
+
 test("fee-aware spacing: too-tight grid refuses to start with explanatory message", () => {
   // step = 100 = ~0.17% of 60000 < required 0.8%
   const errs = errorsOf(() => buildConfig({ lowerBound: 59000, upperBound: 60000 }));

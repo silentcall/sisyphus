@@ -48,9 +48,18 @@ export async function runFlatten(deps: FlattenDeps): Promise<number> {
   const canceled = (await rest.signed("DELETE", "/api/v3/openOrders", { symbol })) as unknown[];
   const n = Array.isArray(canceled) ? canceled.length : open.length;
   out(`${symbol}: cancel-all issued — exchange confirmed ${n} order(s) canceled.`);
+  const ownershipWarning =
+    `WARNING: ${n} canceled order(s) had unknown order ownership because standalone flatten ` +
+    "does not consult SQLite; cancel-all is intentional emergency-brake behavior.";
+  out(ownershipWarning);
   out("Local DB was not touched; the next startup reconcile will absorb this.");
 
-  await deps.alert?.(`FLATTEN executed on ${symbol}: ${n} open order(s) canceled.`);
+  // Alerting is strictly best-effort. Never await it: a wedged Telegram
+  // request must not delay successful emergency cancellation or make the
+  // command report failure after the exchange has already canceled orders.
+  void deps
+    .alert?.(`FLATTEN executed on ${symbol}: ${n} open order(s) canceled. ${ownershipWarning}`)
+    .catch(() => {});
   return n;
 }
 

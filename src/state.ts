@@ -1936,6 +1936,14 @@ export class GridStore {
     })();
   }
 
+  /** Revoke every bearer session and its IP history atomically. */
+  revokeAllWebSessions(): number {
+    return this.#db.transaction(() => {
+      this.#db.prepare(`DELETE FROM web_session_ips`).run();
+      return this.#db.prepare(`DELETE FROM web_sessions`).run().changes;
+    })();
+  }
+
   /** Drop everything idle past the TTL; returns how many went. */
   pruneWebSessions(cutoffMs: number): number {
     return this.#db.transaction(() => {

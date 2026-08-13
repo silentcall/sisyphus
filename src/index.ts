@@ -43,7 +43,7 @@ import {
   RotationStop,
   type RotationPlan,
 } from "./rotate.js";
-import { validateControlToken, WebAuth } from "./webAuth.js";
+import { synchronizeControlToken, validateControlToken, WebAuth } from "./webAuth.js";
 import {
   ActionLimiter,
   ConfirmStore,
@@ -93,6 +93,30 @@ export function resolveWebControlToken(
   env: Record<string, string | undefined> = process.env,
 ): string | null {
   return config.webControlEnabled ? validateControlToken(env["WEB_CONTROL_TOKEN"]) : null;
+}
+
+/**
+ * Apply token/session binding before any exchange call. main() already holds
+ * the database's exclusive process lock when it calls this, so startup races
+ * cannot both observe the old digest. A removed token revokes sessions even
+ * when web control remains enabled; startup then retains the existing hard
+ * failure for the missing credential.
+ */
+export function synchronizeControlTokenAtStartup(
+  databasePath: string,
+  config: Pick<GridBotConfig, "webControlEnabled">,
+  env: Record<string, string | undefined> = process.env,
+): void {
+  const raw = config.webControlEnabled ? env["WEB_CONTROL_TOKEN"] : undefined;
+  const removed = raw === undefined || raw === "";
+  const token = config.webControlEnabled && !removed ? validateControlToken(raw) : null;
+  const store = new GridStore(databasePath);
+  try {
+    synchronizeControlToken(store, token);
+  } finally {
+    store.close();
+  }
+  if (config.webControlEnabled && removed) validateControlToken(raw);
 }
 
 /** Loopback remains the secure default. Containers opt into all-interface
@@ -1162,6 +1186,8 @@ async function main(): Promise<void> {
 
   try {
     for (;;) {
+      const startupConfig = loadConfigFile();
+      synchronizeControlTokenAtStartup(lock.databasePath, startupConfig);
       const { plan, store } = await runSession();
       await runStageBRotation(plan, store, new FileLogger());
     }

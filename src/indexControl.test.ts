@@ -16,6 +16,7 @@ import {
   rotationInventoryRefusal,
   rotationRefusalReason,
   stopQueuedMessage,
+  synchronizeControlTokenAtStartup,
 } from "./index.js";
 import { GridStore } from "./state.js";
 import { WebAuth } from "./webAuth.js";
@@ -70,6 +71,23 @@ test("web control is silent when disabled and validates its token before startup
     /too short/,
   );
   assert.equal(resolveWebControlToken({ webControlEnabled: true }, { WEB_CONTROL_TOKEN: TOKEN }), TOKEN);
+});
+
+test("a token removed from an enabled control plane revokes sessions before startup refuses", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "gridbot-token-removed-")), "test.db");
+  const store = new GridStore(path);
+  const auth = new WebAuth({ store, token: TOKEN, alert: async () => true, now: () => NOW });
+  const login = await auth.login(TOKEN, "127.0.0.1");
+  assert.ok(login.ok);
+  store.close();
+
+  assert.throws(
+    () => synchronizeControlTokenAtStartup(path, { webControlEnabled: true }, {}),
+    /WEB_CONTROL_TOKEN is not set/,
+  );
+  const reopened = new GridStore(path);
+  assert.equal(reopened.webSessions().length, 0);
+  reopened.close();
 });
 
 test("web control binds to loopback unless a non-loopback address is deliberately configured", () => {

@@ -12,6 +12,7 @@ import {
   secretsMatch,
   sessionCookie,
   sha256Hex,
+  synchronizeControlToken,
   validateControlToken,
   WebAuth,
   ATTEMPT_WINDOW_MS,
@@ -86,6 +87,62 @@ test("secret comparison is length-safe and value-correct", () => {
   assert.ok(!secretsMatch(TOKEN, TOKEN + "a"));
   assert.ok(!secretsMatch("", TOKEN), "differing lengths must not throw");
   assert.ok(!secretsMatch(TOKEN, "b".repeat(64)));
+});
+
+test("first token start stores a domain-separated hash without revoking existing sessions", async () => {
+  const store = freshStore();
+  const { auth: existing } = auth({ store });
+  await existing.login(TOKEN, "203.0.113.7");
+
+  const result = synchronizeControlToken(store, TOKEN);
+  assert.deepEqual(result, { initialized: true, rotated: false, revoked: 0 });
+  assert.equal(store.webSessions().length, 1, "an upgrade's existing session is not mistaken for a rotation");
+  const stored = store.getMeta("webControlTokenHashV1");
+  assert.match(stored ?? "", /^[0-9a-f]{64}$/);
+  assert.notEqual(stored, sha256Hex(TOKEN), "the persisted digest must be domain-separated");
+  assert.notEqual(stored, TOKEN);
+  store.close();
+});
+
+test("changed token revokes sessions and updates its hash atomically", async () => {
+  const store = freshStore();
+  synchronizeControlToken(store, TOKEN);
+  const oldHash = store.getMeta("webControlTokenHashV1");
+  const { auth: existing } = auth({ store });
+  await existing.login(TOKEN, "203.0.113.7");
+
+  const originalSetMeta = store.setMeta.bind(store);
+  store.setMeta = ((key: string, value: string) => {
+    if (key === "webControlTokenHashV1") throw new Error("injected hash-write failure");
+    originalSetMeta(key, value);
+  }) as GridStore["setMeta"];
+  assert.throws(
+    () => synchronizeControlToken(store, "fedcba9876543210".repeat(4)),
+    /injected hash-write failure/,
+  );
+  assert.equal(store.webSessions().length, 1, "a failed hash update rolls the revocation back");
+  assert.equal(store.getMeta("webControlTokenHashV1"), oldHash);
+
+  store.setMeta = originalSetMeta;
+  const result = synchronizeControlToken(store, "fedcba9876543210".repeat(4));
+  assert.deepEqual(result, { initialized: false, rotated: true, revoked: 1 });
+  assert.equal(store.webSessions().length, 0);
+  assert.notEqual(store.getMeta("webControlTokenHashV1"), oldHash);
+  store.close();
+});
+
+test("removing the control token revokes every session and clears the active hash", async () => {
+  const store = freshStore();
+  synchronizeControlToken(store, TOKEN);
+  const { auth: existing } = auth({ store });
+  await existing.login(TOKEN, "203.0.113.7");
+  await existing.login(TOKEN, "198.51.100.9");
+
+  const result = synchronizeControlToken(store, null);
+  assert.deepEqual(result, { initialized: false, rotated: true, revoked: 2 });
+  assert.equal(store.webSessions().length, 0);
+  assert.equal(store.getMeta("webControlTokenHashV1"), undefined);
+  store.close();
 });
 
 // ---- cookies ----

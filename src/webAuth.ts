@@ -25,6 +25,11 @@ import type { GridStore } from "./state.js";
 
 export const SESSION_COOKIE = "sisyphus_session";
 
+/** Only the digest is persisted. Version the key so a future hash/domain
+ *  change cannot be mistaken for an ordinary token rotation. */
+export const CONTROL_TOKEN_HASH_META = "webControlTokenHashV1";
+const CONTROL_TOKEN_HASH_DOMAIN = "sisyphus:web-control-token:v1\0";
+
 /** 21.3: short TTL, sliding on activity. */
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -51,6 +56,53 @@ export const CSRF_HEADER_VALUE = "sisyphus-web";
 
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function controlTokenHash(token: string): string {
+  return createHash("sha256")
+    .update(CONTROL_TOKEN_HASH_DOMAIN, "utf8")
+    .update(token, "utf8")
+    .digest("hex");
+}
+
+export interface ControlTokenSyncResult {
+  initialized: boolean;
+  rotated: boolean;
+  revoked: number;
+}
+
+/**
+ * Bind bearer sessions to the currently configured shared token.
+ *
+ * The caller runs after the process-wide database lock is acquired, so two
+ * engine startups cannot enter this transition concurrently. The SQLite
+ * transaction is still essential: revocation and digest replacement either
+ * both commit or both roll back after a crash/write failure.
+ *
+ * This deliberately emits nothing. In particular, the persisted digest must
+ * never enter an event, log record, diagnostic, status model or HTTP body.
+ */
+export function synchronizeControlToken(store: GridStore, token: string | null): ControlTokenSyncResult {
+  return store.transaction(() => {
+    const previous = store.getMeta(CONTROL_TOKEN_HASH_META);
+
+    if (token === null) {
+      const revoked = store.revokeAllWebSessions();
+      store.deleteMeta(CONTROL_TOKEN_HASH_META);
+      return { initialized: false, rotated: previous !== undefined, revoked };
+    }
+
+    const active = controlTokenHash(token);
+    if (previous === undefined) {
+      store.setMeta(CONTROL_TOKEN_HASH_META, active);
+      return { initialized: true, rotated: false, revoked: 0 };
+    }
+    if (previous === active) return { initialized: false, rotated: false, revoked: 0 };
+
+    const revoked = store.revokeAllWebSessions();
+    store.setMeta(CONTROL_TOKEN_HASH_META, active);
+    return { initialized: false, rotated: true, revoked };
+  });
 }
 
 /**

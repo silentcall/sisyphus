@@ -400,6 +400,16 @@ export function buildConfig(raw: unknown): GridBotConfig {
     );
   }
 
+  // BUILD_SPEC.md Section 11.14 deliberately defers autonomous Stage B on
+  // live micro. Keep this in the shared validator so setup, startup, the web
+  // config writer and every rotation/reconfigure reload enforce one rule.
+  if (autopilotEnabled === true && useTestnet === false) {
+    errors.push(
+      "autopilotEnabled cannot be true on live (useTestnet: false) — " +
+        "BUILD_SPEC Section 11.14 defers Stage B until live micro is complete",
+    );
+  }
+
   if (errors.length > 0) throw new ConfigError(errors);
 
   return Object.freeze({

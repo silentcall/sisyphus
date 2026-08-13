@@ -93,6 +93,7 @@ function fakeDeps(store: GridStore, over: Partial<RotateDeps> = {}): FakeDeps {
     heartbeatFresh: () => false,
     inventoryBeforeFlatten: () => ({ openSellQty: 0, costQuote: 0 }),
     maxRotateInventoryQuote: 100,
+    openOrdersForOwnership: async () => [],
     cancelAllOpen: async (s) => {
       calls.push(`cancel:${s}`);
       return 3;
@@ -178,6 +179,42 @@ test("fresh heartbeat stops the machine resumably before any mutation", async ()
   const healthy = fakeDeps(store);
   await executeRotation(healthy);
   assert.equal(readRotation(store), null);
+  store.close();
+});
+
+test("rotation refuses a foreign open order before cancel-all", async () => {
+  const store = freshStore();
+  const d = fakeDeps(store, {
+    openOrdersForOwnership: async () => [{ clientOrderId: "g99_B_L2_looks-owned" }],
+  });
+
+  await assert.rejects(
+    executeRotation(d, plan()),
+    (e: unknown) =>
+      e instanceof RotationStop &&
+      /unexplained.*g99_B_L2_looks-owned/i.test(e.message),
+  );
+  assert.deepEqual(d.calls, [], "foreign orders are detected before any cancel or reconcile mutation");
+  assert.equal(readRotation(store)?.state, "ENGINE_STOPPED");
+  store.close();
+});
+
+test("an authorized live rotation disposal does not trip the foreign-order refusal", async () => {
+  const store = freshStore();
+  store.recordPendingDisposal({
+    clientOrderId: "arbitrary-live-disposal-id",
+    planId: "2000:AVAXUSDT:SOLUSDT",
+    symbol: "AVAXUSDT",
+    qty: "1",
+    price: "35",
+  });
+  const d = fakeDeps(store, {
+    openOrdersForOwnership: async () => [{ clientOrderId: "arbitrary-live-disposal-id" }],
+  });
+
+  await executeRotation(d, plan());
+  assert.equal(store.getAuthorizedOrder("arbitrary-live-disposal-id")?.kind, "disposal");
+  assert.deepEqual(d.calls.slice(0, 2), ["cancel:AVAXUSDT", "reconcile:AVAXUSDT"]);
   store.close();
 });
 
