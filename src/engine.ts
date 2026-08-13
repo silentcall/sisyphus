@@ -91,6 +91,14 @@ export interface EngineDeps {
 
 const PENDING_PAIR_ALERT_MS = 5 * 60_000;
 const REPRICE_MAX_ATTEMPTS = 5;
+/**
+ * A resting partial BUY owns real, unprotected base until it becomes terminal.
+ * Give ordinary maker fills ample time to complete, then cancel the remainder
+ * so reconciliation can atomically create the existing terminal-BUY
+ * obligation. This is order-management policy, deliberately not configurable.
+ */
+const PARTIAL_BUY_MAX_REST_MS = 60 * 60_000;
+const PARTIAL_BUY_CANCEL_RETRY_MS = 5 * 60_000;
 
 export class Engine {
   readonly levels: string[];
@@ -119,6 +127,9 @@ export class Engine {
   #lastGateGreen: boolean | null = null;
   #unknownFeeAssets = new Set<string>();
   #newSellConsequences = new Set<string>();
+  /** Avoid hammering a still-open order if cancellation acknowledgement and
+   * point-query visibility lag one another. A restart may safely try again. */
+  readonly #partialBuyCancelAttemptAt = new Map<string, number>();
   #queue: Promise<void> = Promise.resolve();
   #started = false;
   #acceptingWork = true;
@@ -230,11 +241,13 @@ export class Engine {
       this.#d.onEvent("quarantine", reason);
       this.#d.alert(`QUARANTINE: ${reason}`);
       // Do not use ordinary admission: it is intentionally closed above.
-      this.#queue = this.#queue.then(() => this.#quarantineCleanup(report)).catch((e: unknown) => {
-        const message = `privileged cleanup failed: ${(e as Error).message}`;
-        this.#d.store.addEvent("quarantine", message, this.#d.nowFn());
-        this.#d.alert(`QUARANTINE cleanup FAILED: ${message}`);
-      });
+      this.#queue = this.#queue
+        .then(() => this.#quarantineCleanup(report))
+        .catch((e: unknown) => {
+          const message = `privileged cleanup failed: ${(e as Error).message}`;
+          this.#d.store.addEvent("quarantine", message, this.#d.nowFn());
+          this.#d.alert(`QUARANTINE cleanup FAILED: ${message}`);
+        });
     }
     return this.#queue;
   }
@@ -271,10 +284,7 @@ export class Engine {
         );
       }
       // A cancel acknowledgement is not settlement: it can race a fill.
-      queriedKnown.set(
-        row.clientOrderId,
-        await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId),
-      );
+      queriedKnown.set(row.clientOrderId, await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId));
     }
     if (queriedKnown.size === 0) return;
     const open = [...queriedKnown.values()].filter(
@@ -286,7 +296,7 @@ export class Engine {
         openOrders: async () => open,
         queryOrder: async (clientOrderId) =>
           queriedKnown.has(clientOrderId)
-            ? queriedKnown.get(clientOrderId) ?? null
+            ? (queriedKnown.get(clientOrderId) ?? null)
             : this.#d.gateway.queryOrder(this.#d.config.symbol, clientOrderId),
         tradesForOrder: (symbol, orderId) => this.#d.gateway.tradesForOrder(symbol, orderId),
       },
@@ -299,7 +309,10 @@ export class Engine {
       },
     );
     if (!result.ok) {
-      this.#d.onEvent("quarantine", `known-BUY settlement remains unresolved: ${result.unresolved.join("; ")}`);
+      this.#d.onEvent(
+        "quarantine",
+        `known-BUY settlement remains unresolved: ${result.unresolved.join("; ")}`,
+      );
     }
   }
 
@@ -484,7 +497,90 @@ export class Engine {
       this.#checkGateTransition();
       if (this.#gateGreen()) await this.#armGrid();
       await this.#retryPendingPairs();
+      // Run after #armGrid: the canceled remainder is intentionally re-armed
+      // on a later candle, never in the same tick that retires this order.
+      await this.#cancelStalePartialBuys();
     });
+  }
+
+  /**
+   * Retire BUY remainders that have left acquired base unprotected for too
+   * long. Cancel acknowledgements are not exchange truth: a final fill can
+   * race the request, so point-query and feed the result through the same
+   * reconciliation transaction used at startup/reconnect. That transaction
+   * owns fee backfill, terminal state, and the unique pending obligation.
+   */
+  async #cancelStalePartialBuys(): Promise<void> {
+    if (this.#quarantined) return;
+    const now = this.#d.nowFn();
+    const candidates = this.#d.store.openOrders().filter((row) => {
+      if (row.side !== "BUY" || row.status !== "PARTIALLY_FILLED" || Number(row.executedQty) <= 0) {
+        return false;
+      }
+      const lastAttempt = this.#partialBuyCancelAttemptAt.get(row.clientOrderId);
+      return (
+        now - row.updatedAt >= PARTIAL_BUY_MAX_REST_MS &&
+        (lastAttempt === undefined || now - lastAttempt >= PARTIAL_BUY_CANCEL_RETRY_MS)
+      );
+    });
+
+    for (const row of candidates) {
+      // Quarantine can latch synchronously while earlier queued work awaits I/O.
+      if (this.#quarantined) return;
+      this.#partialBuyCancelAttemptAt.set(row.clientOrderId, now);
+      try {
+        const outcome = await this.#d.gateway.cancelOrder(row.symbol, row.clientOrderId);
+        this.#d.onEvent(
+          "order",
+          `${row.clientOrderId}: stale partial BUY remainder cancel returned ${outcome}; querying exchange truth`,
+        );
+      } catch (e) {
+        this.#d.onEvent(
+          "order",
+          `${row.clientOrderId}: stale partial BUY cancel outcome unknown (${(e as Error).message}); querying exchange truth`,
+        );
+      }
+
+      const queried = await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId);
+      const result = await reconcile(
+        this.#d.store,
+        {
+          openOrders: async () => (queried !== null && isOpenStatus(queried.status) ? [queried] : []),
+          queryOrder: async (clientOrderId) =>
+            clientOrderId === row.clientOrderId
+              ? queried
+              : this.#d.gateway.queryOrder(this.#d.config.symbol, clientOrderId),
+          tradesForOrder: (symbol, orderId) => this.#d.gateway.tradesForOrder(symbol, orderId),
+        },
+        {
+          filters: this.#d.filters,
+          gridLevels: this.levels,
+          environment: ledgerEnvironment(this.#d.config),
+          quoteAsset: this.#d.filters.quoteAsset,
+          feeRates: this.#feeRates,
+        },
+      );
+      this.#syncFeeIntegrityPause();
+      if (!result.ok) {
+        const detail = [...result.unexplained, ...result.unresolved, ...result.feeGaps].join("; ");
+        void this.quarantineNow(
+          `stale partial BUY settlement failed for ${row.clientOrderId}${detail ? `: ${detail}` : ""}`,
+        );
+        return;
+      }
+      for (const miss of result.missedFills) {
+        const settled = this.#d.store.getOrder(miss.clientOrderId);
+        if (!settled) continue;
+        this.#d.onEvent(
+          "reconcile",
+          `stale partial BUY settled as ${miss.finalStatus} at ${miss.executedQty}; arming protective SELL`,
+        );
+        await this.#afterFill(settled);
+      }
+      if (!isOpenStatus(queried?.status ?? "")) {
+        this.#partialBuyCancelAttemptAt.delete(row.clientOrderId);
+      }
+    }
   }
 
   // ---- fills ---------------------------------------------------------------
@@ -495,13 +591,13 @@ export class Engine {
     try {
       authorized = this.#d.store.getAuthorizedOrder(r.clientOrderId);
     } catch (e) {
-      return this.quarantineNow(`authorized-ledger collision for ${r.clientOrderId}: ${(e as Error).message}`, r);
-    }
-    if (!authorized) {
       return this.quarantineNow(
-        `executionReport for unknown order ${r.clientOrderId} (${r.status})`,
+        `authorized-ledger collision for ${r.clientOrderId}: ${(e as Error).message}`,
         r,
       );
+    }
+    if (!authorized) {
+      return this.quarantineNow(`executionReport for unknown order ${r.clientOrderId} (${r.status})`, r);
     }
     if (authorized.kind === "disposal") {
       return this.#enqueue(async () => {
@@ -581,32 +677,32 @@ export class Engine {
         .openFeeGapsForOrder(r.clientOrderId)
         .filter((gap) => gap.severity === "fatal");
       const existingDeferred = terminal
-        ? this.#d.store.deferredConsequences("PENDING")
+        ? this.#d.store
+            .deferredConsequences("PENDING")
             .find((candidate) => candidate.clientOrderId === r.clientOrderId)
         : undefined;
       if (terminal && Number(r.executedQty) > 0 && (fatalGaps.length > 0 || existingDeferred)) {
-        const buy = current.pairClientOrderId
-          ? this.#d.store.getOrder(current.pairClientOrderId)
-          : undefined;
-        if (!existingDeferred && fatalGaps.length > 0) this.#d.store.deferConsequence({
-          dedupeKey: `terminal:${r.clientOrderId}:${r.orderId}:${r.status}:${r.executedQty}:${r.cummulativeQuoteQty}`,
-          clientOrderId: r.clientOrderId,
-          consequenceKind: current.side === "BUY" ? "BUY_PAIR" : "SELL_CYCLE",
-          terminalState: JSON.stringify(state),
-          executedQty: r.executedQty,
-          cummulativeQuoteQty: r.cummulativeQuoteQty,
-          buyClientOrderId: current.side === "BUY" ? current.clientOrderId : current.pairClientOrderId,
-          buyCostSnapshot: JSON.stringify(buy ?? (current.side === "BUY" ? current : null)),
-          gapKeys: fatalGaps.map((gap) => gap.dedupeKey),
-          consequencePayload: JSON.stringify({
-            order: current,
-            buy,
-            filters: this.#d.filters,
-            gridLevels: this.levels,
-            environment: ledgerEnvironment(this.#d.config),
-          }),
-          now: this.#d.nowFn(),
-        });
+        const buy = current.pairClientOrderId ? this.#d.store.getOrder(current.pairClientOrderId) : undefined;
+        if (!existingDeferred && fatalGaps.length > 0)
+          this.#d.store.deferConsequence({
+            dedupeKey: `terminal:${r.clientOrderId}:${r.orderId}:${r.status}:${r.executedQty}:${r.cummulativeQuoteQty}`,
+            clientOrderId: r.clientOrderId,
+            consequenceKind: current.side === "BUY" ? "BUY_PAIR" : "SELL_CYCLE",
+            terminalState: JSON.stringify(state),
+            executedQty: r.executedQty,
+            cummulativeQuoteQty: r.cummulativeQuoteQty,
+            buyClientOrderId: current.side === "BUY" ? current.clientOrderId : current.pairClientOrderId,
+            buyCostSnapshot: JSON.stringify(buy ?? (current.side === "BUY" ? current : null)),
+            gapKeys: fatalGaps.map((gap) => gap.dedupeKey),
+            consequencePayload: JSON.stringify({
+              order: current,
+              buy,
+              filters: this.#d.filters,
+              gridLevels: this.levels,
+              environment: ledgerEnvironment(this.#d.config),
+            }),
+            now: this.#d.nowFn(),
+          });
         this.#pauseForFeeIntegrity(r.clientOrderId);
         return;
       }
@@ -700,9 +796,8 @@ export class Engine {
     const remainder = subtractBaseQuantities(row.origQty, state.executedQty);
     const sellableRemainder = floorToStep(remainder, this.#d.filters.stepSize);
     const stepDust = subtractBaseQuantities(remainder, sellableRemainder);
-    const violations = Number(sellableRemainder) > 0
-      ? validateOrder(this.#d.filters, row.price, sellableRemainder)
-      : [];
+    const violations =
+      Number(sellableRemainder) > 0 ? validateOrder(this.#d.filters, row.price, sellableRemainder) : [];
     const pending =
       Number(remainder) > 0
         ? {
@@ -726,7 +821,8 @@ export class Engine {
         generation: row.generation,
         level: row.level,
         qty: state.executedQty,
-        buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
+        buyClientOrderId:
+          row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
         sellClientOrderId: row.clientOrderId,
         buyQuote,
         sellQuote,
@@ -820,11 +916,7 @@ export class Engine {
       this.#d.store.cycleExistsForSell(row.clientOrderId) &&
       !this.#newSellConsequences.delete(row.clientOrderId)
     ) {
-      if (
-        durableRemainder &&
-        Number(durableRemainder.qty) > 0 &&
-        this.#levelForFilledOrder(row) !== null
-      ) {
+      if (durableRemainder && Number(durableRemainder.qty) > 0 && this.#levelForFilledOrder(row) !== null) {
         this.#d.onEvent(
           "fill",
           `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
@@ -866,7 +958,8 @@ export class Engine {
       generation: row.generation,
       level: row.level,
       qty: row.executedQty,
-      buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
+      buyClientOrderId:
+        row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
       sellClientOrderId: row.clientOrderId,
       buyQuote,
       sellQuote,
@@ -901,11 +994,7 @@ export class Engine {
             `rested at ${row.price}, outside the current grid — held as PENDING_PAIR`,
         );
       }
-      if (
-        durableRemainder &&
-        Number(durableRemainder.qty) > 0 &&
-        this.#levelForFilledOrder(row) !== null
-      ) {
+      if (durableRemainder && Number(durableRemainder.qty) > 0 && this.#levelForFilledOrder(row) !== null) {
         this.#d.onEvent(
           "fill",
           `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
@@ -1351,7 +1440,7 @@ export class Engine {
       const linked = replacement?.status === "NEW" || replacement?.status === "PARTIALLY_FILLED";
       const totalQty = Number(p.qty) + Number(p.dustQty);
       const representedHere = (linked ? 0 : Number(p.qty)) + Number(p.dustQty);
-      committed += totalQty > 0 ? p.costBasisQuote * representedHere / totalQty : 0;
+      committed += totalQty > 0 ? (p.costBasisQuote * representedHere) / totalQty : 0;
     }
     return committed;
   }
@@ -1381,7 +1470,8 @@ export class Engine {
 
   #feeSplit(r: ExecutionReport): { feeQuote: number; feeBase: number; unvalued: boolean } {
     if (!r.commission || !r.commissionAsset) return { feeQuote: 0, feeBase: 0, unvalued: false };
-    if (r.commissionAsset === this.#d.filters.quoteAsset) return { feeQuote: r.commission, feeBase: 0, unvalued: false };
+    if (r.commissionAsset === this.#d.filters.quoteAsset)
+      return { feeQuote: r.commission, feeBase: 0, unvalued: false };
     if (r.commissionAsset === this.#d.filters.baseAsset) {
       return { feeQuote: r.commission * Number(r.lastExecutedPrice), feeBase: r.commission, unvalued: false };
     }

@@ -12,9 +12,10 @@ import { GridStore } from "./state.js";
 import { RiskMonitor } from "./risk.js";
 import type { ExecutionReport } from "./binanceWs.js";
 import type { Candle } from "./regime.js";
-import { reconcile, type ExchangeOrder } from "./reconcile.js";
+import { reconcile, type ExchangeOrder, type ExchangeTrade } from "./reconcile.js";
 
 const CONFIG = buildConfig({ lowerBound: 50000, upperBound: 60000 });
+const HOUR = 3_600_000;
 const FILTERS = parseSymbolFilters({
   symbol: "BTCUSDT",
   baseAsset: "BTC",
@@ -69,6 +70,7 @@ class TestGateway implements OrderGateway {
   queried: string[] = [];
   tradesQueried: number[] = [];
   queryResult: ExchangeOrder | null = null;
+  tradesResult: ExchangeTrade[] = [];
   async queryOrder(_symbol: string, clientOrderId: string): Promise<ExchangeOrder | null> {
     this.queried.push(clientOrderId);
     if (this.queryResult?.clientOrderId === clientOrderId) return this.queryResult;
@@ -88,7 +90,7 @@ class TestGateway implements OrderGateway {
   }
   async tradesForOrder(_symbol: string, orderId: number) {
     this.tradesQueried.push(orderId);
-    return [];
+    return this.tradesResult;
   }
 }
 
@@ -103,7 +105,7 @@ function stubGate(): GateLike & { green: boolean } {
   };
 }
 
-function build(configOver: Partial<typeof CONFIG> = {}, generation?: number) {
+function build(configOver: Partial<typeof CONFIG> = {}, generation?: number, nowFn: () => number = Date.now) {
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
   const gateway = new TestGateway();
   const gate = stubGate();
@@ -120,6 +122,7 @@ function build(configOver: Partial<typeof CONFIG> = {}, generation?: number) {
     gateway,
     alert: (t) => alerts.push(t),
     onEvent: (k, m) => events.push(`${k}: ${m}`),
+    nowFn,
     ...(generation !== undefined ? { generation } : {}),
   });
   return { engine, store, gateway, gate, events, alerts };
@@ -193,23 +196,27 @@ test("live fill and reconciliation create identical sell obligations with base c
     cummulativeQuoteQty: quoteQty,
     status: "FILLED",
   };
-  await reconcile(recovered, {
-    openOrders: async () => [],
-    queryOrder: async () => terminal,
-    tradesForOrder: async () => [
-      {
-        symbol: "BTCUSDT",
-        orderId: 501,
-        tradeId: 991,
-        price: "53000.00",
-        qty: executedQty,
-        quoteQty,
-        commission,
-        commissionAsset: "BTC",
-        time: 1234,
-      },
-    ],
-  }, { quoteAsset: "USDT", filters: FILTERS, gridLevels: live.engine.levels, environment: "testnet" });
+  await reconcile(
+    recovered,
+    {
+      openOrders: async () => [],
+      queryOrder: async () => terminal,
+      tradesForOrder: async () => [
+        {
+          symbol: "BTCUSDT",
+          orderId: 501,
+          tradeId: 991,
+          price: "53000.00",
+          qty: executedQty,
+          quoteQty,
+          commission,
+          commissionAsset: "BTC",
+          time: 1234,
+        },
+      ],
+    },
+    { quoteAsset: "USDT", filters: FILTERS, gridLevels: live.engine.levels, environment: "testnet" },
+  );
 
   const obligation = (store: GridStore) => {
     const pending = store.pendingPairs("BTCUSDT");
@@ -232,6 +239,196 @@ test("live fill and reconciliation create identical sell obligations with base c
 });
 
 const CANDLE_IN_RANGE: Candle = { openTime: 0, open: 55000, high: 55100, low: 54900, close: 55000 };
+
+test("a stale partially-filled BUY cancels its remainder and arms one protective SELL", async () => {
+  let now = 1_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => now);
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId: 501,
+      status: "PARTIALLY_FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.50",
+      lastExecutedQty: "0.00010",
+      lastExecutedPrice: "55000.00",
+      commission: 0,
+    }),
+  );
+  now += 2 * HOUR;
+  gateway.queryResult = {
+    clientOrderId: buy.clientOrderId,
+    orderId: 501,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    price: buy.price,
+    origQty: buy.qty,
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.50",
+    status: "CANCELED",
+  };
+
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+
+  assert.deepEqual(gateway.canceled, [buy.clientOrderId]);
+  assert.equal(store.getOrder(buy.clientOrderId)?.status, "CANCELED");
+  const sells = gateway.placed.filter((p) => p.side === "SELL" && p.clientOrderId !== buy.clientOrderId);
+  assert.equal(sells.length, 1);
+  assert.equal(sells[0]?.qty, "0.00010");
+  assert.equal(store.getOrder(buy.clientOrderId)?.pairClientOrderId, sells[0]?.clientOrderId);
+  store.close();
+});
+
+test("a young partially-filled BUY keeps resting", async () => {
+  let now = 1_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => now);
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId: 502,
+      status: "PARTIALLY_FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.50",
+      lastExecutedQty: "0.00010",
+      lastExecutedPrice: "55000.00",
+      commission: 0,
+    }),
+  );
+  now += 5 * 60_000;
+
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+
+  assert.ok(!gateway.canceled.includes(buy.clientOrderId));
+  assert.equal(store.getOrder(buy.clientOrderId)?.status, "PARTIALLY_FILLED");
+  assert.equal(gateway.placed.filter((p) => p.side === "SELL").length, 0);
+  store.close();
+});
+
+test("a stale partial-BUY cancel racing the final fill creates no double obligation", async () => {
+  let now = 1_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => now);
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId: 503,
+      tradeId: 9001,
+      status: "PARTIALLY_FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.50",
+      lastExecutedQty: "0.00010",
+      lastExecutedPrice: "55000.00",
+      commission: 0,
+    }),
+  );
+  now += 2 * HOUR;
+  gateway.cancelResult = "gone";
+  gateway.queryResult = {
+    clientOrderId: buy.clientOrderId,
+    orderId: 503,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    price: buy.price,
+    origQty: buy.qty,
+    executedQty: "0.00018",
+    cummulativeQuoteQty: "9.90",
+    status: "FILLED",
+  };
+  gateway.tradesResult = [
+    {
+      symbol: "BTCUSDT",
+      orderId: 503,
+      tradeId: 9001,
+      price: "55000.00",
+      qty: "0.00010",
+      quoteQty: "5.50",
+      commission: 0,
+      commissionAsset: null,
+      time: now - HOUR,
+    },
+    {
+      symbol: "BTCUSDT",
+      orderId: 503,
+      tradeId: 9002,
+      price: "55000.00",
+      qty: "0.00008",
+      quoteQty: "4.40",
+      commission: 0,
+      commissionAsset: null,
+      time: now,
+    },
+  ];
+
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+  assert.deepEqual(gateway.canceled, [buy.clientOrderId], "the stale remainder cancel must be attempted");
+  const terminalReport = report({
+    clientOrderId: buy.clientOrderId,
+    orderId: 503,
+    tradeId: 9002,
+    status: "FILLED",
+    executedQty: "0.00018",
+    cummulativeQuoteQty: "9.90",
+    lastExecutedQty: "0.00008",
+    lastExecutedPrice: "55000.00",
+    commission: 0,
+  });
+  await engine.onExecutionReport(terminalReport);
+
+  const sells = gateway.placed.filter((p) => p.side === "SELL");
+  assert.equal(sells.length, 1, "the reconciliation and later execution report share one obligation");
+  assert.equal(sells[0]?.qty, "0.00018");
+  assert.equal(store.pendingPairs("BTCUSDT").filter((p) => Number(p.qty) > 0).length, 0);
+  assert.equal(engine.halted, false);
+  store.close();
+});
+
+test("the stale partial-BUY safety net does not cancel while quarantined", async () => {
+  const now = 10 * HOUR;
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L5_quarantine",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 5,
+    price: "55000.00",
+    origQty: "0.00018",
+    now: now - 3 * HOUR,
+  });
+  store.ackOrder("g1_B_L5_quarantine", 504, now - 3 * HOUR);
+  store.applyOrderState({
+    clientOrderId: "g1_B_L5_quarantine",
+    status: "PARTIALLY_FILLED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.50",
+    exchangeOrderId: 504,
+    now: now - 2 * HOUR,
+  });
+  store.activateQuarantine("BTCUSDT", "test quarantine", undefined, now - HOUR);
+  const gateway = new TestGateway();
+  const engine = new Engine({
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate: stubGate(),
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
+    alert: () => {},
+    nowFn: () => now,
+  });
+
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+
+  assert.equal(engine.quarantined, true);
+  assert.deepEqual(gateway.canceled, []);
+  assert.equal(store.getOrder("g1_B_L5_quarantine")?.status, "PARTIALLY_FILLED");
+  store.close();
+});
 
 test("market callbacks cannot arm the grid before engine.start", async () => {
   const { engine, store, gateway } = build();
@@ -537,13 +734,15 @@ test("BUY fill tests minNotional at the SELL level rather than the fill price", 
   await engine.start(49999.4, 49999.6);
   const buy = gateway.placed.find((p) => p.price === "49999.00")!;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId,
-    status: "FILLED",
-    executedQty: "0.00010",
-    cummulativeQuoteQty: "4.9999",
-    lastExecutedPrice: "49999.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "4.9999",
+      lastExecutedPrice: "49999.00",
+    }),
+  );
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.side, "SELL");
@@ -644,17 +843,19 @@ test("TRADE without a valid id durably pauses BUYs and defers its terminal conse
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId,
-    tradeId: -1,
-    status: "FILLED",
-    executedQty: buy.qty,
-    cummulativeQuoteQty: "9.90",
-    lastExecutedQty: buy.qty,
-    lastExecutedPrice: "55000.00",
-    commission: 0.0074,
-    commissionAsset: "USDT",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      tradeId: -1,
+      status: "FILLED",
+      executedQty: buy.qty,
+      cummulativeQuoteQty: "9.90",
+      lastExecutedQty: buy.qty,
+      lastExecutedPrice: "55000.00",
+      commission: 0.0074,
+      commissionAsset: "USDT",
+    }),
+  );
 
   assert.match(engine.buysPaused ?? "", /fee integrity/i);
   assert.equal(store.pendingPairs("BTCUSDT").length, 0);
@@ -669,17 +870,19 @@ test("price recovery clears only the range pause, never the fee-integrity pause"
   const { engine, store, gateway } = build();
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId,
-    tradeId: -1,
-    status: "PARTIALLY_FILLED",
-    executedQty: "0.00010",
-    cummulativeQuoteQty: "5.50",
-    lastExecutedQty: "0.00010",
-    lastExecutedPrice: "55000.00",
-    commission: 0.005,
-    commissionAsset: "USDT",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      tradeId: -1,
+      status: "PARTIALLY_FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.50",
+      lastExecutedQty: "0.00010",
+      lastExecutedPrice: "55000.00",
+      commission: 0.005,
+      commissionAsset: "USDT",
+    }),
+  );
 
   await engine.onCandleClose({
     openTime: 1,
@@ -771,24 +974,28 @@ test("a rejected partial-SELL remainder survives the next book tick", async () =
   const { engine, store, gateway } = build();
   await engine.start(55499, 55501);
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
-  await engine.onExecutionReport(report({
-    clientOrderId: buy.clientOrderId,
-    status: "FILLED",
-    executedQty: "0.00020",
-    cummulativeQuoteQty: "11.00",
-    lastExecutedPrice: "55000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00020",
+      cummulativeQuoteQty: "11.00",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
   const sell = gateway.placed[gateway.placed.length - 1]!;
   gateway.rejectWouldMatch = (placed) => placed.side === "SELL";
 
-  await engine.onExecutionReport(report({
-    clientOrderId: sell.clientOrderId,
-    side: "SELL",
-    status: "CANCELED",
-    executedQty: "0.00010",
-    cummulativeQuoteQty: "5.60",
-    lastExecutedPrice: "56000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: sell.clientOrderId,
+      side: "SELL",
+      status: "CANCELED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.60",
+      lastExecutedPrice: "56000.00",
+    }),
+  );
   assert.equal(store.pendingPairs("BTCUSDT").length, 1, "the rejected replacement is durable");
 
   await engine.onBookTicker(55499, 55501);
@@ -843,21 +1050,27 @@ test("a reconcile-created partial-SELL remainder survives engine retry ticks", a
     cummulativeQuoteQty: "5.60",
     status: "CANCELED",
   };
-  const reconciled = await reconcile(store, {
-    openOrders: async () => [],
-    queryOrder: async () => terminal,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 808,
-      tradeId: 8808,
-      price: "56000.00",
-      qty: "0.00010",
-      quoteQty: "5.60",
-      commission: 0,
-      commissionAsset: null,
-      time: 1,
-    }],
-  }, { filters: FILTERS, gridLevels: engine.levels, environment: "testnet" });
+  const reconciled = await reconcile(
+    store,
+    {
+      openOrders: async () => [],
+      queryOrder: async () => terminal,
+      tradesForOrder: async () => [
+        {
+          symbol: "BTCUSDT",
+          orderId: 808,
+          tradeId: 8808,
+          price: "56000.00",
+          qty: "0.00010",
+          quoteQty: "5.60",
+          commission: 0,
+          commissionAsset: null,
+          time: 1,
+        },
+      ],
+    },
+    { filters: FILTERS, gridLevels: engine.levels, environment: "testnet" },
+  );
   assert.equal(reconciled.ok, true);
   assert.equal(store.pendingPairs("BTCUSDT").length, 1);
   gateway.rejectWouldMatch = (placed) => placed.side === "SELL";
@@ -903,14 +1116,16 @@ test("a cross-generation partial SELL re-places at its filled price level", asyn
   await engine.start(49999, 50001);
   gateway.placed.length = 0;
 
-  await engine.onExecutionReport(report({
-    clientOrderId: "g1_S_L1_cross",
-    side: "SELL",
-    status: "CANCELED",
-    executedQty: "0.00010",
-    cummulativeQuoteQty: "5.30",
-    lastExecutedPrice: "53000.00",
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: "g1_S_L1_cross",
+      side: "SELL",
+      status: "CANCELED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.30",
+      lastExecutedPrice: "53000.00",
+    }),
+  );
 
   const remainder = gateway.placed.find((p) => p.side === "SELL");
   assert.ok(remainder);
@@ -1398,14 +1613,16 @@ test("unknown executionReport persists evidence and quarantines while protective
   assert.ok(gateway.queried.includes("legacy-protective-sell"));
   assert.deepEqual(gateway.tradesQueried, [900]);
   assert.equal(store.unknownExecutionReports().length, 2, "raw and REST-resolved evidence are durable");
-  await engine.onExecutionReport(report({
-    clientOrderId: "web_manual_2",
-    orderId: 901,
-    status: "PARTIALLY_FILLED",
-    executedQty: "0.5",
-    cummulativeQuoteQty: "0.5",
-    eventTime: Date.now() + 1,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: "web_manual_2",
+      orderId: 901,
+      status: "PARTIALLY_FILLED",
+      executedQty: "0.5",
+      cummulativeQuoteQty: "0.5",
+      eventTime: Date.now() + 1,
+    }),
+  );
   assert.equal(
     store.unknownExecutionReports().length,
     3,
@@ -1419,9 +1636,27 @@ test("unknown executionReport persists evidence and quarantines while protective
 test("unknown-report quarantine queries order and trades for every lifecycle shape, including disappeared fills", async () => {
   const cases = [
     { name: "new", status: "NEW", executionType: "NEW", executedQty: "0", queryStatus: "NEW" },
-    { name: "partial", status: "PARTIALLY_FILLED", executionType: "TRADE", executedQty: "0.5", queryStatus: "PARTIALLY_FILLED" },
-    { name: "canceled", status: "CANCELED", executionType: "CANCELED", executedQty: "0", queryStatus: "CANCELED" },
-    { name: "fill-and-disappear", status: "FILLED", executionType: "TRADE", executedQty: "1", queryStatus: null },
+    {
+      name: "partial",
+      status: "PARTIALLY_FILLED",
+      executionType: "TRADE",
+      executedQty: "0.5",
+      queryStatus: "PARTIALLY_FILLED",
+    },
+    {
+      name: "canceled",
+      status: "CANCELED",
+      executionType: "CANCELED",
+      executedQty: "0",
+      queryStatus: "CANCELED",
+    },
+    {
+      name: "fill-and-disappear",
+      status: "FILLED",
+      executionType: "TRADE",
+      executedQty: "1",
+      queryStatus: null,
+    },
   ] as const;
   for (const [index, item] of cases.entries()) {
     const { engine, gateway, store } = build();
@@ -1439,15 +1674,17 @@ test("unknown-report quarantine queries order and trades for every lifecycle sha
         status: item.queryStatus,
       };
     }
-    await engine.onExecutionReport(report({
-      clientOrderId,
-      orderId: 910 + index,
-      status: item.status,
-      executionType: item.executionType,
-      executedQty: item.executedQty,
-      cummulativeQuoteQty: item.executedQty,
-      tradeId: item.executionType === "TRADE" ? 800 + index : -1,
-    }));
+    await engine.onExecutionReport(
+      report({
+        clientOrderId,
+        orderId: 910 + index,
+        status: item.status,
+        executionType: item.executionType,
+        executedQty: item.executedQty,
+        cummulativeQuoteQty: item.executedQty,
+        tradeId: item.executionType === "TRADE" ? 800 + index : -1,
+      }),
+    );
     assert.equal(engine.quarantined, true, item.name);
     assert.deepEqual(gateway.queried, [clientOrderId], item.name);
     assert.deepEqual(gateway.tradesQueried, [910 + index], item.name);
@@ -1476,14 +1713,16 @@ test("a live disposal execution report dispatches to the disposal ledger without
     cummulativeQuoteQty: "0",
     status: "NEW",
   };
-  await engine.onExecutionReport(report({
-    clientOrderId: "rotDstream1",
-    orderId: 812,
-    side: "SELL",
-    executionType: "NEW",
-    status: "NEW",
-    tradeId: -1,
-  }));
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: "rotDstream1",
+      orderId: 812,
+      side: "SELL",
+      executionType: "NEW",
+      status: "NEW",
+      tradeId: -1,
+    }),
+  );
   assert.equal(engine.quarantined, false);
   assert.equal(store.getDisposal("rotDstream1")?.exchangeOrderId, 812);
   assert.equal(store.getOrder("rotDstream1"), undefined);
