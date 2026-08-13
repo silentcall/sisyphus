@@ -27,6 +27,7 @@ import { FileLogger } from "./logger.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import type { DerivedRange } from "./scanner.js";
 import { FeeConverter } from "./feeConverter.js";
+import { computeGridLevels } from "./grid.js";
 
 const META_STATE = "rotationState";
 const META_PLAN = "rotationPlan";
@@ -646,6 +647,12 @@ export function makeRotateDeps(opts: {
       await feeConverter.refresh(["BNB"]);
       const info = (await rest.publicGet("/api/v3/exchangeInfo", { symbol })) as { symbols?: unknown[] };
       const filters = parseSymbolFilters(info.symbols?.[0]);
+      const gridLevels = computeGridLevels(
+        opts.config.lowerBound,
+        opts.config.upperBound,
+        opts.config.numGrids,
+        filters,
+      );
       return reconcile(
         store,
         {
@@ -689,7 +696,13 @@ export function makeRotateDeps(opts: {
             }));
           },
         },
-        { quoteAsset: opts.config.quoteAsset, feeRates: feeConverter, filters, environment: ledgerEnvironment(opts.config) },
+        {
+          quoteAsset: opts.config.quoteAsset,
+          feeRates: feeConverter,
+          filters,
+          gridLevels,
+          environment: ledgerEnvironment(opts.config),
+        },
       );
     },
     disposeInventory: async (symbol, qty, planId) => {

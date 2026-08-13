@@ -232,3 +232,66 @@ test("manual deferred SELL resolution uses an imported origin's declared cost ba
   assert.equal(cycle.buyClientOrderId, "manual:operator lot A");
   store.close();
 });
+
+test("manual deferred BUY resolution tests notional at the clamped SELL level", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L0_deferred_sell_price";
+  store.recordPendingNew({
+    clientOrderId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 0,
+    price: "49999",
+    origQty: "0.00010",
+  });
+  store.ackOrder(clientOrderId, 2901);
+  const terminalState = {
+    clientOrderId,
+    status: "FILLED" as const,
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "4.9999",
+    exchangeOrderId: 2901,
+  };
+  const gap = store.recordFeeGap({
+    dedupeKey: "manual-buy-sell-price",
+    symbol: "BTCUSDT",
+    clientOrderId,
+    exchangeOrderId: 2901,
+    tradeId: null,
+    evidenceIdentity: "2901:fee",
+    kind: "missing_trades",
+    severity: "fatal",
+    message: "missing BUY fee",
+    rawPayload: "{}",
+  });
+  store.deferConsequence({
+    dedupeKey: "manual-buy-sell-price-deferred",
+    clientOrderId,
+    consequenceKind: "BUY_PAIR",
+    terminalState: JSON.stringify(terminalState),
+    executedQty: terminalState.executedQty,
+    cummulativeQuoteQty: terminalState.cummulativeQuoteQty,
+    buyClientOrderId: clientOrderId,
+    buyCostSnapshot: JSON.stringify(store.getOrder(clientOrderId)),
+    gapKeys: [gap.dedupeKey],
+    consequencePayload: JSON.stringify({
+      order: store.getOrder(clientOrderId),
+      filters: FILTERS,
+      gridLevels: ["49999", "50000"],
+      environment: "testnet",
+    }),
+  });
+
+  await runManualFeeGapResolution({
+    store,
+    engineMayBeRunning: () => false,
+    confirm: async () => gap.dedupeKey,
+    out: () => {},
+  }, { dedupeKey: gap.dedupeKey, feeQuote: 0, feeBase: 0 });
+
+  const pending = store.pendingPairs("BTCUSDT")[0]!;
+  assert.equal(pending.level, 1);
+  assert.equal(pending.qty, "0.00010");
+  store.close();
+});

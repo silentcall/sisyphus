@@ -19,6 +19,7 @@ const FILTERS = parseSymbolFilters({
     { filterType: "NOTIONAL", minNotional: "5" },
   ],
 });
+const GRID_LEVELS = Array.from({ length: 11 }, (_, level) => `${50000 + level * 1000}.00`);
 
 function freshStore(): GridStore {
   return new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-import-")), "test.db"));
@@ -66,6 +67,7 @@ test("import adopts only a named BUY, backfills trades, and creates its acquired
     exchange: exchange([named]),
     symbol: "BTCUSDT",
     filters: FILTERS,
+    gridLevels: GRID_LEVELS,
     environment: "testnet",
     ids: [named.clientOrderId],
     confirmed: true,
@@ -77,6 +79,7 @@ test("import adopts only a named BUY, backfills trades, and creates its acquired
   assert.equal(store.getOrder(named.clientOrderId)?.status, "FILLED");
   assert.equal(store.fillsForOrder(named.clientOrderId).length, 1);
   assert.equal(store.pendingPairs("BTCUSDT")[0]?.sourceClientOrderId, named.clientOrderId);
+  assert.equal(store.pendingPairs("BTCUSDT")[0]?.level, GRID_LEVELS.length - 1);
   assert.equal(store.representedBaseQty("BTCUSDT"), 0.00016);
   assert.equal(store.activeQuarantine("BTCUSDT"), undefined);
   store.close();
@@ -90,6 +93,7 @@ test("import lists but never adopts an unnamed exchange order", async () => {
     exchange: exchange([unnamed], "0"),
     symbol: "BTCUSDT",
     filters: FILTERS,
+    gridLevels: GRID_LEVELS,
     environment: "testnet",
     ids: [],
     confirmed: true,
@@ -116,6 +120,7 @@ test("import refuses a running engine, missing confirmation, and duplicate ids",
         exchange: exchange([named]),
         symbol: "BTCUSDT",
         filters: FILTERS,
+        gridLevels: GRID_LEVELS,
         environment: "testnet",
         ids: [named.clientOrderId],
         confirmed,
@@ -153,6 +158,7 @@ test("import refuses a running engine, missing confirmation, and duplicate ids",
       exchange: exchange([named]),
       symbol: "BTCUSDT",
       filters: FILTERS,
+      gridLevels: GRID_LEVELS,
       environment: "testnet",
       ids: [named.clientOrderId],
       confirmed: true,
@@ -174,6 +180,7 @@ test("imported SELL requires explicit origin and cost basis", async () => {
       exchange: exchange([sell]),
       symbol: "BTCUSDT",
       filters: FILTERS,
+      gridLevels: GRID_LEVELS,
       environment: "testnet",
       ids: [sell.clientOrderId],
       confirmed: true,
@@ -200,6 +207,7 @@ test("imported resting SELL durably records its manual origin and represents its
     exchange: exchange([sell]),
     symbol: "BTCUSDT",
     filters: FILTERS,
+    gridLevels: GRID_LEVELS,
     environment: "testnet",
     ids: [sell.clientOrderId],
     confirmed: true,
@@ -219,6 +227,7 @@ test("an explicit manual dust adjustment reconciles otherwise unreconstructable 
     exchange: exchange([], "0.000003"),
     symbol: "BTCUSDT",
     filters: FILTERS,
+    gridLevels: GRID_LEVELS,
     environment: "testnet",
     ids: [],
     confirmed: true,
@@ -250,6 +259,7 @@ test("an imported open partially-filled BUY remains representable and can later 
     exchange: exchange([partial], "0.00008"),
     symbol: "BTCUSDT",
     filters: FILTERS,
+    gridLevels: GRID_LEVELS,
     environment: "testnet",
     ids: [partial.clientOrderId],
     confirmed: true,

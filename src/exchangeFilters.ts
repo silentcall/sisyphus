@@ -49,6 +49,11 @@ function toUnits(value: number | string): bigint {
   return BigInt(intPart) * SCALE_FACTOR + BigInt(frac);
 }
 
+/** Compare decimal values by fixed-point units, ignoring presentation-only trailing zeroes. */
+export function decimalsEqual(a: number | string, b: number | string): boolean {
+  return toUnits(a) === toUnits(b);
+}
+
 /** Significant decimal places of a filter step ("0.01000000" -> 2, "1.00000000" -> 0). */
 export function decimalsOf(step: string): number {
   const frac = step.split(".")[1] ?? "";

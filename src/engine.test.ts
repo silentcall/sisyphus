@@ -209,7 +209,7 @@ test("live fill and reconciliation create identical sell obligations with base c
         time: 1234,
       },
     ],
-  }, { quoteAsset: "USDT", filters: FILTERS, environment: "testnet" });
+  }, { quoteAsset: "USDT", filters: FILTERS, gridLevels: live.engine.levels, environment: "testnet" });
 
   const obligation = (store: GridStore) => {
     const pending = store.pendingPairs("BTCUSDT");
@@ -532,6 +532,27 @@ test("BUY fill -> paired SELL one level up, sized for base-asset fees", async ()
   store.close();
 });
 
+test("BUY fill tests minNotional at the SELL level rather than the fill price", async () => {
+  const { engine, store, gateway } = build({ lowerBound: 49999, upperBound: 50009 });
+  await engine.start(49999.4, 49999.6);
+  const buy = gateway.placed.find((p) => p.price === "49999.00")!;
+
+  await engine.onExecutionReport(report({
+    clientOrderId: buy.clientOrderId,
+    status: "FILLED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "4.9999",
+    lastExecutedPrice: "49999.00",
+  }));
+
+  const sell = gateway.placed[gateway.placed.length - 1]!;
+  assert.equal(sell.side, "SELL");
+  assert.equal(sell.price, "50000.00");
+  assert.equal(sell.qty, "0.00010");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0);
+  store.close();
+});
+
 test("SELL fill -> cycle with PnL from actual quote amounts and fees, then re-arm", async () => {
   const { engine, store, gateway } = build();
   await engine.start(55499, 55501);
@@ -836,7 +857,7 @@ test("a reconcile-created partial-SELL remainder survives engine retry ticks", a
       commissionAsset: null,
       time: 1,
     }],
-  }, { filters: FILTERS, environment: "testnet" });
+  }, { filters: FILTERS, gridLevels: engine.levels, environment: "testnet" });
   assert.equal(reconciled.ok, true);
   assert.equal(store.pendingPairs("BTCUSDT").length, 1);
   gateway.rejectWouldMatch = (placed) => placed.side === "SELL";
@@ -1305,6 +1326,33 @@ test("duplicate FILLED reports never double-pair or double-count a cycle", async
   store.close();
 });
 
+test("a duplicate terminal BUY report accepts a successor repriced to another level", async () => {
+  const { engine, store, gateway } = build();
+  await engine.start(53499, 53501);
+  const buy = gateway.placed.find((p) => p.price === "53000.00")!;
+  await engine.onBookTicker(57499, 57501);
+  const fillReport = report({
+    clientOrderId: buy.clientOrderId,
+    status: "FILLED",
+    executedQty: "0.000169",
+    cummulativeQuoteQty: "8.957",
+    lastExecutedPrice: "53000.00",
+    commission: 0.000003,
+    commissionAsset: "BTC",
+  });
+
+  await engine.onExecutionReport(fillReport);
+  const sell = gateway.placed[gateway.placed.length - 1]!;
+  assert.equal(sell.side, "SELL");
+  assert.equal(sell.price, "58000.00", "the moved book legitimately reprices L4 to L8");
+  await engine.onExecutionReport(fillReport);
+
+  assert.equal(engine.halted, false, "the replay must recognize the repriced successor");
+  assert.equal(gateway.cancelAllCalls, 0);
+  assert.equal(store.pendingPairs("BTCUSDT")[0]?.dustQty, "0.000006");
+  store.close();
+});
+
 test("unknown executionReport persists evidence and quarantines while protective SELLs stay resting", async () => {
   const { engine, gateway, events, store } = build();
   await engine.start(55499, 55501);
@@ -1422,8 +1470,8 @@ test("a live disposal execution report dispatches to the disposal ledger without
     orderId: 812,
     symbol: "BTCUSDT",
     side: "SELL",
-    price: "56000.00",
-    origQty: "0.00016",
+    price: "56000.00000000",
+    origQty: "0.00016000",
     executedQty: "0",
     cummulativeQuoteQty: "0",
     status: "NEW",

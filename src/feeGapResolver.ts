@@ -18,6 +18,7 @@ import {
   type OrderRow,
   type PendingPairInput,
 } from "./state.js";
+import { acquireDatabaseLock } from "./exclusiveLock.js";
 
 export interface ManualFeeGapInput {
   dedupeKey: string;
@@ -38,6 +39,7 @@ interface ConsequencePayload {
   order: OrderRow;
   buy?: OrderRow;
   filters: SymbolFilters;
+  gridLevels: readonly string[];
   environment: "live" | "testnet" | "shadow" | "unknown";
 }
 
@@ -66,10 +68,13 @@ function consequenceFor(
   const effectiveFeeQuote = row.feeQuote + delta.quote;
   const effectiveFeeBase = row.feeBase + delta.base;
   if (deferred.consequenceKind === "BUY_PAIR") {
+    const pairLevel = Math.min(row.level + 1, payload.gridLevels.length - 1);
+    const sellPrice = payload.gridLevels[pairLevel];
+    if (sellPrice === undefined) throw new Error("deferred BUY consequence has no grid levels");
     const obligation = sellableBuyObligation(
       state.executedQty,
       effectiveFeeBase,
-      row.price,
+      sellPrice,
       payload.filters,
     );
     return {
@@ -79,7 +84,7 @@ function consequenceFor(
         originClientOrderId: row.clientOrderId,
         symbol: row.symbol,
         side: "SELL",
-        level: row.level + 1,
+        level: pairLevel,
         generation: row.generation,
         qty: obligation.placeable ? obligation.sellableQty : "0",
         dustQty: obligation.placeable
@@ -218,25 +223,18 @@ async function main(): Promise<void> {
     throw new Error("usage: npm run resolve-fee-gap -- <gap-key> --fee-quote N --fee-base N");
   }
   const config = loadConfigFile();
-  const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const lock = acquireDatabaseLock(dbPath);
+  let store: GridStore | undefined;
+  let rl: ReturnType<typeof createInterface> | undefined;
   try {
-    const engineMayBeRunning = (): boolean => {
-      const pid = Number(store.getMeta("enginePid") ?? "0");
-      if (Number.isSafeInteger(pid) && pid > 0) {
-        try {
-          process.kill(pid, 0);
-          return true;
-        } catch {
-          // Stale PID from a dead process is safe; retain it as crash evidence.
-        }
-      }
-      return Date.now() - Number(store.getMeta("heartbeatTs") ?? "0") < 15_000;
-    };
+    store = new GridStore(lock.databasePath);
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    rl = prompt;
     await runManualFeeGapResolution({
       store,
-      engineMayBeRunning,
-      confirm: (prompt) => rl.question(prompt),
+      engineMayBeRunning: () => false,
+      confirm: (question) => prompt.question(question),
       out: (line) => console.log(line),
     }, {
       dedupeKey,
@@ -245,8 +243,9 @@ async function main(): Promise<void> {
       unvalued: args.includes("--unvalued"),
     });
   } finally {
-    rl.close();
-    store.close();
+    rl?.close();
+    store?.close();
+    lock.release();
   }
 }
 

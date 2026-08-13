@@ -23,6 +23,7 @@ import {
 import type { FeeRateSource } from "./feeConverter.js";
 import {
   addBaseQuantities,
+  decimalsEqual,
   floorToStep,
   sellableBuyObligation,
   subtractBaseQuantities,
@@ -91,6 +92,8 @@ export interface ReconcileReport {
 
 export interface ReconcileOptions {
   filters: SymbolFilters;
+  /** Current grid prices; BUY obligations are validated at their clamped SELL level. */
+  gridLevels: readonly string[];
   environment: LedgerEnvironment;
   quoteAsset?: string;
   feeRates?: FeeRateSource;
@@ -266,13 +269,16 @@ export async function reconcile(
   };
   const buildBuyPending = (row: OrderRow, eo: ExchangeOrder): PendingPairInput => {
     const withFees = store.getOrder(row.clientOrderId)!;
-    const obligation = sellableBuyObligation(eo.executedQty, withFees.feeBase, eo.price, opts.filters);
+    const pairLevel = Math.min(row.level + 1, opts.gridLevels.length - 1);
+    const sellPrice = opts.gridLevels[pairLevel];
+    if (sellPrice === undefined) throw new Error("reconciliation requires at least one grid level");
+    const obligation = sellableBuyObligation(eo.executedQty, withFees.feeBase, sellPrice, opts.filters);
     return {
       sourceClientOrderId: row.clientOrderId,
       originClientOrderId: row.clientOrderId,
       symbol: row.symbol,
       side: "SELL",
-      level: row.level + 1,
+      level: pairLevel,
       generation: row.generation,
       qty: obligation.placeable ? obligation.sellableQty : "0",
       dustQty: obligation.placeable
@@ -355,8 +361,8 @@ export async function reconcile(
     const mismatches: string[] = [];
     if (local.symbol !== eo.symbol) mismatches.push(`symbol local=${local.symbol} exchange=${eo.symbol}`);
     if (local.side !== eo.side) mismatches.push(`side local=${local.side} exchange=${eo.side}`);
-    if (local.origQty !== eo.origQty) mismatches.push(`origQty local=${local.origQty} exchange=${eo.origQty}`);
-    if (local.price !== eo.price) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
+    if (!decimalsEqual(local.origQty, eo.origQty)) mismatches.push(`origQty local=${local.origQty} exchange=${eo.origQty}`);
+    if (!decimalsEqual(local.price, eo.price)) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
     if (local.exchangeOrderId !== null && local.exchangeOrderId !== eo.orderId) {
       mismatches.push(`orderId local=${local.exchangeOrderId} exchange=${eo.orderId}`);
     }
@@ -375,8 +381,8 @@ export async function reconcile(
     const mismatches: string[] = [];
     if (local.symbol !== eo.symbol) mismatches.push(`symbol local=${local.symbol} exchange=${eo.symbol}`);
     if (eo.side !== "SELL") mismatches.push(`side local=SELL exchange=${eo.side}`);
-    if (local.qty !== eo.origQty) mismatches.push(`origQty local=${local.qty} exchange=${eo.origQty}`);
-    if (local.price !== eo.price) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
+    if (!decimalsEqual(local.qty, eo.origQty)) mismatches.push(`origQty local=${local.qty} exchange=${eo.origQty}`);
+    if (!decimalsEqual(local.price, eo.price)) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
     if (local.exchangeOrderId !== null && local.exchangeOrderId !== eo.orderId) {
       mismatches.push(`orderId local=${local.exchangeOrderId} exchange=${eo.orderId}`);
     }
@@ -426,8 +432,8 @@ export async function reconcile(
       }
       const stateDrift =
         authorized.row.status !== eo.status ||
-        authorized.row.executedQty !== eo.executedQty ||
-        authorized.row.cummulativeQuoteQty !== eo.cummulativeQuoteQty ||
+        !decimalsEqual(authorized.row.executedQty, eo.executedQty) ||
+        !decimalsEqual(authorized.row.cummulativeQuoteQty, eo.cummulativeQuoteQty) ||
         authorized.row.exchangeOrderId === null;
       if (stateDrift) {
         stagedRepairs.push(() => store.updateDisposal(
@@ -451,7 +457,7 @@ export async function reconcile(
     if (isOpenStatus(local.status)) {
       const stateDrift =
         local.status !== eo.status ||
-        local.executedQty !== eo.executedQty ||
+        !decimalsEqual(local.executedQty, eo.executedQty) ||
         local.exchangeOrderId === null;
       const retriableGaps = store.openFeeGapsForOrder(eo.clientOrderId)
         .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset");
@@ -559,7 +565,14 @@ export async function reconcile(
         buyClientOrderId: row.side === "BUY" ? row.clientOrderId : row.pairClientOrderId,
         buyCostSnapshot: JSON.stringify(buy ?? (row.side === "BUY" ? withFees : null)),
         gapKeys: fatalGaps.map((g) => g.dedupeKey),
-        consequencePayload: JSON.stringify({ order: row, orderWithKnownFees: withFees, buy, filters: opts.filters, environment: opts.environment }),
+        consequencePayload: JSON.stringify({
+          order: row,
+          orderWithKnownFees: withFees,
+          buy,
+          filters: opts.filters,
+          gridLevels: opts.gridLevels,
+          environment: opts.environment,
+        }),
       });
       const requiredKeys = new Set(JSON.parse(deferred.gapKeys) as string[]);
       const resolutions = backfill.resolutions.filter((resolution) => requiredKeys.has(resolution.dedupeKey));

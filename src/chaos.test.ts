@@ -17,7 +17,7 @@ import {
   type ExchangeOrder,
   type ExchangeView,
 } from "./reconcile.js";
-import { parseSymbolFilters } from "./exchangeFilters.js";
+import { decimalsEqual, parseSymbolFilters } from "./exchangeFilters.js";
 
 const FILTERS = parseSymbolFilters({
   symbol: "BTCUSDT",
@@ -29,9 +29,14 @@ const FILTERS = parseSymbolFilters({
     { filterType: "NOTIONAL", minNotional: "5" },
   ],
 });
+const GRID_LEVELS = Array.from({ length: 11 }, (_, level) => `${50000 + level * 1000}.00`);
 
 const reconcile = (store: GridStore, exchange: ExchangeView) =>
-  reconcileWithOptions(store, exchange, { filters: FILTERS, environment: "testnet" });
+  reconcileWithOptions(store, exchange, {
+    filters: FILTERS,
+    gridLevels: GRID_LEVELS,
+    environment: "testnet",
+  });
 
 const WORKER = fileURLToPath(new URL("./chaosWorker.js", import.meta.url));
 
@@ -97,7 +102,7 @@ function runWorker(
   });
 }
 
-/** After a successful reconcile, DB and exchange must agree exactly on open state. */
+/** After a successful reconcile, DB and exchange must agree numerically on open state. */
 function assertConsistent(store: GridStore, data: ExchangeFile, context: string): void {
   const dbOpen = store.openOrders();
   const exchangeOpen = Object.values(data.orders).filter(
@@ -116,7 +121,10 @@ function assertConsistent(store: GridStore, data: ExchangeFile, context: string)
       isOpenStatus(eo.status),
       `${context}: DB open order ${row.clientOrderId} is ${eo.status} on exchange`,
     );
-    assert.equal(row.executedQty, eo.executedQty, `${context}: executedQty drift on ${row.clientOrderId}`);
+    assert.ok(
+      decimalsEqual(row.executedQty, eo.executedQty),
+      `${context}: executedQty drift on ${row.clientOrderId}`,
+    );
     assert.equal(row.status, eo.status, `${context}: status drift on ${row.clientOrderId}`);
   }
 

@@ -683,6 +683,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       quoteAsset: filters.quoteAsset,
       feeRates: feeConverter ?? undefined,
       filters,
+      gridLevels: engine.levels,
       environment: ledgerEnvironment(config),
     });
     console.log(formatReconcileReport(report));
@@ -707,6 +708,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         quoteAsset: filters.quoteAsset,
         feeRates: feeConverter ?? undefined,
         filters,
+        gridLevels: engine.levels,
         environment: ledgerEnvironment(config),
       });
       logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
@@ -855,7 +857,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       stopAll();
       return engine.stopForRotation();
     },
-    resolveRotation,
+    resolveRotation: (handoff) => {
+      store.deleteMeta("enginePid");
+      resolveRotation(handoff);
+    },
     haltCleanupPending: () => engine.haltCleanupPending,
     stop: (reason, restart) => {
       onEvent("shutdown", reason);
@@ -869,6 +874,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         logger.line("shutdown", `late rejection after teardown: ${(e as Error)?.message ?? String(e)}`);
       };
       stopAll();
+      store.deleteMeta("enginePid");
       store.close();
       console.log(
         `\n[gridbot] ${reason} — engine stopped. Resting orders were LEFT on the exchange (npm run flatten cancels them).`,

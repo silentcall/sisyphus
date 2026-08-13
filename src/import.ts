@@ -21,6 +21,7 @@ import {
 } from "./state.js";
 import type { FeeRateSource } from "./feeConverter.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
+import { computeGridLevels } from "./grid.js";
 
 export interface ImportExchange {
   allOrders(symbol: string): Promise<ExchangeOrder[]>;
@@ -39,6 +40,7 @@ export interface ImportOptions {
   exchange: ImportExchange;
   symbol: string;
   filters: SymbolFilters;
+  gridLevels: readonly string[];
   environment: LedgerEnvironment;
   ids: readonly string[];
   confirmed: boolean;
@@ -78,6 +80,9 @@ export async function runImport(opts: ImportOptions): Promise<ImportResult> {
   if (!opts.exclusiveLockHeld) {
     throw new Error("exclusive engine lock is not held — stop the bot and run npm run import");
   }
+  const fallbackSellLevel = opts.gridLevels.length - 1;
+  const fallbackSellPrice = opts.gridLevels[fallbackSellLevel];
+  if (fallbackSellPrice === undefined) throw new Error("import requires at least one grid level");
 
   const all = await opts.exchange.allOrders(opts.symbol);
   const unexplained = all.filter((order) => opts.store.getAuthorizedOrder(order.clientOrderId) === undefined);
@@ -213,7 +218,7 @@ export async function runImport(opts: ImportOptions): Promise<ImportResult> {
         const obligation = sellableBuyObligation(
           order.executedQty,
           row.feeBase,
-          order.price,
+          fallbackSellPrice,
           opts.filters,
         );
         opts.store.addPendingPair({
@@ -221,7 +226,7 @@ export async function runImport(opts: ImportOptions): Promise<ImportResult> {
           originClientOrderId: order.clientOrderId,
           symbol: order.symbol,
           side: "SELL",
-          level: 1,
+          level: fallbackSellLevel,
           generation: 0,
           qty: obligation.placeable ? obligation.sellableQty : "0",
           dustQty: obligation.placeable
@@ -283,6 +288,7 @@ async function main(): Promise<void> {
   const info = (await rest.exchangeInfo(config.symbol)) as { symbols?: unknown[] };
   const { parseSymbolFilters } = await import("./exchangeFilters.js");
   const filters = parseSymbolFilters(info.symbols?.[0]);
+  const gridLevels = computeGridLevels(config.lowerBound, config.upperBound, config.numGrids, filters);
   const exchange: ImportExchange = {
     allOrders: async (symbol) => {
       const result: ExchangeOrder[] = [];
@@ -338,6 +344,7 @@ async function main(): Promise<void> {
       exchange,
       symbol: config.symbol,
       filters,
+      gridLevels,
       environment: ledgerEnvironment(config),
       ids: values(args, "--id"),
       confirmed: values(args, "--confirm")[0] === `IMPORT-${config.symbol}`,

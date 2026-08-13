@@ -19,6 +19,7 @@ import type { GridBotConfig } from "./config.js";
 import type { SymbolFilters } from "./exchangeFilters.js";
 import {
   addBaseQuantities,
+  decimalsEqual,
   floorToStep,
   qtyForQuote,
   sellableBuyObligation,
@@ -291,6 +292,7 @@ export class Engine {
       },
       {
         filters: this.#d.filters,
+        gridLevels: this.levels,
         environment: ledgerEnvironment(this.#d.config),
         quoteAsset: this.#d.filters.quoteAsset,
         feeRates: this.#feeRates,
@@ -508,8 +510,8 @@ export class Engine {
           queried === null ||
           queried.symbol !== authorized.row.symbol ||
           queried.side !== "SELL" ||
-          queried.origQty !== authorized.row.qty ||
-          queried.price !== authorized.row.price ||
+          !decimalsEqual(queried.origQty, authorized.row.qty) ||
+          !decimalsEqual(queried.price, authorized.row.price) ||
           (authorized.row.exchangeOrderId !== null && queried.orderId !== authorized.row.exchangeOrderId)
         ) {
           void this.quarantineNow(`disposal scope mismatch for ${r.clientOrderId}`, r);
@@ -600,6 +602,7 @@ export class Engine {
             order: current,
             buy,
             filters: this.#d.filters,
+            gridLevels: this.levels,
             environment: ledgerEnvironment(this.#d.config),
           }),
           now: this.#d.nowFn(),

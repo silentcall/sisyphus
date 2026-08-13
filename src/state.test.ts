@@ -388,6 +388,42 @@ test("terminal SELL replay rejects a pre-existing non-equivalent cycle", () => {
   store.close();
 });
 
+test("terminal SELL replay accepts equivalent exchange quantities with fixed decimal padding", () => {
+  const store = freshStore();
+  const clientOrderId = "g1_S_L3_cycle_format_replay";
+  store.recordPendingNew({ ...BASE, clientOrderId, side: "SELL" });
+  const state = {
+    clientOrderId,
+    status: "FILLED" as const,
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "11",
+  };
+  const cycle = {
+    symbol: "BTCUSDT",
+    environment: "testnet" as const,
+    generation: 1,
+    level: 3,
+    qty: "0.00020",
+    buyClientOrderId: "g1_B_L2_cycle_format_replay",
+    sellClientOrderId: clientOrderId,
+    buyQuote: 10.6,
+    sellQuote: 11,
+    feeQuote: 0,
+    pnlQuote: 0.4,
+    closedAt: 2,
+  };
+  assert.equal(store.applyTerminalSellConsequence(state, cycle), true);
+  assert.equal(store.applyTerminalSellConsequence({
+    ...state,
+    executedQty: "0.00020000",
+    cummulativeQuoteQty: "11.00000000",
+  }, {
+    ...cycle,
+    qty: "0.00020000",
+  }), false);
+  store.close();
+});
+
 test("terminal BUY replay rejects a pre-existing non-equivalent obligation", () => {
   const store = freshStore();
   const clientOrderId = "g1_B_L3_pending_replay";
@@ -452,7 +488,37 @@ test("terminal BUY equivalent replay returns false instead of claiming a new con
   };
 
   assert.equal(store.applyOrderStateWithPendingPair(state, pending), true);
-  assert.equal(store.applyOrderStateWithPendingPair(state, pending), false);
+  assert.equal(store.applyOrderStateWithPendingPair(state, {
+    ...pending,
+    level: 5,
+    generation: 2,
+  }), false);
+  store.close();
+});
+
+test("an unplaced obligation replay treats level, generation, and formatting as informational", () => {
+  const store = freshStore();
+  const pending = {
+    sourceClientOrderId: "g1_B_L3_pending_metadata",
+    originClientOrderId: "g1_B_L3_pending_metadata",
+    symbol: "BTCUSDT",
+    side: "SELL" as const,
+    level: 4,
+    generation: 1,
+    qty: "0.00020",
+    dustQty: "0",
+    costBasisQuote: 10.6,
+    createdAt: 1,
+  };
+  assert.equal(store.addPendingPair(pending), true);
+  assert.equal(store.addPendingPair({
+    ...pending,
+    level: 8,
+    generation: 2,
+    qty: "0.00020000",
+    dustQty: "0.00000000",
+    replacementClientOrderId: "g2_S_L8_write_ahead",
+  }), false);
   store.close();
 });
 
@@ -481,14 +547,14 @@ test("terminal BUY replay is benign after its successor obligation was settled",
   };
   assert.equal(store.applyOrderStateWithPendingPair(state, pending), true);
   const obligation = store.pendingPairs("BTCUSDT")[0]!;
-  const replacement = "g1_S_L4_pending_settled";
+  const replacement = "g1_S_L5_pending_settled";
   store.setPendingPairReplacement(obligation.id, replacement);
   store.recordPendingNew({
     ...BASE,
     clientOrderId: replacement,
     side: "SELL",
-    level: 4,
-    price: "54000.00",
+    level: 5,
+    price: "55000.00",
     origQty: "0.00019",
     pairClientOrderId: clientOrderId,
   });
@@ -497,6 +563,68 @@ test("terminal BUY replay is benign after its successor obligation was settled",
 
   assert.equal(store.pendingPairs("BTCUSDT")[0]?.qty, "0", "only the settled dust row survives");
   assert.equal(store.applyOrderStateWithPendingPair(state, pending), false);
+  store.close();
+});
+
+test("resolving a SELL fee gap does not add sell commission to its unsold remainder", () => {
+  const store = freshStore();
+  const sellId = "g1_S_L4_partial_fee";
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId: sellId,
+    side: "SELL",
+    level: 4,
+    price: "54000.00",
+    origQty: "0.00020",
+  });
+  store.ackOrder(sellId, 31);
+  store.applyTerminalSellConsequence({
+    clientOrderId: sellId,
+    status: "CANCELED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.40",
+  }, {
+    symbol: "BTCUSDT",
+    environment: "testnet",
+    generation: 1,
+    level: 4,
+    qty: "0.00010",
+    buyClientOrderId: "unknown",
+    sellClientOrderId: sellId,
+    buyQuote: 5.3,
+    sellQuote: 5.4,
+    feeQuote: 0,
+    pnlQuote: 0.1,
+    closedAt: 2,
+  }, {
+    sourceClientOrderId: sellId,
+    originClientOrderId: sellId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 4,
+    generation: 1,
+    qty: "0.00010",
+    costBasisQuote: 5.3,
+    createdAt: 2,
+  });
+  store.recordFeeGap({
+    dedupeKey: "partial-sell-fee",
+    symbol: "BTCUSDT",
+    clientOrderId: sellId,
+    exchangeOrderId: 31,
+    tradeId: null,
+    evidenceIdentity: "31:fee",
+    kind: "missing_trades",
+    severity: "fatal",
+    message: "missing SELL fee",
+    rawPayload: "{}",
+  });
+
+  store.resolveFeeGap("partial-sell-fee", JSON.stringify({ feeQuote: 0.01, feeBase: 0 }));
+
+  assert.equal(store.allCycles()[0]!.feeQuote, 0.01);
+  assert.ok(Math.abs(store.allCycles()[0]!.pnlQuote - 0.09) < 1e-12);
+  assert.equal(store.pendingPairs("BTCUSDT")[0]!.costBasisQuote, 5.3);
   store.close();
 });
 
@@ -1159,6 +1287,8 @@ test("meta and events round-trip", () => {
   store.setMeta("generation", "3");
   store.setMeta("generation", "4");
   assert.equal(store.getMeta("generation"), "4");
+  store.deleteMeta("generation");
+  assert.equal(store.getMeta("generation"), undefined);
   assert.equal(store.getMeta("missing"), undefined);
   for (let i = 1; i <= 15; i++) store.addEvent("fill", `event ${i}`, i);
   const recent = store.recentEvents(10);

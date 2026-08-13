@@ -24,16 +24,20 @@ const FILTERS = parseSymbolFilters({
     { filterType: "NOTIONAL", minNotional: "5" },
   ],
 });
+const GRID_LEVELS = Array.from({ length: 11 }, (_, level) => `${50000 + level * 1000}.00`);
 
 function reconcile(
   store: GridStore,
   exchange: ExchangeView,
-  opts: Omit<ReconcileOptions, "filters" | "environment"> = {},
+  opts: Omit<ReconcileOptions, "filters" | "environment" | "gridLevels"> & {
+    gridLevels?: readonly string[];
+  } = {},
 ) {
   return reconcileWithOptions(store, exchange, {
     tradeBackfillRetryDelaysMs: [],
     ...opts,
     filters: FILTERS,
+    gridLevels: opts.gridLevels ?? GRID_LEVELS,
     environment: "testnet",
   });
 }
@@ -121,7 +125,7 @@ test("a live rotation disposal is authorized and dispatched to its own ledger", 
     planId: "rotation-1",
     symbol: "BTCUSDT",
     qty: "0.00016",
-    price: "53000.00",
+    price: "53000",
     now: 1,
   });
   const report = await reconcile(
@@ -131,7 +135,8 @@ test("a live rotation disposal is authorized and dispatched to its own ledger", 
         clientOrderId: "rotDlive1",
         orderId: 991,
         side: "SELL",
-        origQty: "0.00016",
+        price: "53000.00000000",
+        origQty: "0.00016000",
       }),
     ]),
   );
@@ -144,11 +149,21 @@ test("a live rotation disposal is authorized and dispatched to its own ledger", 
 
 test("an authorized grid row with an old-grammar id is managed normally", async () => {
   const store = freshStore();
-  store.recordPendingNew({ ...BASE, clientOrderId: "legacy-order-before-grammar" });
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId: "legacy-order-before-grammar",
+    price: "53000",
+    origQty: "0.00016",
+  });
   const report = await reconcile(
     store,
     fixtureExchange([
-      exchangeOrder({ clientOrderId: "legacy-order-before-grammar", orderId: 772 }),
+      exchangeOrder({
+        clientOrderId: "legacy-order-before-grammar",
+        orderId: 772,
+        price: "53000.00000000",
+        origQty: "0.00016000",
+      }),
     ]),
   );
   assert.equal(report.ok, true);
@@ -539,6 +554,64 @@ test("cancel-after-partial-fill reports the actually-filled quantity for pairing
   assert.equal(report.missedFills.length, 1);
   assert.equal(report.missedFills[0]!.executedQty, "0.00008");
   assert.equal(store.allCycles().length, 0, "a BUY partial fill creates a SELL obligation, not a cycle");
+  store.close();
+});
+
+test("a recovered BUY is sellable when its next-level SELL clears minNotional", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L0_sell_price_notional";
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId,
+    level: 0,
+    price: "49999",
+    origQty: "0.00010",
+  });
+  store.ackOrder(clientOrderId, 190);
+  const report = await reconcile(
+    store,
+    fixtureExchange([exchangeOrder({
+      clientOrderId,
+      orderId: 190,
+      price: "49999.00000000",
+      origQty: "0.00010000",
+      executedQty: "0.00010000",
+      cummulativeQuoteQty: "4.9999",
+      status: "FILLED",
+    })]),
+    { gridLevels: ["49999", "50000"] },
+  );
+
+  assert.equal(report.ok, true);
+  const pending = store.pendingPairs("BTCUSDT")[0]!;
+  assert.equal(pending.level, 1);
+  assert.equal(pending.qty, "0.00010");
+  assert.equal(pending.dustQty, "0");
+  store.close();
+});
+
+test("a recovered BUY at the top level clamps its SELL obligation to the grid", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L10_clamped";
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId,
+    level: 10,
+    price: "60000",
+    origQty: "0.00010",
+  });
+  store.ackOrder(clientOrderId, 191);
+  await reconcile(store, fixtureExchange([exchangeOrder({
+    clientOrderId,
+    orderId: 191,
+    price: "60000.00000000",
+    origQty: "0.00010000",
+    executedQty: "0.00010000",
+    cummulativeQuoteQty: "6",
+    status: "FILLED",
+  })]));
+
+  assert.equal(store.pendingPairs("BTCUSDT")[0]!.level, 10);
   store.close();
 });
 

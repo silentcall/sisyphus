@@ -7,6 +7,7 @@
 // reconciliation.
 
 import Database from "better-sqlite3";
+import { decimalsEqual } from "./exchangeFilters.js";
 
 export type OrderStatus =
   | "PENDING_NEW" // written ahead of the REST call
@@ -1121,10 +1122,11 @@ export class GridStore {
       .prepare(`SELECT * FROM cycles WHERE sellClientOrderId = ?`)
       .get(expected.sellClientOrderId) as CycleRow | undefined;
     const fields: (keyof Omit<CycleRow, "id">)[] = [
-      "symbol", "environment", "generation", "level", "qty", "buyClientOrderId",
+      "symbol", "environment", "generation", "level", "buyClientOrderId",
       "sellClientOrderId", "buyQuote", "sellQuote", "feeQuote", "pnlQuote",
     ];
-    const equivalent = actual !== undefined && fields.every((key) => actual[key] === expected[key]) &&
+    const equivalent = actual !== undefined && decimalsEqual(actual.qty, expected.qty) &&
+      fields.every((key) => actual[key] === expected[key]) &&
       actual.unvalued === (expected.unvalued ?? 0);
     if (!equivalent) {
       throw new Error(`non-equivalent cycle already exists for SELL ${expected.sellClientOrderId}`);
@@ -1140,9 +1142,8 @@ export class GridStore {
       actual.sourceClientOrderId === source &&
       actual.originClientOrderId === expected.originClientOrderId &&
       actual.symbol === expected.symbol && actual.side === expected.side &&
-      actual.level === expected.level && actual.generation === expected.generation &&
-      actual.qty === expected.qty && actual.dustQty === (expected.dustQty ?? "0") &&
-      actual.replacementClientOrderId === (expected.replacementClientOrderId ?? null) &&
+      decimalsEqual(actual.qty, expected.qty) &&
+      decimalsEqual(actual.dustQty, expected.dustQty ?? "0") &&
       actual.costBasisQuote === expected.costBasisQuote;
     if (!equivalent) {
       throw new Error(`non-equivalent inventory obligation already exists for ${source}`);
@@ -1158,11 +1159,9 @@ export class GridStore {
       const sameIdentity =
         actual.sourceClientOrderId === source &&
         actual.originClientOrderId === expected.originClientOrderId &&
-        actual.symbol === expected.symbol && actual.side === expected.side &&
-        actual.level === expected.level && actual.generation === expected.generation;
-      const exact = sameIdentity && actual.qty === expected.qty &&
-        actual.dustQty === (expected.dustQty ?? "0") &&
-        actual.replacementClientOrderId === (expected.replacementClientOrderId ?? null) &&
+        actual.symbol === expected.symbol && actual.side === expected.side;
+      const exact = sameIdentity && decimalsEqual(actual.qty, expected.qty) &&
+        decimalsEqual(actual.dustQty, expected.dustQty ?? "0") &&
         actual.costBasisQuote === expected.costBasisQuote;
       if (exact) return;
 
@@ -1170,8 +1169,8 @@ export class GridStore {
       const settledCost = total > 0
         ? expected.costBasisQuote * Number(expected.dustQty ?? "0") / total
         : 0;
-      const settledDust = sameIdentity && actual.qty === "0" &&
-        actual.dustQty === (expected.dustQty ?? "0") &&
+      const settledDust = sameIdentity && decimalsEqual(actual.qty, "0") &&
+        decimalsEqual(actual.dustQty, expected.dustQty ?? "0") &&
         actual.replacementClientOrderId === null &&
         Math.abs(actual.costBasisQuote - settledCost) <= Number.EPSILON * Math.max(1, settledCost);
       if (settledDust && this.#equivalentReplacementFor(expected)) return;
@@ -1182,21 +1181,16 @@ export class GridStore {
   }
 
   #equivalentReplacementFor(expected: PendingPairInput): boolean {
-    const replacement = this.#db.prepare(
+    const replacements = this.#db.prepare(
       `SELECT * FROM orders
-       WHERE pairClientOrderId = ? AND symbol = ? AND side = ? AND level = ?
-         AND generation = ? AND origQty = ?
-       ORDER BY createdAt LIMIT 1`,
-    ).get(
+       WHERE pairClientOrderId = ?
+       ORDER BY createdAt`,
+    ).all(
       expected.originClientOrderId,
-      expected.symbol,
-      expected.side,
-      expected.level,
-      expected.generation,
-      expected.qty,
-    ) as OrderRow | undefined;
-    return replacement !== undefined &&
-      replacement.pairClientOrderId === expected.originClientOrderId;
+    ) as OrderRow[];
+    return replacements.some((replacement) =>
+      replacement.pairClientOrderId === expected.originClientOrderId &&
+      decimalsEqual(replacement.origQty, expected.qty));
   }
 
   // ---- fee-integrity evidence and deferred consequences ------------------
@@ -1291,20 +1285,20 @@ export class GridStore {
         `UPDATE cycles SET feeQuote = feeQuote + ?, pnlQuote = pnlQuote - ?
          WHERE sellClientOrderId = ?`,
       ).run(quoteDelta, quoteDelta, gap.clientOrderId);
-      const buy = this.getOrder(gap.clientOrderId);
-      if (buy && Number(buy.executedQty) > 0 && quoteDelta !== 0) {
+      const order = this.getOrder(gap.clientOrderId);
+      if (order?.side === "BUY" && Number(order.executedQty) > 0 && quoteDelta !== 0) {
         this.#db.prepare(
           `UPDATE cycles
            SET feeQuote = feeQuote + (? * CAST(qty AS REAL) / ?),
                pnlQuote = pnlQuote - (? * CAST(qty AS REAL) / ?)
            WHERE buyClientOrderId = ?`,
-        ).run(quoteDelta, Number(buy.executedQty), quoteDelta, Number(buy.executedQty), gap.clientOrderId);
+        ).run(quoteDelta, Number(order.executedQty), quoteDelta, Number(order.executedQty), gap.clientOrderId);
         this.#db.prepare(
           `UPDATE pending_pairs
            SET costBasisQuote = costBasisQuote +
              (? * (CAST(qty AS REAL) + CAST(dustQty AS REAL)) / ?)
            WHERE sourceClientOrderId = ?`,
-        ).run(quoteDelta, Number(buy.executedQty), gap.clientOrderId);
+        ).run(quoteDelta, Number(order.executedQty), gap.clientOrderId);
       }
       this.#db.prepare(
         `UPDATE cycles
@@ -1348,8 +1342,8 @@ export class GridStore {
       .get(d.dedupeKey) as DeferredConsequenceRow;
     if (inserted.changes === 0 && (
       row.clientOrderId !== d.clientOrderId || row.consequenceKind !== d.consequenceKind ||
-      row.terminalState !== d.terminalState || row.executedQty !== d.executedQty ||
-      row.cummulativeQuoteQty !== d.cummulativeQuoteQty ||
+      row.terminalState !== d.terminalState || !decimalsEqual(row.executedQty, d.executedQty) ||
+      !decimalsEqual(row.cummulativeQuoteQty, d.cummulativeQuoteQty) ||
       row.buyClientOrderId !== d.buyClientOrderId || row.buyCostSnapshot !== d.buyCostSnapshot ||
       row.gapKeys !== gapKeys || row.consequencePayload !== d.consequencePayload
     )) {
@@ -1400,8 +1394,8 @@ export class GridStore {
       const terminal = JSON.parse(d.terminalState) as Parameters<GridStore["applyOrderState"]>[0];
       if (
         input.state.status !== terminal.status ||
-        input.state.executedQty !== terminal.executedQty ||
-        input.state.cummulativeQuoteQty !== terminal.cummulativeQuoteQty ||
+        !decimalsEqual(input.state.executedQty, terminal.executedQty) ||
+        !decimalsEqual(input.state.cummulativeQuoteQty, terminal.cummulativeQuoteQty) ||
         (input.state.exchangeOrderId ?? null) !== (terminal.exchangeOrderId ?? null)
       ) {
         throw new Error(`resolved consequence terminal state mismatch for ${d.clientOrderId}`);
@@ -1699,6 +1693,10 @@ export class GridStore {
     const r = this.#db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as
       { value: string } | undefined;
     return r?.value;
+  }
+
+  deleteMeta(key: string): void {
+    this.#db.prepare(`DELETE FROM meta WHERE key = ?`).run(key);
   }
 
   // ---- profit banking ledger (BUILD_SPEC.md Section 11.8) ----
