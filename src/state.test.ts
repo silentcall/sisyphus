@@ -254,9 +254,9 @@ test("cycles: realizedSince sums PnL only inside the window", () => {
     sellQuote: 8.64,
     feeQuote: 0.013,
   };
-  store.recordCycle({ ...cycle, pnlQuote: 0.15, closedAt: now - 1000 });
-  store.recordCycle({ ...cycle, pnlQuote: -0.05, closedAt: now - 2000 });
-  store.recordCycle({ ...cycle, pnlQuote: 99, closedAt: now - 48 * 3600_000 }); // outside window
+  store.recordCycle({ ...cycle, sellClientOrderId: "s1", pnlQuote: 0.15, closedAt: now - 1000 });
+  store.recordCycle({ ...cycle, sellClientOrderId: "s2", pnlQuote: -0.05, closedAt: now - 2000 });
+  store.recordCycle({ ...cycle, sellClientOrderId: "s3", pnlQuote: 99, closedAt: now - 48 * 3600_000 }); // outside window
   const today = store.realizedSince(now - 24 * 3600_000);
   assert.equal(today.cycles, 2);
   assert.ok(Math.abs(today.pnlQuote - 0.1) < 1e-9);
@@ -331,6 +331,150 @@ test("transactions roll back atomically on failure", () => {
   store.close();
 });
 
+test("terminal SELL inventory remains exactly-once across all five placement kill windows", async (t) => {
+  const make = () => {
+    const path = join(mkdtempSync(join(tmpdir(), "gridbot-kill-window-")), "state.db");
+    const store = new GridStore(path);
+    store.recordPendingNew({
+      clientOrderId: "g1_S_L3_source",
+      symbol: "BTCUSDT",
+      side: "SELL",
+      generation: 1,
+      level: 3,
+      price: "53000.00",
+      origQty: "0.00020",
+      pairClientOrderId: "g1_B_L2_origin",
+    });
+    store.ackOrder("g1_S_L3_source", 10);
+    return { path, store };
+  };
+  const consequence = (store: GridStore) =>
+    store.applyTerminalSellConsequence(
+      {
+        clientOrderId: "g1_S_L3_source",
+        status: "CANCELED",
+        executedQty: "0.00015",
+        cummulativeQuoteQty: "7.95",
+        exchangeOrderId: 10,
+        now: 100,
+      },
+      {
+        symbol: "BTCUSDT",
+        environment: "testnet",
+        generation: 1,
+        level: 3,
+        qty: "0.00015",
+        buyClientOrderId: "g1_B_L2_origin",
+        sellClientOrderId: "g1_S_L3_source",
+        buyQuote: 7.5,
+        sellQuote: 7.95,
+        feeQuote: 0,
+        pnlQuote: 0.45,
+        closedAt: 100,
+      },
+      {
+        sourceClientOrderId: "g1_S_L3_source",
+        originClientOrderId: "g1_B_L2_origin",
+        symbol: "BTCUSDT",
+        side: "SELL",
+        level: 3,
+        generation: 1,
+        qty: "0.00005",
+        dustQty: "0",
+        costBasisQuote: 2.5,
+        createdAt: 100,
+      },
+    );
+  const accounted = (store: GridStore): number => {
+    const sold = store.allCycles().reduce((sum, c) => sum + Number(c.qty), 0);
+    const resting = store
+      .openOrders()
+      .filter((o) => o.side === "SELL" && o.status !== "PENDING_NEW")
+      .reduce((sum, o) => sum + Number(o.origQty) - Number(o.executedQty), 0);
+    const obligated = store.pendingPairs().reduce((sum, p) => {
+      const replacement = p.replacementClientOrderId ? store.getOrder(p.replacementClientOrderId) : undefined;
+      const linked = replacement?.status === "NEW" || replacement?.status === "PARTIALLY_FILLED";
+      return sum + (linked ? 0 : Number(p.qty)) + Number(p.dustQty);
+    }, 0);
+    return Math.round((sold + resting + obligated) * 1e12) / 1e12;
+  };
+  const reopen = (path: string, store: GridStore) => {
+    store.close();
+    return new GridStore(path);
+  };
+
+  await t.test("before the consequence transaction", () => {
+    const x = make();
+    const restarted = reopen(x.path, x.store);
+    assert.equal(accounted(restarted), 0.0002);
+    restarted.close();
+  });
+
+  await t.test("after commit, before REST", () => {
+    const x = make();
+    consequence(x.store);
+    consequence(x.store);
+    const restarted = reopen(x.path, x.store);
+    assert.equal(accounted(restarted), 0.0002);
+    assert.equal(restarted.allCycles().length, 1);
+    assert.equal(restarted.pendingPairs().length, 1);
+    restarted.close();
+  });
+
+  for (const accepted of [false, true]) {
+    await t.test(accepted ? "after exchange acceptance, before local ack" : "after PENDING_NEW, before REST", () => {
+      const x = make();
+      consequence(x.store);
+      const obligation = x.store.pendingPairs()[0]!;
+      x.store.transaction(() => {
+        x.store.recordPendingNew({
+          clientOrderId: "g1_S_L3_replacement",
+          symbol: "BTCUSDT",
+          side: "SELL",
+          generation: 1,
+          level: 3,
+          price: "53000.00",
+          origQty: "0.00005",
+          pairClientOrderId: "g1_B_L2_origin",
+        });
+        x.store.setPendingPairReplacement(obligation.id, "g1_S_L3_replacement");
+      });
+      const restarted = reopen(x.path, x.store);
+      assert.equal(accounted(restarted), 0.0002);
+      assert.equal(restarted.pendingPairs()[0]!.replacementClientOrderId, "g1_S_L3_replacement");
+      assert.equal(restarted.openOrders().filter((o) => o.status === "PENDING_NEW").length, 1);
+      restarted.close();
+    });
+  }
+
+  await t.test("after linking, before obligation cleanup", () => {
+    const x = make();
+    consequence(x.store);
+    const obligation = x.store.pendingPairs()[0]!;
+    x.store.transaction(() => {
+      x.store.recordPendingNew({
+        clientOrderId: "g1_S_L3_replacement",
+        symbol: "BTCUSDT",
+        side: "SELL",
+        generation: 1,
+        level: 3,
+        price: "53000.00",
+        origQty: "0.00005",
+        pairClientOrderId: "g1_B_L2_origin",
+      });
+      x.store.setPendingPairReplacement(obligation.id, "g1_S_L3_replacement");
+    });
+    x.store.ackOrderAndLinkPair("g1_S_L3_replacement", 11, "g1_B_L2_origin", 200);
+    const restarted = reopen(x.path, x.store);
+    assert.equal(accounted(restarted), 0.0002, "linked order replaces, rather than duplicates, obligation qty");
+    assert.equal(restarted.pendingPairs().length, 1, "cleanup may safely happen after linking");
+    restarted.settlePendingPair(obligation.id);
+    assert.equal(restarted.pendingPairs().length, 0);
+    assert.equal(accounted(restarted), 0.0002);
+    restarted.close();
+  });
+});
+
 test("pendingPairs(symbol) filters to that symbol; the no-arg call sees everything (cross-symbol diagnostics)", () => {
   const store = freshStore();
   store.addPendingPair({
@@ -390,6 +534,70 @@ test("migration: a DB from before pending_pairs.symbol existed gets the column a
   assert.equal(rows.length, 1, "the pre-existing row survives the migration");
   assert.equal(rows[0]!.symbol, "", "legacy rows default to '' rather than crashing or guessing a symbol");
   store.close();
+});
+
+test("migration refuses duplicate cycle consequences instead of deleting financial history", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "gridbot-dirty-cycle-")), "dirty.db");
+  const store = new GridStore(path);
+  store.recordCycle({
+    symbol: "BTCUSDT",
+    environment: "testnet",
+    generation: 1,
+    level: 3,
+    qty: "1",
+    buyClientOrderId: "buy",
+    sellClientOrderId: "duplicate-sell",
+    buyQuote: 10,
+    sellQuote: 11,
+    feeQuote: 0,
+    pnlQuote: 1,
+    closedAt: 1,
+  });
+  store.close();
+  const raw = new Database(path);
+  raw.exec(`
+    DROP INDEX uq_cycles_sell;
+    INSERT INTO cycles
+      (symbol, environment, generation, level, qty, buyClientOrderId, sellClientOrderId,
+       buyQuote, sellQuote, feeQuote, pnlQuote, closedAt)
+    SELECT symbol, environment, generation, level, qty, buyClientOrderId, sellClientOrderId,
+           buyQuote, sellQuote, feeQuote, pnlQuote, closedAt
+    FROM cycles LIMIT 1;
+  `);
+  raw.close();
+  assert.throws(() => new GridStore(path), /migration refused: 2 cycles share sellClientOrderId duplicate-sell/);
+});
+
+test("migration refuses duplicate obligation sources instead of guessing which inventory row is real", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "gridbot-dirty-obligation-")), "dirty.db");
+  const store = new GridStore(path);
+  store.addPendingPair({
+    sourceClientOrderId: "duplicate-source",
+    originClientOrderId: "buy",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 3,
+    generation: 1,
+    qty: "1",
+    costBasisQuote: 10,
+    createdAt: 1,
+  });
+  store.close();
+  const raw = new Database(path);
+  raw.exec(`
+    DROP INDEX uq_pending_pairs_source;
+    INSERT INTO pending_pairs
+      (sourceClientOrderId, originClientOrderId, symbol, side, level, generation, qty, dustQty,
+       replacementClientOrderId, costBasisQuote, createdAt, alerted)
+    SELECT sourceClientOrderId, originClientOrderId, symbol, side, level, generation, qty, dustQty,
+           replacementClientOrderId, costBasisQuote, createdAt, alerted
+    FROM pending_pairs LIMIT 1;
+  `);
+  raw.close();
+  assert.throws(
+    () => new GridStore(path),
+    /migration refused: 2 inventory obligations share sourceClientOrderId duplicate-source/,
+  );
 });
 
 test("daily_stats upsert is idempotent per (day, generation, source)", () => {

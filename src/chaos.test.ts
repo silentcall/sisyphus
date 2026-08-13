@@ -31,7 +31,7 @@ const FILTERS = parseSymbolFilters({
 });
 
 const reconcile = (store: GridStore, exchange: ExchangeView) =>
-  reconcileWithOptions(store, exchange, { filters: FILTERS });
+  reconcileWithOptions(store, exchange, { filters: FILTERS, environment: "testnet" });
 
 const WORKER = fileURLToPath(new URL("./chaosWorker.js", import.meta.url));
 

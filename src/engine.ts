@@ -17,7 +17,14 @@
 import { bankableAmount } from "./bank.js";
 import type { GridBotConfig } from "./config.js";
 import type { SymbolFilters } from "./exchangeFilters.js";
-import { floorToStep, qtyForQuote, sellableBuyObligation, validateOrder } from "./exchangeFilters.js";
+import {
+  addBaseQuantities,
+  floorToStep,
+  qtyForQuote,
+  sellableBuyObligation,
+  subtractBaseQuantities,
+  validateOrder,
+} from "./exchangeFilters.js";
 import { buildClientOrderId, computeGridLevels, makeOrderIdSuffix, type OrderSide } from "./grid.js";
 import type { GateStatus, Candle } from "./regime.js";
 import type { RiskMonitor } from "./risk.js";
@@ -105,6 +112,7 @@ export class Engine {
   #lastAsk = 0;
   #lastGateGreen: boolean | null = null;
   #unknownFeeAssets = new Set<string>();
+  #newSellConsequences = new Set<string>();
   #queue: Promise<void> = Promise.resolve();
   #started = false;
   #acceptingWork = true;
@@ -391,24 +399,31 @@ export class Engine {
       const terminal = r.status === "FILLED" || r.status === "CANCELED" || r.status === "EXPIRED";
       const current = this.#d.store.getOrder(r.clientOrderId)!;
       const pairLevel = Math.min(current.level + 1, this.levels.length - 1);
+      const buyObligation = sellableBuyObligation(
+        r.executedQty,
+        current.feeBase,
+        this.levels[pairLevel]!,
+        this.#d.filters,
+      );
       const known =
         terminal && current.side === "BUY" && Number(r.executedQty) > 0
           ? this.#d.store.applyOrderStateWithPendingPair(state, {
+              sourceClientOrderId: r.clientOrderId,
               originClientOrderId: r.clientOrderId,
               symbol: r.symbol,
               side: "SELL",
               level: pairLevel,
               generation: current.generation,
-              qty: sellableBuyObligation(
-                r.executedQty,
-                current.feeBase,
-                this.levels[pairLevel]!,
-                this.#d.filters,
-              ).sellableQty,
+              qty: buyObligation.placeable ? buyObligation.sellableQty : "0",
+              dustQty: buyObligation.placeable
+                ? buyObligation.remainderQty
+                : addBaseQuantities(buyObligation.sellableQty, buyObligation.remainderQty),
               costBasisQuote: Number(r.cummulativeQuoteQty) + current.feeQuote,
               createdAt: this.#d.nowFn(),
             })
-          : this.#d.store.applyOrderState(state);
+          : terminal && current.side === "SELL" && Number(r.executedQty) > 0
+            ? this.#applyTerminalSellConsequence(state, current)
+            : this.#d.store.applyOrderState(state);
       if (!known) {
         this.#d.onEvent(
           "warn",
@@ -441,6 +456,71 @@ export class Engine {
   }
 
   // ---- replace-on-fill core ------------------------------------------------
+
+  #applyTerminalSellConsequence(
+    state: {
+      clientOrderId: string;
+      status: OrderRow["status"];
+      executedQty: string;
+      cummulativeQuoteQty: string;
+      exchangeOrderId: number;
+      now: number;
+    },
+    row: OrderRow,
+  ): boolean {
+    const alreadyRecorded = this.#d.store.cycleExistsForSell(row.clientOrderId);
+    const buy = row.pairClientOrderId ? this.#d.store.getOrder(row.pairClientOrderId) : undefined;
+    const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
+    const unitNotional = hasBuy
+      ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
+      : Number(row.price);
+    const unitFee = hasBuy ? buy.feeQuote / Number(buy.executedQty) : 0;
+    const executedQty = Number(state.executedQty);
+    const buyQuote = unitNotional * executedQty;
+    const fees = unitFee * executedQty + row.feeQuote;
+    const sellQuote = Number(state.cummulativeQuoteQty);
+    const remainder = subtractBaseQuantities(row.origQty, state.executedQty);
+    const sellableRemainder = floorToStep(remainder, this.#d.filters.stepSize);
+    const stepDust = subtractBaseQuantities(remainder, sellableRemainder);
+    const violations = Number(sellableRemainder) > 0
+      ? validateOrder(this.#d.filters, row.price, sellableRemainder)
+      : [];
+    const pending =
+      Number(remainder) > 0
+        ? {
+            sourceClientOrderId: row.clientOrderId,
+            originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
+            symbol: row.symbol,
+            side: row.side,
+            level: row.level,
+            generation: row.generation,
+            qty: violations.length === 0 ? sellableRemainder : "0",
+            dustQty: violations.length === 0 ? stepDust : remainder,
+            costBasisQuote: (unitNotional + unitFee) * Number(remainder),
+            createdAt: state.now,
+          }
+        : undefined;
+    const known = this.#d.store.applyTerminalSellConsequence(
+      state,
+      {
+        symbol: row.symbol,
+        environment: ledgerEnvironment(this.#d.config),
+        generation: row.generation,
+        level: row.level,
+        qty: state.executedQty,
+        buyClientOrderId: row.pairClientOrderId ?? "unknown",
+        sellClientOrderId: row.clientOrderId,
+        buyQuote,
+        sellQuote,
+        feeQuote: fees,
+        pnlQuote: sellQuote - buyQuote - fees,
+        closedAt: state.now,
+      },
+      pending,
+    );
+    if (known && !alreadyRecorded) this.#newSellConsequences.add(row.clientOrderId);
+    return known;
+  }
 
   async #afterFill(row: OrderRow): Promise<void> {
     if (row.side === "BUY") {
@@ -514,7 +594,34 @@ export class Engine {
     }
 
     // SELL side: full or partial cycle completion.
-    if (this.#d.store.cycleExistsForSell(row.clientOrderId)) return; // duplicate report
+    const durableRemainder = this.#d.store
+      .pendingPairs(this.#d.config.symbol)
+      .find((p) => p.sourceClientOrderId === row.clientOrderId);
+    if (
+      this.#d.store.cycleExistsForSell(row.clientOrderId) &&
+      !this.#newSellConsequences.delete(row.clientOrderId)
+    ) {
+      if (
+        durableRemainder &&
+        Number(durableRemainder.qty) > 0 &&
+        this.#levelForFilledOrder(row) !== null
+      ) {
+        this.#d.onEvent(
+          "fill",
+          `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
+            `re-placing remainder ${durableRemainder.qty}`,
+        );
+        await this.#placePaired(
+          durableRemainder.side,
+          durableRemainder.level,
+          durableRemainder.qty,
+          durableRemainder.originClientOrderId,
+          durableRemainder.costBasisQuote,
+          durableRemainder.id,
+        );
+      }
+      return;
+    }
     const buy = row.pairClientOrderId ? this.#d.store.getOrder(row.pairClientOrderId) : undefined;
     // Per-unit cost from the IMMUTABLE original buy (terminal before any SELL
     // is ever paired): safe to reuse across any number of replacement sells
@@ -557,53 +664,38 @@ export class Engine {
     // rather than silently dropping it from every risk/capital calculation
     // (correctness review, 2026-07-18: this was previously stranded).
     if (partial) {
-      const remainderQty = floorToStep(origQty - executedQty, this.#d.filters.stepSize);
-      if (Number(remainderQty) > 0) {
-        const violations = validateOrder(this.#d.filters, row.price, remainderQty);
-        if (violations.length > 0) {
-          this.#d.onEvent(
-            "warn",
-            `${row.clientOrderId}: unsold remainder ${remainderQty} after partial fill is dust ` +
-              `(${violations.join("; ")}) — stranded, resolve manually`,
-          );
-        } else {
-          const remainderCostBasis = (unitNotional + unitFee) * Number(remainderQty);
-          // The remainder belongs to the price this SELL was resting at. If the
-          // order predates a re-range its level indexes a grid that is gone, and
-          // re-placing at that index would post inventory at an unrelated price
-          // — in a drifted-down re-range, well below what it cost.
-          const remainderLevel = this.#levelForFilledOrder(row);
-          if (remainderLevel === null) {
-            this.#d.onEvent(
-              "warn",
-              `${row.clientOrderId}: unsold remainder ${remainderQty} rested at ${row.price}, ` +
-                `outside the current grid — held as PENDING_PAIR rather than re-placed at an unrelated level`,
-            );
-            this.#d.store.addPendingPair({
-              originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
-              symbol: this.#d.config.symbol,
-              side: row.side,
-              level: this.levels.length - 1,
-              generation: this.#d.generation,
-              qty: remainderQty,
-              costBasisQuote: remainderCostBasis,
-              createdAt: this.#d.nowFn(),
-            });
-            return;
-          }
-          this.#d.onEvent(
-            "fill",
-            `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
-              `re-placing remainder ${remainderQty} at L${remainderLevel}`,
-          );
-          await this.#placePaired(
-            row.side,
-            remainderLevel,
-            remainderQty,
-            row.pairClientOrderId ?? row.clientOrderId,
-            remainderCostBasis,
-          );
-        }
+      if (durableRemainder && Number(durableRemainder.dustQty) > 0) {
+        this.#d.onEvent(
+          "warn",
+          `${row.clientOrderId}: unsold remainder ${durableRemainder.dustQty} after partial fill is dust — ` +
+            `durably tracked for manual resolution`,
+        );
+      }
+      if (durableRemainder && this.#levelForFilledOrder(row) === null) {
+        this.#d.onEvent(
+          "warn",
+          `${row.clientOrderId}: unsold remainder ${addBaseQuantities(durableRemainder.qty, durableRemainder.dustQty)} ` +
+            `rested at ${row.price}, outside the current grid — held as PENDING_PAIR`,
+        );
+      }
+      if (
+        durableRemainder &&
+        Number(durableRemainder.qty) > 0 &&
+        this.#levelForFilledOrder(row) !== null
+      ) {
+        this.#d.onEvent(
+          "fill",
+          `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
+            `re-placing remainder ${durableRemainder.qty}`,
+        );
+        await this.#placePaired(
+          durableRemainder.side,
+          durableRemainder.level,
+          durableRemainder.qty,
+          durableRemainder.originClientOrderId,
+          durableRemainder.costBasisQuote,
+          durableRemainder.id,
+        );
       }
       return; // do not re-arm a new BUY while this lot's remainder is unresolved
     }
@@ -654,9 +746,9 @@ export class Engine {
     costBasisQuote: number,
     pendingId?: number,
   ): Promise<void> {
-    const placed = await this.#tryPlaceWithReprice(side, level, qty, originId);
+    const placed = await this.#tryPlaceWithReprice(side, level, qty, originId, pendingId);
     if (placed && pendingId !== undefined) {
-      this.#d.store.removePendingPair(pendingId);
+      this.#d.store.settlePendingPair(pendingId);
     } else if (!placed && pendingId === undefined) {
       this.#d.store.addPendingPair({
         originClientOrderId: originId,
@@ -680,6 +772,7 @@ export class Engine {
     intendedLevel: number,
     qty: string,
     pairOf: string | null,
+    pendingId?: number,
   ): Promise<boolean> {
     let level: number | null = Math.min(Math.max(intendedLevel, 0), this.levels.length - 1);
     for (let attempt = 1; attempt <= REPRICE_MAX_ATTEMPTS; attempt++) {
@@ -692,7 +785,7 @@ export class Engine {
         }
         level = next;
       }
-      const outcome = await this.#placeOrder(side, level, qty, pairOf);
+      const outcome = await this.#placeOrder(side, level, qty, pairOf, pendingId);
       if (outcome === "placed") return true;
       if (outcome === "halted") return false;
       // would-match race: book moved between our check and the exchange; try again.
@@ -707,6 +800,7 @@ export class Engine {
     level: number,
     qty: string,
     pairOf: string | null,
+    pendingId?: number,
   ): Promise<"placed" | "would-match" | "halted"> {
     const price = this.levels[level]!;
     const violations = validateOrder(this.#d.filters, price, qty);
@@ -720,16 +814,19 @@ export class Engine {
       level,
       makeOrderIdSuffix(this.#d.nowFn()),
     );
-    this.#d.store.recordPendingNew({
-      clientOrderId,
-      symbol: this.#d.config.symbol,
-      side,
-      generation: this.#d.generation,
-      level,
-      price,
-      origQty: qty,
-      pairClientOrderId: pairOf,
-      now: this.#d.nowFn(),
+    this.#d.store.transaction(() => {
+      this.#d.store.recordPendingNew({
+        clientOrderId,
+        symbol: this.#d.config.symbol,
+        side,
+        generation: this.#d.generation,
+        level,
+        price,
+        origQty: qty,
+        pairClientOrderId: pairOf,
+        now: this.#d.nowFn(),
+      });
+      if (pendingId !== undefined) this.#d.store.setPendingPairReplacement(pendingId, clientOrderId);
     });
     try {
       const res = await this.#d.gateway.placeLimitMaker({
@@ -739,13 +836,17 @@ export class Engine {
         qty,
         clientOrderId,
       });
-      this.#d.store.ackOrder(clientOrderId, res.orderId, this.#d.nowFn());
-      if (pairOf) this.#d.store.setPair(pairOf, clientOrderId, this.#d.nowFn());
+      if (pairOf) {
+        this.#d.store.ackOrderAndLinkPair(clientOrderId, res.orderId, pairOf, this.#d.nowFn());
+      } else {
+        this.#d.store.ackOrder(clientOrderId, res.orderId, this.#d.nowFn());
+      }
       this.#d.onEvent("order", `${side} ${qty} @ ${price} (L${level}) placed as ${clientOrderId}`);
       return "placed";
     } catch (e) {
       if (e instanceof WouldMatchRejection) {
         this.#d.store.closeOrder(clientOrderId, "REJECTED", this.#d.nowFn());
+        if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
         this.#d.onEvent("pair", `${clientOrderId} rejected: would immediately match`);
         return "would-match";
       }
@@ -808,16 +909,16 @@ export class Engine {
         .openOrders()
         .find((o) => o.side === pending.side && o.pairClientOrderId === pending.originClientOrderId);
       if (origin?.pairClientOrderId !== null && origin?.pairClientOrderId !== undefined) {
-        this.#d.store.removePendingPair(pending.id);
+        this.#d.store.settlePendingPair(pending.id);
         continue;
       }
       if (this.#d.store.cycleExistsForBuy(pending.originClientOrderId)) {
-        this.#d.store.removePendingPair(pending.id);
+        this.#d.store.settlePendingPair(pending.id);
         continue;
       }
       if (existingSell) {
         this.#d.store.setPair(pending.originClientOrderId, existingSell.clientOrderId, this.#d.nowFn());
-        this.#d.store.removePendingPair(pending.id);
+        this.#d.store.settlePendingPair(pending.id);
         continue;
       }
       if (Number(pending.qty) <= 0) continue;
@@ -832,9 +933,10 @@ export class Engine {
           level,
           pending.qty,
           pending.originClientOrderId,
+          pending.id,
         );
         if (ok) {
-          this.#d.store.removePendingPair(pending.id);
+          this.#d.store.settlePendingPair(pending.id);
           this.#d.onEvent("pair", `PENDING_PAIR for ${pending.originClientOrderId} placed`);
           continue;
         }
@@ -966,7 +1068,13 @@ export class Engine {
     }
     for (const p of this.#d.store.pendingPairs(this.#d.config.symbol)) {
       if (p.side !== "SELL") continue;
-      committed += p.costBasisQuote;
+      const replacement = p.replacementClientOrderId
+        ? this.#d.store.getOrder(p.replacementClientOrderId)
+        : undefined;
+      const linked = replacement?.status === "NEW" || replacement?.status === "PARTIALLY_FILLED";
+      const totalQty = Number(p.qty) + Number(p.dustQty);
+      const representedHere = (linked ? 0 : Number(p.qty)) + Number(p.dustQty);
+      committed += totalQty > 0 ? p.costBasisQuote * representedHere / totalQty : 0;
     }
     return committed;
   }

@@ -63,6 +63,26 @@ function fromUnits(u: bigint, decimals: number): string {
   return decimals === 0 ? intPart.toString() : `${intPart}.${fracPart.toString().padStart(decimals, "0")}`;
 }
 
+function canonicalFromUnits(u: bigint): string {
+  const fixed = fromUnits(u, SCALE);
+  let end = fixed.length;
+  while (end > 0 && fixed[end - 1] === "0") end--;
+  if (end > 0 && fixed[end - 1] === ".") end--;
+  return end === 0 ? "0" : fixed.slice(0, end);
+}
+
+/** Exact addition for persisted base-quantity decompositions. */
+export function addBaseQuantities(a: number | string, b: number | string): string {
+  return canonicalFromUnits(toUnits(a) + toUnits(b));
+}
+
+/** Exact non-negative subtraction for persisted base-quantity decompositions. */
+export function subtractBaseQuantities(a: number | string, b: number | string): string {
+  const aU = toUnits(a);
+  const bU = toUnits(b);
+  return canonicalFromUnits(aU > bU ? aU - bU : 0n);
+}
+
 /** Floor a value to a step grid; returns the API-ready decimal string. Never rounds up. */
 export function floorToStep(value: number | string, step: string): string {
   const vU = toUnits(value);
@@ -105,11 +125,7 @@ export function sellableBuyObligation(
   if (stepU <= 0n) throw new FilterError(`step must be positive, got ${JSON.stringify(filters.stepSize)}`);
   const sellableU = (netU / stepU) * stepU;
   const sellableQty = fromUnits(sellableU, decimalsOf(filters.stepSize));
-  const remainderFixed = fromUnits(netU - sellableU, SCALE);
-  let end = remainderFixed.length;
-  while (end > 0 && remainderFixed[end - 1] === "0") end--;
-  if (end > 0 && remainderFixed[end - 1] === ".") end--;
-  const remainderQty = end === 0 ? "0" : remainderFixed.slice(0, end);
+  const remainderQty = canonicalFromUnits(netU - sellableU);
   const violations = validateOrder(filters, String(price), sellableQty);
   return { sellableQty, remainderQty, placeable: violations.length === 0, violations };
 }

@@ -89,8 +89,16 @@ export class RiskMonitor {
     // on it (correctness review, 2026-07-18).
     for (const p of this.#store.pendingPairs(this.#cfg.symbol)) {
       if (p.side !== "SELL") continue;
-      inventoryBase += Number(p.qty);
-      costQuote += p.costBasisQuote;
+      const replacement = p.replacementClientOrderId
+        ? this.#store.getOrder(p.replacementClientOrderId)
+        : undefined;
+      const qtyStillObligated = replacement?.status === "NEW" || replacement?.status === "PARTIALLY_FILLED"
+        ? 0
+        : Number(p.qty);
+      inventoryBase += qtyStillObligated + Number(p.dustQty);
+      const totalQty = Number(p.qty) + Number(p.dustQty);
+      const representedHere = qtyStillObligated + Number(p.dustQty);
+      costQuote += totalQty > 0 ? p.costBasisQuote * representedHere / totalQty : 0;
     }
     return {
       pnlQuote: inventoryBase * currentPrice - costQuote,

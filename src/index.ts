@@ -615,6 +615,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       quoteAsset: filters.quoteAsset,
       feeRates: feeConverter ?? undefined,
       filters,
+      environment: ledgerEnvironment(config),
     });
     console.log(formatReconcileReport(report));
     logger.line("reconcile", formatReconcileReport(report));
@@ -638,6 +639,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         quoteAsset: filters.quoteAsset,
         feeRates: feeConverter ?? undefined,
         filters,
+        environment: ledgerEnvironment(config),
       });
       logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
       if (!report.ok) {

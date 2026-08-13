@@ -11,9 +11,22 @@
 //   replace-on-fill retroactively. Never guess, never continue past a mismatch.
 
 import { parseClientOrderId } from "./grid.js";
-import { GridStore, isOpenStatus, type OrderRow, type OrderStatus } from "./state.js";
+import {
+  GridStore,
+  isOpenStatus,
+  type LedgerEnvironment,
+  type OrderRow,
+  type OrderStatus,
+} from "./state.js";
 import type { FeeRateSource } from "./feeConverter.js";
-import { sellableBuyObligation, type SymbolFilters } from "./exchangeFilters.js";
+import {
+  addBaseQuantities,
+  floorToStep,
+  sellableBuyObligation,
+  subtractBaseQuantities,
+  validateOrder,
+  type SymbolFilters,
+} from "./exchangeFilters.js";
 
 /** An order as the exchange reports it (REST openOrders / query order). */
 export interface ExchangeOrder {
@@ -75,6 +88,7 @@ export interface ReconcileReport {
 
 export interface ReconcileOptions {
   filters: SymbolFilters;
+  environment: LedgerEnvironment;
   quoteAsset?: string;
   feeRates?: FeeRateSource;
 }
@@ -264,16 +278,70 @@ export async function reconcile(
     };
     if (row.side === "BUY" && Number(eo.executedQty) > 0) {
       const withFees = store.getOrder(row.clientOrderId)!;
+      const obligation = sellableBuyObligation(eo.executedQty, withFees.feeBase, eo.price, opts.filters);
       store.applyOrderStateWithPendingPair(finalState, {
+        sourceClientOrderId: row.clientOrderId,
         originClientOrderId: row.clientOrderId,
         symbol: row.symbol,
         side: "SELL",
         level: row.level + 1,
         generation: row.generation,
-        qty: sellableBuyObligation(eo.executedQty, withFees.feeBase, eo.price, opts.filters).sellableQty,
+        qty: obligation.placeable ? obligation.sellableQty : "0",
+        dustQty: obligation.placeable
+          ? obligation.remainderQty
+          : addBaseQuantities(obligation.sellableQty, obligation.remainderQty),
         costBasisQuote: Number(eo.cummulativeQuoteQty) + withFees.feeQuote,
         createdAt: Date.now(),
       });
+    } else if (row.side === "SELL" && Number(eo.executedQty) > 0) {
+      const withFees = store.getOrder(row.clientOrderId)!;
+      const buy = row.pairClientOrderId ? store.getOrder(row.pairClientOrderId) : undefined;
+      const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
+      const unitNotional = hasBuy
+        ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
+        : Number(row.price);
+      const unitFee = hasBuy ? buy.feeQuote / Number(buy.executedQty) : 0;
+      const executedQty = Number(eo.executedQty);
+      const buyQuote = unitNotional * executedQty;
+      const fees = unitFee * executedQty + withFees.feeQuote;
+      const sellQuote = Number(eo.cummulativeQuoteQty);
+      const remainder = subtractBaseQuantities(row.origQty, eo.executedQty);
+      const sellableRemainder = floorToStep(remainder, opts.filters.stepSize);
+      const stepDust = subtractBaseQuantities(remainder, sellableRemainder);
+      const violations = Number(sellableRemainder) > 0
+        ? validateOrder(opts.filters, row.price, sellableRemainder)
+        : [];
+      store.applyTerminalSellConsequence(
+        finalState,
+        {
+          symbol: row.symbol,
+          environment: opts.environment,
+          generation: row.generation,
+          level: row.level,
+          qty: eo.executedQty,
+          buyClientOrderId: row.pairClientOrderId ?? "unknown",
+          sellClientOrderId: row.clientOrderId,
+          buyQuote,
+          sellQuote,
+          feeQuote: fees,
+          pnlQuote: sellQuote - buyQuote - fees,
+          closedAt: Date.now(),
+        },
+        Number(remainder) > 0
+          ? {
+              sourceClientOrderId: row.clientOrderId,
+              originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
+              symbol: row.symbol,
+              side: row.side,
+              level: row.level,
+              generation: row.generation,
+              qty: violations.length === 0 ? sellableRemainder : "0",
+              dustQty: violations.length === 0 ? stepDust : remainder,
+              costBasisQuote: (unitNotional + unitFee) * Number(remainder),
+              createdAt: Date.now(),
+            }
+          : undefined,
+      );
     } else {
       store.applyOrderState(finalState);
     }

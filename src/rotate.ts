@@ -410,7 +410,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     // into disposal, same as a missed buy fill, and clear the rows.
     const stranded = store.pendingPairs(plan.fromSymbol);
     if (stranded.length > 0) {
-      const extra = stranded.reduce((s, p) => s + Number(p.qty), 0);
+      const extra = stranded.reduce((s, p) => s + Number(p.qty) + Number(p.dustQty), 0);
       plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + extra) };
       for (const p of stranded) store.removePendingPair(p.id);
       out(
@@ -625,7 +625,7 @@ export function makeRotateDeps(opts: {
             }));
           },
         },
-        { quoteAsset: opts.config.quoteAsset, feeRates: feeConverter, filters },
+        { quoteAsset: opts.config.quoteAsset, feeRates: feeConverter, filters, environment: ledgerEnvironment(opts.config) },
       );
     },
     disposeInventory: async (symbol, qty, planId) => {

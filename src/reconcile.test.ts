@@ -28,9 +28,9 @@ const FILTERS = parseSymbolFilters({
 function reconcile(
   store: GridStore,
   exchange: ExchangeView,
-  opts: Omit<ReconcileOptions, "filters"> = {},
+  opts: Omit<ReconcileOptions, "filters" | "environment"> = {},
 ) {
-  return reconcileWithOptions(store, exchange, { ...opts, filters: FILTERS });
+  return reconcileWithOptions(store, exchange, { ...opts, filters: FILTERS, environment: "testnet" });
 }
 
 function freshStore(): GridStore {
@@ -211,6 +211,55 @@ test("cancel-after-partial-fill reports the actually-filled quantity for pairing
   assert.equal(report.ok, true);
   assert.equal(report.missedFills.length, 1);
   assert.equal(report.missedFills[0]!.executedQty, "0.00008");
+  assert.equal(store.allCycles().length, 0, "a BUY partial fill creates a SELL obligation, not a cycle");
+  store.close();
+});
+
+test("reconciliation atomically records a terminal SELL cycle and its unsold obligation", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_S_L4_part2";
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId,
+    side: "SELL",
+    level: 4,
+    price: "54000.00",
+    origQty: "0.00020",
+    pairClientOrderId: "g1_B_L3_origin",
+  });
+  store.ackOrder(clientOrderId, 189);
+  const terminal = exchangeOrder({
+    clientOrderId,
+    orderId: 189,
+    side: "SELL",
+    price: "54000.00",
+    origQty: "0.00020",
+    status: "CANCELED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.40",
+  });
+
+  await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => terminal,
+    tradesForOrder: async () => [{
+      symbol: "BTCUSDT",
+      orderId: 189,
+      tradeId: 992,
+      price: "54000.00",
+      qty: "0.00010",
+      quoteQty: "5.40",
+      commission: 0,
+      commissionAsset: null,
+      time: 1234,
+    }],
+  });
+
+  assert.equal(store.allCycles().length, 1);
+  const obligations = store.pendingPairs("BTCUSDT");
+  assert.equal(obligations.length, 1);
+  assert.equal(obligations[0]!.sourceClientOrderId, clientOrderId);
+  assert.equal(obligations[0]!.qty, "0.00010");
   store.close();
 });
 

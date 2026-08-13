@@ -184,7 +184,7 @@ test("live fill and reconciliation create identical sell obligations with base c
         time: 1234,
       },
     ],
-  }, { quoteAsset: "USDT", filters: FILTERS });
+  }, { quoteAsset: "USDT", filters: FILTERS, environment: "testnet" });
 
   const obligation = (store: GridStore) => {
     const pending = store.pendingPairs("BTCUSDT");
@@ -415,6 +415,36 @@ test("a partially filled stale SELL never re-places its remainder at an unrelate
     events.some((e) => e.includes("outside the current grid")),
     events.join("|"),
   );
+  store.close();
+});
+
+test("a terminal partial SELL durably records an unplaceable remainder as dust", async () => {
+  const { engine, store } = build();
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L3_dust1",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 3,
+    price: "53000.00",
+    origQty: "0.00020",
+  });
+  store.ackOrder("g1_S_L3_dust1", 32);
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: "g1_S_L3_dust1",
+      side: "SELL",
+      status: "CANCELED",
+      executedQty: "0.00015",
+      cummulativeQuoteQty: "7.95",
+    }),
+  );
+
+  const obligations = store.pendingPairs("BTCUSDT");
+  assert.equal(obligations.length, 1);
+  assert.equal(obligations[0]!.qty, "0");
+  assert.equal(obligations[0]!.dustQty, "0.00005");
   store.close();
 });
 
@@ -721,9 +751,13 @@ test("bug fix: a dust remainder after partial fill is warned about, never placed
 
   assert.equal(gateway.placed.length, placedBefore, "no order placed for dust");
   assert.ok(
-    events.some((e) => e.includes("dust") && e.includes("stranded")),
+    events.some((e) => e.includes("dust") && e.includes("durably tracked")),
     events.join("|"),
   );
+  const obligations = store.pendingPairs("BTCUSDT");
+  assert.equal(obligations.length, 1, "dust is a durable obligation, not merely a warning");
+  assert.equal(obligations[0]!.qty, "0");
+  assert.equal(obligations[0]!.dustQty, "0.00001");
   store.close();
 });
 

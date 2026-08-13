@@ -80,6 +80,8 @@ export interface DisposalRow {
 /** A replace-on-fill pairing that could not be placed yet (spec: PENDING_PAIR). */
 export interface PendingPairRow {
   id: number;
+  /** Terminal order whose consequence created this obligation. */
+  sourceClientOrderId: string;
   originClientOrderId: string;
   /** The symbol this inventory was bought under — a rotation must never let a
    *  leftover pending pair from the OLD symbol be retried against the NEW one
@@ -89,10 +91,23 @@ export interface PendingPairRow {
   level: number;
   generation: number;
   qty: string;
+  /** Canonical decimal base quantity that cannot be represented as an order. */
+  dustQty: string;
+  /** Write-ahead replacement order, retained until it is durably linked. */
+  replacementClientOrderId: string | null;
   costBasisQuote: number;
   createdAt: number;
   alerted: number;
 }
+
+export type PendingPairInput = Omit<
+  PendingPairRow,
+  "id" | "alerted" | "sourceClientOrderId" | "dustQty" | "replacementClientOrderId"
+> & {
+  sourceClientOrderId?: string;
+  dustQty?: string;
+  replacementClientOrderId?: string | null;
+};
 
 export interface CycleRow {
   id: number;
@@ -224,12 +239,15 @@ CREATE TABLE IF NOT EXISTS meta (
 
 CREATE TABLE IF NOT EXISTS pending_pairs (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  sourceClientOrderId TEXT NOT NULL DEFAULT '',
   originClientOrderId TEXT NOT NULL,
   symbol              TEXT NOT NULL DEFAULT '',
   side                TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
   level               INTEGER NOT NULL,
   generation          INTEGER NOT NULL,
   qty                 TEXT NOT NULL,
+  dustQty             TEXT NOT NULL DEFAULT '0',
+  replacementClientOrderId TEXT,
   costBasisQuote      REAL NOT NULL,
   createdAt           INTEGER NOT NULL,
   alerted             INTEGER NOT NULL DEFAULT 0
@@ -333,6 +351,39 @@ export class GridStore {
     if (!pendingPairCols.some((c) => c.name === "symbol")) {
       this.#db.exec(`ALTER TABLE pending_pairs ADD COLUMN symbol TEXT NOT NULL DEFAULT ''`);
     }
+    if (!pendingPairCols.some((c) => c.name === "sourceClientOrderId")) {
+      this.#db.exec(`ALTER TABLE pending_pairs ADD COLUMN sourceClientOrderId TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!pendingPairCols.some((c) => c.name === "dustQty")) {
+      this.#db.exec(`ALTER TABLE pending_pairs ADD COLUMN dustQty TEXT NOT NULL DEFAULT '0'`);
+    }
+    if (!pendingPairCols.some((c) => c.name === "replacementClientOrderId")) {
+      this.#db.exec(`ALTER TABLE pending_pairs ADD COLUMN replacementClientOrderId TEXT`);
+    }
+    this.#db.exec(`UPDATE pending_pairs SET sourceClientOrderId = originClientOrderId WHERE sourceClientOrderId = ''`);
+    const duplicateCycle = this.#db
+      .prepare(`SELECT sellClientOrderId, COUNT(*) AS n FROM cycles GROUP BY sellClientOrderId HAVING n > 1 LIMIT 1`)
+      .get() as { sellClientOrderId: string; n: number } | undefined;
+    if (duplicateCycle) {
+      throw new Error(
+        `database migration refused: ${duplicateCycle.n} cycles share sellClientOrderId ${duplicateCycle.sellClientOrderId}`,
+      );
+    }
+    const duplicateObligation = this.#db
+      .prepare(
+        `SELECT sourceClientOrderId, COUNT(*) AS n FROM pending_pairs GROUP BY sourceClientOrderId HAVING n > 1 LIMIT 1`,
+      )
+      .get() as { sourceClientOrderId: string; n: number } | undefined;
+    if (duplicateObligation) {
+      throw new Error(
+        `database migration refused: ${duplicateObligation.n} inventory obligations share sourceClientOrderId ${duplicateObligation.sourceClientOrderId}`,
+      );
+    }
+    this.#db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_cycles_sell ON cycles (sellClientOrderId)`);
+    this.#db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_pending_pairs_source ON pending_pairs (sourceClientOrderId)`);
+    this.#db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_pending_pairs_replacement ON pending_pairs (replacementClientOrderId) WHERE replacementClientOrderId IS NOT NULL`,
+    );
     const cycleCols = this.#db.prepare(`PRAGMA table_info(cycles)`).all() as { name: string }[];
     if (!cycleCols.some((c) => c.name === "symbol")) {
       this.#db.exec(`ALTER TABLE cycles ADD COLUMN symbol TEXT NOT NULL DEFAULT 'unknown'`);
@@ -450,18 +501,36 @@ export class GridStore {
       exchangeOrderId?: number;
       now?: number;
     },
-    pending: Omit<PendingPairRow, "id" | "alerted">,
+    pending: PendingPairInput,
   ): boolean {
     return this.#db.transaction(() => {
       const known = this.applyOrderState(r);
       if (!known) return false;
       const order = this.getOrder(r.clientOrderId);
-      const alreadyPending = this.#db
-        .prepare(`SELECT 1 FROM pending_pairs WHERE originClientOrderId = ?`)
-        .get(r.clientOrderId);
-      if (order?.pairClientOrderId === null && alreadyPending === undefined) {
+      if (order?.pairClientOrderId === null) {
         this.addPendingPair(pending);
       }
+      return true;
+    })();
+  }
+
+  /** Commit all local consequences of one terminal SELL, or none of them. */
+  applyTerminalSellConsequence(
+    r: {
+      clientOrderId: string;
+      status: OrderStatus;
+      executedQty: string;
+      cummulativeQuoteQty: string;
+      exchangeOrderId?: number;
+      now?: number;
+    },
+    cycle: Omit<CycleRow, "id">,
+    pending?: PendingPairInput,
+  ): boolean {
+    return this.#db.transaction(() => {
+      if (!this.applyOrderState(r)) return false;
+      this.recordCycle(cycle);
+      if (pending) this.addPendingPair(pending);
       return true;
     })();
   }
@@ -559,6 +628,19 @@ export class GridStore {
       .run(pairClientOrderId, now, clientOrderId);
   }
 
+  /** Ack a replacement and durably link it before its obligation may clear. */
+  ackOrderAndLinkPair(
+    clientOrderId: string,
+    exchangeOrderId: number,
+    originClientOrderId: string,
+    now = Date.now(),
+  ): void {
+    this.#db.transaction(() => {
+      this.ackOrder(clientOrderId, exchangeOrderId, now);
+      this.setPair(originClientOrderId, clientOrderId, now);
+    })();
+  }
+
   /** Reconciliation: an exchange order matching our ID scheme that we have no row for. */
   adoptOrder(o: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt"> & { now?: number }): void {
     const now = o.now ?? Date.now();
@@ -617,19 +699,24 @@ export class GridStore {
 
   // ---- pending pairs (unplaceable replace-on-fill orders) ----
 
-  addPendingPair(p: Omit<PendingPairRow, "id" | "alerted">): void {
+  addPendingPair(p: PendingPairInput): void {
     this.#db
       .prepare(
-        `INSERT INTO pending_pairs (originClientOrderId, symbol, side, level, generation, qty, costBasisQuote, createdAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO pending_pairs
+           (sourceClientOrderId, originClientOrderId, symbol, side, level, generation, qty, dustQty,
+            replacementClientOrderId, costBasisQuote, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
+        p.sourceClientOrderId ?? p.originClientOrderId,
         p.originClientOrderId,
         p.symbol,
         p.side,
         p.level,
         p.generation,
         p.qty,
+        p.dustQty ?? "0",
+        p.replacementClientOrderId ?? null,
         p.costBasisQuote,
         p.createdAt,
       );
@@ -652,6 +739,40 @@ export class GridStore {
     this.#db.prepare(`DELETE FROM pending_pairs WHERE id = ?`).run(id);
   }
 
+
+  /** Link a write-ahead order to the obligation before the REST call. */
+  setPendingPairReplacement(id: number, clientOrderId: string): void {
+    this.#db
+      .prepare(`UPDATE pending_pairs SET replacementClientOrderId = ? WHERE id = ?`)
+      .run(clientOrderId, id);
+  }
+
+  clearPendingPairReplacement(id: number): void {
+    this.#db
+      .prepare(`UPDATE pending_pairs SET replacementClientOrderId = NULL WHERE id = ?`)
+      .run(id);
+  }
+
+  /** Once linked, the resting SELL owns qty; only irreducible dust remains here. */
+  settlePendingPair(id: number): void {
+    this.#db
+      .prepare(
+        `UPDATE pending_pairs
+         SET costBasisQuote = CASE
+               WHEN CAST(qty AS REAL) + CAST(dustQty AS REAL) > 0
+               THEN costBasisQuote * CAST(dustQty AS REAL) /
+                    (CAST(qty AS REAL) + CAST(dustQty AS REAL))
+               ELSE 0
+             END,
+             qty = '0', replacementClientOrderId = NULL
+         WHERE id = ?`,
+      )
+      .run(id);
+    this.#db
+      .prepare(`DELETE FROM pending_pairs WHERE id = ? AND CAST(dustQty AS REAL) = 0`)
+      .run(id);
+  }
+
   markPendingPairAlerted(id: number): void {
     this.#db.prepare(`UPDATE pending_pairs SET alerted = 1 WHERE id = ?`).run(id);
   }
@@ -672,10 +793,10 @@ export class GridStore {
 
   // ---- cycles / PnL ----
 
-  recordCycle(c: Omit<CycleRow, "id">): void {
-    this.#db
+  recordCycle(c: Omit<CycleRow, "id">): boolean {
+    const inserted = this.#db
       .prepare(
-        `INSERT INTO cycles (symbol, environment, generation, level, qty, buyClientOrderId, sellClientOrderId,
+        `INSERT OR IGNORE INTO cycles (symbol, environment, generation, level, qty, buyClientOrderId, sellClientOrderId,
                              buyQuote, sellQuote, feeQuote, pnlQuote, closedAt)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -693,6 +814,7 @@ export class GridStore {
         c.pnlQuote,
         c.closedAt,
       );
+    return inserted.changes > 0;
   }
 
   /** Every recorded cycle, oldest first (offline reporting). */
