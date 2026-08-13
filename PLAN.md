@@ -239,6 +239,305 @@ model. Acceptance must prove at the type and runtime boundary that no signed
 REST client, authenticated user stream, flatten, rotate or live gateway can be
 constructed in keyless mode.
 
+---
+
+# Build batch: 1.4 + 1.2 — decided spec (2026-08-13, rev 2)
+
+Interview-closed decisions, revised after Codex's adversarial critique found the
+first draft **not safe to build as written**. Where this section and the Phase 1
+prose above differ, **this section wins**.
+
+**Order reversed from the first draft: 1.4 lands first, then 1.2.** Import
+brings already-executed orders through `backfillTrades`, which only appends
+`feeGaps` while `report.ok` ignores them (`reconcile.ts:363`). Building import
+before the fee gate would let recovery create 1.1 consequences on incomplete
+fee data — the exact hole 1.1 closed. Two commits for review, but **one
+deployment unit**: 1.2 is not separately deployable, and import must not be
+reachable until 1.4's gate exists.
+
+## Decisions taken
+
+1. **No owner tag, no ID grammar change.** Ownership is the local row. No canary
+   flatten needed for this batch; no order straddles two grammars.
+2. **The import command is built now**, so a freeze has an exit that is not
+   `flatten`. It lands in the 1.2 commit, behind 1.4's gate.
+3. **Unexplained order → quarantine, not cancel-all.** Reversed from the first
+   draft after Codex showed the hard halt is weaponizable: `haltNow`
+   (`engine.ts:242`) cancels symbol-wide, so anyone able to place one tiny
+   same-symbol order makes this bot strip every protective SELL — and doing so
+   does not remove their ability to keep placing orders. Quarantine instead:
+   stop all new placement and engine mutation, cancel our own risk-adding BUYs,
+   **leave known protective SELLs resting**. Symbol-wide flatten stays an
+   explicit operator action. If the key is suspected compromised, the answer is
+   key revocation, not cancelling our own exits.
+4. **Fee uncertainty pauses BUYs and defers consequences.** It does not halt and
+   does not quarantine — a fee-accounting gap is not evidence of a second actor.
+
+## 1.4 — fee uncertainty gates consequences (commit 1 of 2)
+
+**Fatal — owned base quantity unknown.** Missing trade records for an executed
+BUY; unknown or inconsistent base-asset commission; any missing fee data that
+would let a realized-loss brake read as definitively below threshold. At
+startup, `report.ok = false`. `feeGaps` stops being decorative.
+
+The gate runs **before** durable consequences are created. A fatal gap must
+prevent the 1.1 consequence transaction, not be discovered after it commits.
+
+**Non-fatal — quote valuation unavailable.** Base quantity known exactly, fee in
+a third asset. Recorded durably as unvalued: excluded from realized-PnL totals
+and from the loss brake's realized figure, shown separately, never silently
+summed as zero.
+
+**Fee gaps are structured records, not a flag.** Keyed by order and trade
+identity, persisted, surviving restart. A gap that clears on restart is a gap
+that hides.
+
+**Deferred consequences.** On a fill whose fee data is uncertain, persist the
+raw execution and the updated exchange state, but **defer the quantity and PnL
+consequence** rather than recording a cycle with assumed-zero fees. Resolution
+is an atomic "resolve gap + apply deferred consequence" transaction. Specify
+REST backfill, retry with backoff, and the manual resolution path.
+
+**Runtime path** — `engine.ts:372-376` warns and continues on a TRADE report
+with no valid trade ID:
+
+- Pause BUYs. Do not call `haltNow`; resting SELLs keep guarding inventory.
+- **Pause reasons must be composable.** `#buysPaused` is a single string that
+  `engine.ts:346-350` clears unconditionally on "price back inside range". A
+  fee-integrity pause parked there is wiped by an unrelated price recovery.
+  Independent, separately-cleared reasons; a risk-range recovery must not clear
+  a fee-integrity pause.
+- Grid re-arming, banking, and any loss-brake "below threshold" conclusion are
+  blocked while a relevant gap is open.
+
+### 1.4 acceptance
+
+- Executed BUY with no trade records → report not ok; no cycle, no obligation.
+- Base commission in an unknown asset → fatal, same treatment.
+- Fee in a third asset, base quantity exact → report ok, consequence created,
+  cycle marked unvalued, excluded from banking totals and the brake's realized
+  figure.
+- TRADE report with no valid trade ID → BUYs paused, SELLs still resting, gap
+  persisted, alert raised, state survives restart.
+- Price returning inside range does **not** clear a fee-integrity pause.
+- A SELL fill with uncertain fees produces a deferred consequence, not a
+  zero-fee cycle; resolving the gap applies it atomically.
+- The loss brake cannot read "below threshold" while any fatal gap is open.
+- Tests exercise the actual `a14d55e` consequence transaction, not only
+  `report.ok`.
+
+## 1.2 — ownership is the local row (commit 2 of 2)
+
+**Ownership means presence in any authorized order ledger — not just `orders`.**
+Codex found the first draft would halt on legitimate rotation: `rotate.ts:275-290`
+places disposal orders (`rotD…`) recorded in `disposal_orders`, and
+`store.getOrder` returns nothing for them. They survive today only because they
+fail `parseClientOrderId` and land in `ignoredForeign`. Define one lookup across
+all authorized ledgers, with mutually exclusive lifecycle states, and test a
+live disposal order through reconcile explicitly.
+
+**Delete adoption from the reconcile path.** `reconcile.ts:182-199`: no
+authorized row means unexplained. Do not call `store.adoptOrder`. Record it and
+fail the report.
+
+**`parseClientOrderId` stops being a gate.** At `reconcile.ts:170-174` a
+non-parsing ID is pushed to `ignoredForeign` and skipped. Grammar decides
+nothing; the only question is whether an authorized row exists. Retire
+`ignoredForeign` or redefine it as `unexplained`, fatal either way.
+
+**Validate scope before managing a row.** Matching `clientOrderId` alone is
+insufficient under corruption or import. Check symbol, side, original quantity,
+price, exchange order ID and status against the durable row.
+
+**Mid-session parity is not what the first draft claimed.** Reconcile only runs
+after a stream gap, and `engine.ts:363-368` *ignores* execution reports for
+unknown orders. An unexplained order placed and filled during a healthy stream
+is silently discarded and never appears in a later `openOrders` snapshot.
+Therefore:
+
+- An unknown same-symbol execution report enters quarantine immediately.
+- Persist the raw report before acting on it.
+- Query the order and its trades even when the report is already terminal.
+- `openOrders()` is a snapshot: an unknown order can fill and vanish between
+  snapshot and action. Resolve unknown orders by ID with trade retrieval, never
+  by snapshot membership alone.
+
+**Quarantine transition** (per decision 3): stop new placement and engine
+mutation, cancel our own known BUYs, leave known SELLs resting, alert, persist
+the reason so it survives restart. Startup keeps refusing before it places
+anything (`index.ts:622`); the post-reconnect path (`index.ts:645`) moves from
+`haltNow` to quarantine.
+
+**Reconcile must not leave partial durable mutations behind.** It mutates trades
+and order state as it scans, before it knows whether a later unexplained order
+or fee gap makes the report unsafe. Define explicitly which repairs may commit
+on a failing report; make consequence-producing reconciliation staged or
+transactional.
+
+**`store.adoptOrder` survives with exactly one caller:** the import command.
+
+**The import command** — `npm run import`, mirroring `flatten`/`rotate`
+conventions:
+
+- Lists every exchange order for the symbol with no authorized row: ID, side,
+  price, quantity, executed quantity, status.
+- Adopts **only** IDs named explicitly on the command line. Never "adopt all".
+- Requires an **exclusive lock**, not a heartbeat freshness check. A stale
+  heartbeat is not proof another process is dead.
+- Requires explicit confirmation, consistent with the control plane's
+  double-confirm posture.
+- Backfills trades for any order with `executedQty > 0`, under 1.4's gate.
+- For an imported SELL, requires an explicit inventory origin and cost basis.
+  For an imported BUY, creates the acquired-base obligation before startup is
+  permitted.
+- Reconciles represented base against actual account base, with explicit
+  treatment of pre-existing or manual inventory. Where complete reconstruction
+  is impossible, persists an explicit manual inventory/dust adjustment so the
+  invariant stays true rather than silently false.
+- Refuses an ID that already exists locally.
+- Must not claim that a following clean reconcile proves the ledger complete.
+
+**Test `reconcile.test.ts:47` is deleted** — it encodes the defect. Replaced by:
+same fixture, assert a failing report and that no row was created.
+
+**Migration protocol documented here, scripted in 3.1.** Stop old engine →
+verify no engine process remains → consistent DB backup after shutdown → restore
+that exact DB → reconcile → refuse on any exchange order absent from the
+restored DB → only then allow placement.
+
+### 1.2 acceptance
+
+- Exchange order with no authorized row → report not ok, no row created,
+  startup refuses, mid-session quarantines with SELLs left resting.
+- Non-parsing foreign ID → identical treatment. No silent ignore.
+- **Live disposal order during rotation → recognized as authorized, not
+  quarantined.**
+- Order with an authorized row and an old-grammar ID → managed normally.
+- `PENDING_NEW` row whose REST call never landed → still closes as REJECTED.
+- Unknown execution report during a healthy stream → quarantine, raw report
+  persisted, order and trades queried. Cover unexplained NEW, partial fill,
+  fill-and-disappear, canceled, and terminal-only cases.
+- A failing reconcile leaves no partial consequence behind.
+- Import adopts a named order, backfills trades, reconciles base, and a
+  following reconcile is clean; it refuses unnamed orders, a running engine,
+  and duplicate IDs.
+
+## Mechanisms (rev 3) — these are requirements, not implementation freedom
+
+Codex's second round judged the policy sound but the mechanisms underspecified.
+These six close that gap. Anything here that proves unbuildable comes back to
+review; it is not the builder's call to substitute.
+
+### M1 — the quarantine latch
+
+Quarantine must **not** reuse `haltNow` or `#haltCleanup`: `engine.ts:243`
+irrevocably calls symbol-wide `cancelAllOpen`, which is precisely what
+quarantine exists to avoid.
+
+- A `#quarantined` latch set **synchronously**, so work already executing cannot
+  proceed into placement after the trigger.
+- Admission closes at the same instant. Because `#enqueue` (`engine.ts:172-177`)
+  silently discards work once `#acceptingWork` is false, cleanup cannot go
+  through ordinary admission — append it to `#queue` directly via a privileged
+  path, or the cancellation is dropped on the floor.
+- Every placement site re-checks the latch immediately before its REST call.
+- "Stop all engine mutation" means **stop ordinary strategy mutation**;
+  privileged quarantine cleanup and evidence persistence still run.
+- Cancel known BUYs individually. A cancel whose outcome is unknown is **not**
+  marked cancelled locally by assumption — query it, and settle it under 1.4's
+  fee gate before closing the row or producing an obligation. A local row can
+  be stale, and cancellation races a fill.
+
+### M2 — quarantine survives restart
+
+Persisting the raw report is not enough. An unknown *terminal* execution never
+appears in a later `openOrders()` snapshot, so a clean snapshot proves nothing.
+
+- A durable active-quarantine record; `lastHalt`/`lastStartAt` are liveness
+  markers and reconstruct no safety latch.
+- Startup reads it and refuses to call `engine.start()` while it is active.
+- Clearing is an operator-controlled resolve/import-and-clear transaction.
+- **Never** cleared automatically because a later snapshot looks clean.
+
+### M3 — fee gaps and deferred consequences
+
+Two durable record kinds, with identity, state and payload:
+
+- A `fee_gap` keyed by order and trade identity. Trade ID alone cannot be the
+  key — the reports that trigger this are exactly the ones lacking a valid trade
+  ID. Unknown-report evidence needs its own deduplication identity.
+- A `deferred_consequence` holding enough **immutable** input to reproduce the
+  consequence exactly later: order identity, consequence kind, terminal exchange
+  state, executed and quote quantities, buy linkage and cost snapshot, the gap
+  identities it waits on, and status.
+
+Hook points — after raw report and trade persistence and gap classification,
+**before** the consequence calls: `engine.ts:410`
+(`applyOrderStateWithPendingPair`), `engine.ts:425`
+(`#applyTerminalSellConsequence`), `reconcile.ts:282` and `reconcile.ts:314`.
+Nothing is written to `cycles` or `pending_pairs` until resolution.
+
+Resolution is one transaction that verifies every required gap is resolved,
+verifies no consequence already exists, applies terminal order state and the
+consequence, creates the obligation or cycle, and marks the deferral applied.
+
+### M4 — an ignored insert is not proof of successful replay
+
+`recordCycle` (`state.ts:796-819`) returns whether it inserted, and
+`applyTerminalSellConsequence` (`state.ts:532`) **discards that boolean and
+returns success regardless**. With `INSERT OR IGNORE` plus the unique indexes
+from `a14d55e`, a pre-existing wrong cycle — a zero-fee one written before this
+gate existed — is silently left in place and reported as applied. The same holds
+for `addPendingPair` against `uq_pending_pairs_source`.
+
+Resolution must compare any existing consequence for **exact equivalence** and
+fail loudly on mismatch. `INSERT OR IGNORE` may not be read as "idempotent
+replay succeeded". Fix `applyTerminalSellConsequence` to propagate the result.
+
+### M5 — reconcile staging boundary
+
+Reconcile mutates as it scans, before it knows the report will fail. State
+explicitly which repairs may commit on a failing report — evidence-only writes
+(raw reports, trades, fee gaps, quarantine records) may; consequence-producing
+writes may not. Make the consequence-producing part staged or transactional.
+
+### M6 — authorized-ledger lookup
+
+The lookup returns a **ledger kind**, not a boolean. "Owned" alone is
+insufficient: a disposal order routed into the grid-order handler lacks the
+fields and consequence semantics that handler assumes. Dispatch per ledger kind,
+define collision behaviour across ledgers, and specify the schema and accounting
+semantics of manual inventory/dust adjustments so the invariant stays literally
+true rather than true-by-assertion.
+
+### M7 — one deployment unit, enforceably
+
+The intermediate 1.4 commit must not expose `import`. Startup refuses where a
+required migration is incomplete.
+
+### Acceptance wording fix
+
+"A SELL fill with uncertain fees produces a deferred consequence" means **fatal
+quantity/PnL uncertainty**. The non-fatal third-asset unvalued case still
+creates its consequence immediately, marked unvalued.
+
+## Recorded, deliberately NOT in this batch
+
+**A `PARTIALLY_FILLED` open BUY has acquired base with no representation.**
+`engine.ts:401` gates the consequence on `terminal &&`, so base acquired by a
+still-open partial BUY is neither resting SELL, nor obligation, nor dust — a
+genuine violation of the invariant, and 1.1 residue rather than 1.2/1.4 scope.
+
+Passing this batch's acceptance tests therefore **does not** satisfy the live
+inventory invariant. Quarantine and import do not repair the ordinary runtime
+path that causes it. Decide it as its own item before live.
+
+## Standing gates for both commits
+
+`npm test`, `npx tsc --noEmit`, `npx eslint .`, each run separately with its
+exit status read. Four runtime dependencies. `useTestnet` stays true.
+---
+
 ## Sequencing
 
 Reviewed batches, in order. Phase 1 lands first, with 1.1, 1.2 and 1.4 as
