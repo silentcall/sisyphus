@@ -1005,6 +1005,22 @@ export class GridStore {
       .all() as OrderRow[];
   }
 
+  /** Latest durable write-ahead placement for a symbol, across both authorized
+   * ledgers. Migration seals record this so an internally inconsistent or
+   * hand-edited cutoff is refused before it can be promoted. */
+  latestPlacementAt(symbol: string): number | null {
+    const row = this.#db
+      .prepare(
+        `SELECT MAX(createdAt) AS createdAt FROM (
+           SELECT createdAt FROM orders WHERE symbol = ?
+           UNION ALL
+           SELECT createdAt FROM disposal_orders WHERE symbol = ?
+         )`,
+      )
+      .get(symbol, symbol) as { createdAt: number | null };
+    return row.createdAt;
+  }
+
   /** Orders with any executed quantity, newest first — the dashboard's trade history. */
   recentFills(limit = 8): OrderRow[] {
     return this.#db

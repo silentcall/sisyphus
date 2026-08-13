@@ -50,7 +50,7 @@ The source default remains `127.0.0.1`. Docker deliberately sets
 traffic arrives on the container interface, then Compose restricts the host
 side to `127.0.0.1:8787` for live and `127.0.0.1:8788` for canary. Removing the
 host IP from either `ports` entry publishes the capital-control plane on every
-host interface and may bypass host firewall expectations.
+host interface instead of keeping Tailscale Serve as the only remote path.
 
 Enable web control in each volume's `gridbot.config.json`; the application port
 inside both containers stays `8787`:
@@ -78,7 +78,8 @@ is the topology `tailscale serve https / http://127.0.0.1:8787`:
 ```sh
 sudo tailscale serve --bg --https=443 http://127.0.0.1:8787
 sudo tailscale serve --bg --https=8443 http://127.0.0.1:8788
-tailscale serve status
+tailscale serve status --json
+tailscale funnel status --json
 ```
 
 Use `https://<host>.<tailnet>.ts.net/` for live and port `8443` for canary.
@@ -87,6 +88,44 @@ the application's `Secure`, `HttpOnly`, `SameSite=Strict` session cookie.
 Tailnet access policy remains the outer authorization layer; the application
 token and all existing lockout, CSRF, double-confirm, CSP, and security-header
 defences remain enabled.
+
+Give the VPS a dedicated tag and grant only named operator identities access to
+ports 443 and 8443. Do not use the default allow-all policy or a broad member
+group for a capital-control host. The tailnet policy editor runs `tests` when a
+policy changes; replace the example identities with real ones and retain both
+the permitted and denied assertions:
+
+```json
+{
+  "groups": {
+    "group:gridbot-operators": ["operator@example.com"]
+  },
+  "tagOwners": {
+    "tag:gridbot-vps": ["autogroup:admin"]
+  },
+  "grants": [
+    {
+      "src": ["group:gridbot-operators"],
+      "dst": ["tag:gridbot-vps"],
+      "ip": ["tcp:443", "tcp:8443"]
+    }
+  ],
+  "tests": [
+    {
+      "src": "operator@example.com",
+      "accept": ["tag:gridbot-vps:443", "tag:gridbot-vps:8443"]
+    },
+    {
+      "src": "denied-user@example.com",
+      "deny": ["tag:gridbot-vps:443", "tag:gridbot-vps:8443"]
+    }
+  ]
+}
+```
+
+The VPS must be authenticated as `tag:gridbot-vps`; a personal device identity
+changes the destination semantics. Treat a failed policy test or an unexpected
+device owner/tag in the admin console as a deployment refusal.
 
 The forwarded-IP contract is load-bearing. Current Tailscale source sets
 `X-Forwarded-For` to the tailnet client's address, and `clientIp()` trusts that
@@ -111,7 +150,35 @@ route table cannot be read, it degrades to loopback-only rather than trusting
 anything. Startup logs the gateway it trusted, or warns if the flag is set and
 no default route was found.
 
-Before enabling live web control, confirm it end-to-end on the VPS:
+Before enabling live web control, confirm it end-to-end on the VPS. First use a
+permitted identity and a separately named denied identity against the real
+tailnet URL. Record only the outcomes (never a token) in a root-readable
+evidence file:
+
+```text
+tailnet_policy_tests=pass
+authorized_identity=operator@example.com
+denied_identity=denied-user@example.com
+permitted_identity_https=pass
+denied_identity_https=blocked
+distinct_tailnet_alert_ips=yes
+cookie_Secure=yes
+cookie_HttpOnly=yes
+cookie_SameSite=Strict
+cookie_sent_over_https=yes
+csrf_without_custom_header=rejected
+```
+
+Then run `scripts/verify-tailscale.sh live
+https://<host>.<tailnet>.ts.net/ /root/gridbot-tailscale.evidence` (as one shell
+command). It measures `tailscale serve status --json`,
+requires `tailscale funnel status --json` to have no enabled listener, checks
+the actual Compose publication, compares the container's Docker gateway with
+the Node startup trust log, and fetches CSP/security headers through HTTPS. If
+Funnel status is enabled, disable it with `sudo tailscale funnel reset` and
+rerun the verifier; a failing check leaves web control disabled.
+
+The evidence observations are:
 
 1. Log in once from a tailnet laptop and once from a tailnet phone. Confirm the
    Telegram new-session alerts show their two distinct tailnet IPs, not one
@@ -121,8 +188,8 @@ Before enabling live web control, confirm it end-to-end on the VPS:
    `HttpOnly`, and `SameSite=Strict`, and is sent on the next HTTPS request.
 3. Confirm every response retains the application's CSP and other security
    headers, and a state-changing request without `X-Requested-With` is rejected.
-4. Run `tailscale serve status` and confirm it says tailnet-only. Never run
-   `tailscale funnel`; if Funnel is present, disable it before proceeding.
+4. Confirm the permitted identity reaches both configured ports and the denied
+   identity reaches neither. The policy's `tests` must assert the same result.
 
 The web UI cannot go live, change symbol without the crash-safe rotation
 machine, authorize inventory disposal, toggle Stage B, or disable the regime
@@ -301,6 +368,9 @@ npm run advise     # pair + position-size recommendation with historical
                    # evidence (-- --balance 1000 --riskPct 12); see below
 npm run backup     # snapshot gridbot.db to backups/ and prune old snapshots
                    # (local runs only; VPS cron uses docker compose exec)
+npm run migrate -- export --snapshot PATH
+npm run migrate -- restore --snapshot PATH
+                   # exclusive, sealed host transfer; restore reconciles before promotion
 npm run digest     # weekly KPI digest to Telegram (cron; -- --force to
                    # re-send inside the same week)
 npm test           # unit tests + chaos suite
@@ -430,8 +500,10 @@ this file loses that.
 The `sisyphus-live` and `sisyphus-canary` volumes contain the protected state.
 Backups go to the separate `sisyphus-backups` named volume, mounted at
 `/var/backups/sisyphus`; they are never written into the volume they protect.
-The existing online SQLite backup stays safe while trading, verifies each
-snapshot before retention, and keeps 14 daily plus 4 weekly snapshots.
+The scheduled online SQLite backup stays safe while trading, verifies each
+snapshot before retention, and keeps 14 daily plus 4 weekly snapshots. It is a
+disaster-recovery checkpoint, not a host-migration export: lift-and-shift uses
+the exclusive procedure below and never copies a live database.
 
 Schedule host cron to execute a separate Node process in each running
 container. The destination subdirectories keep the two histories distinct:
@@ -448,25 +520,63 @@ If a deliberately stopped container should still be backed up, use a separate
 the bot. A failed `exec` is visible in the host cron log; it never changes the
 trading process's exit policy.
 
-Restore one service at a time, and rehearse this before live trading:
+### Lift-and-shift a volume
 
-1. `docker compose stop live` and confirm `docker compose ps live` is stopped.
-2. Preserve the current DB outside the volume:
-   `mkdir -p restore && docker compose cp live:/var/lib/sisyphus/gridbot.db ./restore/live.before-restore.db`.
-3. Export the chosen snapshot:
-   `docker compose cp live:/var/backups/sisyphus/live/gridbot-YYYYMMDD-HHMMSS.db ./restore/gridbot.db`.
-4. Copy it into the stopped state volume:
-   `docker compose cp ./restore/gridbot.db live:/var/lib/sisyphus/gridbot.db`.
-5. Remove only the restored DB's stale sidecars:
-   `docker compose run --rm --no-deps --entrypoint sh live -c 'rm -f /var/lib/sisyphus/gridbot.db-wal /var/lib/sisyphus/gridbot.db-shm'`.
-6. Verify without starting the engine:
-   `docker compose run --rm --no-deps --entrypoint node live /opt/sisyphus/dist/report.js`.
-7. `docker compose up -d --no-deps live`, then inspect startup reconciliation.
+This is the ownership-ledger migration protocol above, made executable. Rehearse
+it on testnet. The short command forms are `npm run migrate -- export
+--snapshot PATH` and `npm run migrate -- restore --snapshot PATH`; the deployed
+image has build tools removed, so the VPS examples invoke the built JavaScript
+directly.
 
-The gap between the snapshot and the failure is real: cycles completed after
-the last backup are not in the restored ledger. Reconciliation recovers the
-_order_ state from the exchange; it cannot recover PnL history that only ever
-existed in the lost file. That is the argument for a daily cadence.
+1. Stop the old engine with `docker compose stop live`. Confirm it is stopped
+   with `docker compose ps live`; do not infer this from `heartbeatTs` or a PID.
+2. On the old host, take the consistent export:
+   `docker compose run --rm --no-deps --entrypoint node live /opt/sisyphus/dist/migration.js export --db /var/lib/sisyphus/gridbot.db --snapshot /var/backups/sisyphus/live/migration.db`.
+   The command takes and holds the same database-relative OS lock as the
+   engine. If any process owns it, export fails. A successful export seals the
+   old database so that host cannot restart and trade from it.
+3. Copy only `migration.db` and `gridbot.config.json` to the new host through
+   the operator's authenticated transfer path. Do not copy credential files.
+   Put the snapshot in the new backup volume and the config in the new state
+   volume. Keep the new service stopped and ensure its target `gridbot.db` does
+   not already exist or have `-wal`/`-shm` sidecars; the restore command refuses
+   to overwrite or delete any of them.
+4. Before querying Binance from the new host, add the new host's stable egress
+   address to the **Binance API-key IP allow-list**. A live key pinned only to
+   the old egress address stops working after migration; missing this step is
+   an outage, not a reconciliation result. Keep the old address only until the
+   transfer is accepted, then remove it.
+5. On the new host, validate and restore without starting the engine:
+   `docker compose run --rm --no-deps --entrypoint node live /opt/sisyphus/dist/migration.js restore --db /var/lib/sisyphus/gridbot.db --snapshot /var/backups/sisyphus/live/migration.db`.
+   Restore verifies integrity and the stopped-export seal in a private staging
+   file, queries terminal-inclusive placement history after the export cutoff,
+   then reconciles symbol-scoped open orders against the authorized ledgers.
+   Only a clean report is atomically promoted to `gridbot.db`.
+6. Inspect the report. Authorized open BUYs and protective SELLs remain resting
+   and managed; restore neither places nor cancels orders. Start explicitly
+   with `docker compose up -d --no-deps live`, then inspect startup
+   reconciliation before leaving the process unattended.
+
+Restore refuses if the export lock cannot prove the old local engine stopped;
+the snapshot is a copied live identity or lacks the stopped-export seal; any
+same-symbol exchange order lacks a restored authorized row; any restored open
+row cannot be point-resolved on Binance; an active quarantine exists; or
+Binance reports placement after the export cutoff. A refusal never installs
+the staging database. Review an unknown order and use `npm run import` with the
+explicit IDs, SELL origins/cost bases, and any inventory/dust adjustment on the
+stopped source, then make a new export. Never adopt by client-ID shape.
+
+Open orders are not themselves a refusal. Exact-state recovery is specifically
+what keeps protective SELLs and pending SELL obligations represented once; a
+blanket cancellation would strand acquired base. Because restore has no order
+placement API, it cannot create a duplicate paired SELL or a new BUY.
+
+For disaster recovery from a routine daily snapshot, the gap between snapshot
+and failure remains real. A scheduled backup is not transfer-sealed and the
+migration restore command intentionally refuses it: reconstruct/adopt the
+missing exchange history with the explicit `npm run import` workflow before
+promotion rather than pretending a later clean open-order view proves the
+ledger complete.
 
 ## Surviving a reboot
 

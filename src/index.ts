@@ -55,6 +55,7 @@ import { buildReportText } from "./report.js";
 import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
+import { assertMigrationStartupReady } from "./migration.js";
 
 // ---------------------------------------------------------------------------
 // Helpers (exported for tests)
@@ -155,8 +156,8 @@ export function resolveTrustedProxyPeer(
 export { applyTestnetOverride } from "./config.js";
 
 export const LIVE_WEB_CONTROL_WARNING =
-  "WARNING: WEB CONTROL IS ENABLED FOR LIVE CAPITAL — confirm TLS, proxy rate limiting, firewall, " +
-  "and source-IP forwarding before leaving this process unattended";
+  "WARNING: WEB CONTROL IS ENABLED FOR LIVE CAPITAL — verify Tailscale Serve, Funnel disabled, " +
+  "tailnet identity policy, and source-IP forwarding before leaving this process unattended";
 
 /**
  * The exit code a web-requested restart uses.
@@ -514,6 +515,7 @@ let currentUnhandled: (e: unknown) => void = (e) => {
 };
 
 export function assertStartupLedgerReady(store: GridStore, symbol: string): void {
+  assertMigrationStartupReady(store, symbol);
   const quarantine = store.activeQuarantine(symbol);
   if (quarantine) {
     throw new Error(

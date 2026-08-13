@@ -221,7 +221,7 @@ test("a stop deferred behind halt cleanup is reported as queued, not ignored", (
   assert.doesNotMatch(message, /ignored/);
 });
 
-test("startup relies on constructor migration completion and refuses a durable active quarantine", () => {
+test("startup relies on completed schema migration and refuses quarantine or a retired source", () => {
   const migrated = freshStore();
   migrated.setMeta("schemaVersion", "11");
   assert.doesNotThrow(() => assertStartupLedgerReady(migrated, "BTCUSDT"));
@@ -234,4 +234,19 @@ test("startup relies on constructor migration completion and refuses a durable a
     /active quarantine.*resolve\/import-and-clear/i,
   );
   quarantined.close();
+
+  const retiredSource = freshStore();
+  retiredSource.setMeta(
+    "migrationTransfer",
+    JSON.stringify({
+      version: 1,
+      transferId: "handoff-1",
+      symbol: "BTCUSDT",
+      state: "exported",
+      exportedAt: NOW,
+      lastPlacementAt: NOW - 1,
+    }),
+  );
+  assert.throws(() => assertStartupLedgerReady(retiredSource, "BTCUSDT"), /exported.*refusing.*source/i);
+  retiredSource.close();
 });

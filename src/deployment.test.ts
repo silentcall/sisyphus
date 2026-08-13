@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
@@ -183,10 +183,41 @@ test("runbook records Tailscale-only access, staged deploys, backup/restore, and
     "journal",
     "SystemCallFilter",
     "docker compose cp",
+    "npm run migrate -- export",
+    "npm run migrate -- restore",
+    "Binance API-key IP allow-list",
+    "scripts/verify-tailscale.sh",
+    "group:gridbot-operators",
+    "tag:gridbot-vps",
+    "denied_identity_https=blocked",
+    "distinct_tailnet_alert_ips=yes",
+    "cookie_SameSite=Strict",
   ]) {
     assert.ok(readme.includes(required), required);
   }
   assert.doesNotMatch(readme, /Caddy \(primary TLS proxy\)|nginx alternative|fail2ban|ufw allow 443\/tcp/);
+});
+
+test("the VPS verifier measures the private path and writes no credential material", () => {
+  const verifier = read("scripts/verify-tailscale.sh");
+  assert.notEqual(
+    statSync(join(root, "scripts/verify-tailscale.sh")).mode & 0o111,
+    0,
+    "verifier is executable",
+  );
+  for (const required of [
+    "tailscale serve status --json",
+    "tailscale funnel status --json",
+    "docker compose port",
+    "docker inspect",
+    "Content-Security-Policy",
+    "X-Forwarded-For",
+    "SameSite=Strict",
+    "identity",
+  ]) {
+    assert.ok(verifier.includes(required), required);
+  }
+  assert.doesNotMatch(verifier, /source\s+.*env|cat\s+.*\.env|WEB_CONTROL_TOKEN/);
 });
 
 test("BUILD_SPEC records the Docker/systemd and Tailscale/public-proxy amendments", () => {
@@ -209,4 +240,6 @@ test("entrypoints let each Node process own the database-relative lock while fla
   assert.doesNotMatch(pkg.scripts["rotate"]!, /flock|SISYPHUS_.*LOCK/);
   assert.doesNotMatch(pkg.scripts["import"]!, /flock|SISYPHUS_.*LOCK/);
   assert.equal(pkg.scripts["flatten"], "node --env-file-if-exists=.env dist/flatten.js");
+  assert.match(pkg.scripts["migrate"]!, /dist\/migration\.js/);
+  assert.doesNotMatch(pkg.scripts["flatten"]!, /migrat|backup|lock|flock/);
 });
