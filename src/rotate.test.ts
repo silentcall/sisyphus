@@ -29,6 +29,27 @@ function freshStore(): GridStore {
   return new GridStore(join(mkdtempSync(join(tmpdir(), "rotate-")), "t.db"));
 }
 
+function persistOrder(store: GridStore, row: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt" | "feeUnvalued">): void {
+  store.recordPendingNew({
+    clientOrderId: row.clientOrderId,
+    symbol: row.symbol,
+    side: row.side,
+    generation: row.generation,
+    level: row.level,
+    price: row.price,
+    origQty: row.origQty,
+    pairClientOrderId: row.pairClientOrderId,
+  });
+  if (row.exchangeOrderId !== null) store.ackOrder(row.clientOrderId, row.exchangeOrderId);
+  store.applyOrderState({
+    clientOrderId: row.clientOrderId,
+    exchangeOrderId: row.exchangeOrderId ?? undefined,
+    status: row.status,
+    executedQty: row.executedQty,
+    cummulativeQuoteQty: row.cummulativeQuoteQty,
+  });
+}
+
 function cleanReport(over: Partial<ReconcileReport> = {}): ReconcileReport {
   return {
     ok: true,
@@ -36,7 +57,7 @@ function cleanReport(over: Partial<ReconcileReport> = {}): ReconcileReport {
     synced: [],
     closedNeverPlaced: [],
     missedFills: [],
-    ignoredForeign: [],
+    unexplained: [],
     feeGaps: [],
     unresolved: [],
     ...over,
@@ -436,6 +457,7 @@ test("bug fix: an outstanding PENDING_PAIR is folded into disposal, never carrie
     level: 6,
     generation: 2,
     qty: "1.55",
+    dustQty: "0.005",
     costBasisQuote: 10,
     createdAt: 1000,
   });
@@ -449,6 +471,10 @@ test("bug fix: an outstanding PENDING_PAIR is folded into disposal, never carrie
   assert.equal(mid?.state, "RECONCILED");
   assert.equal(mid?.plan.disposeQty, "1.55", "the pending pair's qty joined disposal");
   assert.equal(store.pendingPairs("AVAXUSDT").length, 0, "cleared — never left to leak into the next symbol");
+  const dust = store.inventoryAdjustments("AVAXUSDT")[0]!;
+  assert.equal(dust.kind, "DUST");
+  assert.equal(dust.qty, "0.005");
+  assert.ok(dust.costBasisQuote > 0, "the dust keeps its prorated cost basis");
 
   const authorized = fakeDeps(store);
   store.setMeta("rotationPlan", JSON.stringify({ ...mid!.plan, disposeAuthorized: true }));
@@ -486,8 +512,8 @@ test("bug fix: a partially-filled SELL canceled by flatten prorates its cycle an
     status: "CANCELED" as const,
     pairClientOrderId: "g2_B_L5_b",
   };
-  store.adoptOrder(buy);
-  store.adoptOrder(sell);
+  persistOrder(store, buy);
+  persistOrder(store, sell);
 
   const d = fakeDeps(store, {
     reconcileOldSymbol: async () =>
@@ -541,8 +567,8 @@ test("missed SELL fill records its cycle exactly once (duplicate-guarded)", () =
     cummulativeQuoteQty: "10.04",
     pairClientOrderId: "g2_B_L5_b",
   };
-  store.adoptOrder(buy);
-  store.adoptOrder(sell);
+  persistOrder(store, buy);
+  persistOrder(store, sell);
   assert.deepEqual(recordMissedSellCycles(store, ["g2_S_L6_s"], 9000, "testnet"), {
     recorded: 1,
     strandedQty: 0,
@@ -662,6 +688,24 @@ test("bug fix: disposal tracks CUMULATIVE executed qty — a partial fill is nev
     3,
     "every subsequent attempt targets the remainder",
   );
+});
+
+test("maker disposal converts an unsellable sub-step remainder into tracked DUST", async () => {
+  const store = freshStore();
+  const ops = fakeOps(20);
+  ops.queryOrder = async (_symbol, clientOrderId) => ({
+    status: "FILLED",
+    executedQty: store.getDisposal(clientOrderId)?.qty ?? "0",
+  });
+  await disposeInventoryCore("AVAXUSDT", "1.005", DISPOSAL_FILTERS, ops, () => {}, {
+    store,
+    planId: "dust-plan",
+  });
+  const dust = store.inventoryAdjustments("AVAXUSDT");
+  assert.equal(dust.length, 1);
+  assert.equal(dust[0]!.kind, "DUST");
+  assert.equal(Number(dust[0]!.qty), 0.005);
+  store.close();
 });
 
 test("bug fix: a cancel race is always re-verified via queryOrder, never assumed filled from the cancel response alone", async () => {

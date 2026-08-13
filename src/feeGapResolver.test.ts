@@ -5,7 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runManualFeeGapResolution } from "./feeGapResolver.js";
+import { parseSymbolFilters } from "./exchangeFilters.js";
 import { GridStore } from "./state.js";
+
+const FILTERS = parseSymbolFilters({
+  symbol: "BTCUSDT",
+  baseAsset: "BTC",
+  quoteAsset: "USDT",
+  filters: [
+    { filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "1000000", tickSize: "0.01" },
+    { filterType: "LOT_SIZE", minQty: "0.00001", maxQty: "9000", stepSize: "0.00001" },
+    { filterType: "NOTIONAL", minNotional: "5" },
+  ],
+});
 
 function freshStore(): GridStore {
   return new GridStore(join(mkdtempSync(join(tmpdir(), "fee-gap-resolver-")), "test.db"));
@@ -144,5 +156,79 @@ test("manual fee-gap resolution values an unvalued trade and resolves a fatal ga
   }, { dedupeKey: "manual-fatal", feeQuote: 0.004, feeBase: 0 }), true);
   assert.equal(store.feeGaps("OPEN").length, 0);
   assert.equal(store.getOrder("g1_B_L3_unvalued_manual")!.feeQuote, 0.01);
+  store.close();
+});
+
+test("manual deferred SELL resolution uses an imported origin's declared cost basis", async () => {
+  const store = freshStore();
+  const clientOrderId = "manual-imported-sell-deferred";
+  store.recordPendingNew({
+    clientOrderId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 0,
+    level: 0,
+    price: "54000.00",
+    origQty: "0.00020",
+  });
+  store.ackOrder(clientOrderId, 1901);
+  store.applyOrderState({
+    clientOrderId,
+    status: "PARTIALLY_FILLED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.40",
+  });
+  store.recordImportedSellOrigin({
+    clientOrderId,
+    origin: "operator lot A",
+    originalQty: "0.00020",
+    costBasisQuote: 8,
+  });
+  const terminalState = {
+    clientOrderId,
+    status: "FILLED" as const,
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "11.00",
+    exchangeOrderId: 1901,
+  };
+  const gap = store.recordFeeGap({
+    dedupeKey: "manual-imported-sell-gap",
+    symbol: "BTCUSDT",
+    clientOrderId,
+    exchangeOrderId: 1901,
+    tradeId: null,
+    evidenceIdentity: "1901:fee",
+    kind: "missing_trades",
+    severity: "fatal",
+    message: "missing SELL fee",
+    rawPayload: "{}",
+  });
+  store.deferConsequence({
+    dedupeKey: "manual-imported-sell-deferred",
+    clientOrderId,
+    consequenceKind: "SELL_CYCLE",
+    terminalState: JSON.stringify(terminalState),
+    executedQty: terminalState.executedQty,
+    cummulativeQuoteQty: terminalState.cummulativeQuoteQty,
+    buyClientOrderId: null,
+    buyCostSnapshot: "null",
+    gapKeys: [gap.dedupeKey],
+    consequencePayload: JSON.stringify({
+      order: store.getOrder(clientOrderId),
+      filters: FILTERS,
+      environment: "testnet",
+    }),
+  });
+
+  await runManualFeeGapResolution({
+    store,
+    engineMayBeRunning: () => false,
+    confirm: async () => gap.dedupeKey,
+    out: () => {},
+  }, { dedupeKey: gap.dedupeKey, feeQuote: 0.01, feeBase: 0 });
+
+  const cycle = store.allCycles()[0]!;
+  assert.equal(cycle.buyQuote, 8);
+  assert.equal(cycle.buyClientOrderId, "manual:operator lot A");
   store.close();
 });

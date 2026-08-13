@@ -10,7 +10,7 @@ FROM node:24-trixie-slim AS base
 # every golang finding in the image. tini stays: it is C, and it is what makes
 # Node PID 1 handle signals and reap children.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tini \
+    && apt-get install -y --no-install-recommends ca-certificates tini util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 sisyphus \
     && useradd --system --uid 10001 --gid sisyphus --home-dir /var/lib/sisyphus --shell /usr/sbin/nologin sisyphus
@@ -41,7 +41,7 @@ COPY web /opt/sisyphus/web
 COPY gridbot.config.example.json /opt/sisyphus/defaults/gridbot.config.json
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/sisyphus-entrypoint
 
-# The runtime runs `node dist/index.js` and nothing else — npm, npx, corepack
+# The runtime runs the engine under an OS `flock` and nothing else — npm, npx, corepack
 # and yarn are build-time tools that only ship here because the base image
 # carries them. They bring their own bundled dependency tree (tar,
 # brace-expansion, ip-address, undici), which is the entire remaining npm-side

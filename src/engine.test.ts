@@ -65,6 +65,31 @@ class TestGateway implements OrderGateway {
     this.canceled.push(clientOrderId);
     return this.cancelResult;
   }
+
+  queried: string[] = [];
+  tradesQueried: number[] = [];
+  queryResult: ExchangeOrder | null = null;
+  async queryOrder(_symbol: string, clientOrderId: string): Promise<ExchangeOrder | null> {
+    this.queried.push(clientOrderId);
+    if (this.queryResult?.clientOrderId === clientOrderId) return this.queryResult;
+    const placed = this.placed.find((order) => order.clientOrderId === clientOrderId);
+    if (!placed) return null;
+    return {
+      clientOrderId,
+      orderId: 1000 + this.placed.indexOf(placed),
+      symbol: placed.symbol,
+      side: placed.side,
+      price: placed.price,
+      origQty: placed.qty,
+      executedQty: "0",
+      cummulativeQuoteQty: "0",
+      status: this.canceled.includes(clientOrderId) ? "CANCELED" : "NEW",
+    };
+  }
+  async tradesForOrder(_symbol: string, orderId: number) {
+    this.tradesQueried.push(orderId);
+    return [];
+  }
 }
 
 function stubGate(): GateLike & { green: boolean } {
@@ -1263,6 +1288,7 @@ test("duplicate FILLED reports never double-pair or double-count a cycle", async
   await engine.onExecutionReport(fillReport);
   assert.equal(gateway.placed.length, afterFirst, "second identical report must be a no-op");
   assert.equal(store.getOrder(buy.clientOrderId)!.feeQuote, 0.0074, "the trade fee must be applied once");
+  assert.equal(engine.halted, false, "a duplicate terminal BUY report must not halt the engine");
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   const sellFill = report({
@@ -1279,13 +1305,35 @@ test("duplicate FILLED reports never double-pair or double-count a cycle", async
   store.close();
 });
 
-test("unknown executionReport is logged and ignored", async () => {
+test("unknown executionReport persists evidence and quarantines while protective SELLs stay resting", async () => {
   const { engine, gateway, events, store } = build();
   await engine.start(55499, 55501);
   const placedBefore = gateway.placed.length;
+  store.recordPendingNew({
+    clientOrderId: "legacy-protective-sell",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 4,
+    price: "56000.00",
+    origQty: "0.00016",
+  });
+  store.ackOrder("legacy-protective-sell", 700);
+  gateway.queryResult = {
+    clientOrderId: "web_manual_1",
+    orderId: 900,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    price: "1",
+    origQty: "1",
+    status: "FILLED",
+    executedQty: "1",
+    cummulativeQuoteQty: "1",
+  };
   await engine.onExecutionReport(
     report({
       clientOrderId: "web_manual_1",
+      orderId: 900,
       status: "FILLED",
       executedQty: "1",
       cummulativeQuoteQty: "1",
@@ -1294,6 +1342,103 @@ test("unknown executionReport is logged and ignored", async () => {
   assert.equal(gateway.placed.length, placedBefore);
   assert.ok(events.some((e) => e.includes("unknown order web_manual_1")));
   assert.equal(engine.halted, false);
+  assert.equal(engine.quarantined, true);
+  assert.equal(gateway.cancelAllCalls, 0);
+  assert.ok(gateway.canceled.length > 0, "known BUYs are canceled individually");
+  assert.ok(!gateway.canceled.includes("legacy-protective-sell"), "protective SELL remains resting");
+  assert.equal(gateway.queried[0], "web_manual_1");
+  assert.ok(gateway.queried.includes("legacy-protective-sell"));
+  assert.deepEqual(gateway.tradesQueried, [900]);
+  assert.equal(store.unknownExecutionReports().length, 2, "raw and REST-resolved evidence are durable");
+  await engine.onExecutionReport(report({
+    clientOrderId: "web_manual_2",
+    orderId: 901,
+    status: "PARTIALLY_FILLED",
+    executedQty: "0.5",
+    cummulativeQuoteQty: "0.5",
+    eventTime: Date.now() + 1,
+  }));
+  assert.equal(
+    store.unknownExecutionReports().length,
+    3,
+    "every report received after quarantine latches still preserves its raw evidence",
+  );
+  assert.ok(events.some((e) => e.includes("unknown order web_manual_2")));
+  assert.equal(store.activeQuarantine("BTCUSDT")?.active, 1);
+  store.close();
+});
+
+test("unknown-report quarantine queries order and trades for every lifecycle shape, including disappeared fills", async () => {
+  const cases = [
+    { name: "new", status: "NEW", executionType: "NEW", executedQty: "0", queryStatus: "NEW" },
+    { name: "partial", status: "PARTIALLY_FILLED", executionType: "TRADE", executedQty: "0.5", queryStatus: "PARTIALLY_FILLED" },
+    { name: "canceled", status: "CANCELED", executionType: "CANCELED", executedQty: "0", queryStatus: "CANCELED" },
+    { name: "fill-and-disappear", status: "FILLED", executionType: "TRADE", executedQty: "1", queryStatus: null },
+  ] as const;
+  for (const [index, item] of cases.entries()) {
+    const { engine, gateway, store } = build();
+    const clientOrderId = `unknown-${item.name}`;
+    if (item.queryStatus !== null) {
+      gateway.queryResult = {
+        clientOrderId,
+        orderId: 910 + index,
+        symbol: "BTCUSDT",
+        side: "BUY",
+        price: "1",
+        origQty: "1",
+        executedQty: item.executedQty,
+        cummulativeQuoteQty: item.executedQty,
+        status: item.queryStatus,
+      };
+    }
+    await engine.onExecutionReport(report({
+      clientOrderId,
+      orderId: 910 + index,
+      status: item.status,
+      executionType: item.executionType,
+      executedQty: item.executedQty,
+      cummulativeQuoteQty: item.executedQty,
+      tradeId: item.executionType === "TRADE" ? 800 + index : -1,
+    }));
+    assert.equal(engine.quarantined, true, item.name);
+    assert.deepEqual(gateway.queried, [clientOrderId], item.name);
+    assert.deepEqual(gateway.tradesQueried, [910 + index], item.name);
+    assert.equal(store.unknownExecutionReports().length, 2, item.name);
+    store.close();
+  }
+});
+
+test("a live disposal execution report dispatches to the disposal ledger without quarantine", async () => {
+  const { engine, gateway, store } = build();
+  store.recordPendingDisposal({
+    clientOrderId: "rotDstream1",
+    planId: "rotation-live",
+    symbol: "BTCUSDT",
+    qty: "0.00016",
+    price: "56000.00",
+  });
+  gateway.queryResult = {
+    clientOrderId: "rotDstream1",
+    orderId: 812,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    price: "56000.00",
+    origQty: "0.00016",
+    executedQty: "0",
+    cummulativeQuoteQty: "0",
+    status: "NEW",
+  };
+  await engine.onExecutionReport(report({
+    clientOrderId: "rotDstream1",
+    orderId: 812,
+    side: "SELL",
+    executionType: "NEW",
+    status: "NEW",
+    tradeId: -1,
+  }));
+  assert.equal(engine.quarantined, false);
+  assert.equal(store.getDisposal("rotDstream1")?.exchangeOrderId, 812);
+  assert.equal(store.getOrder("rotDstream1"), undefined);
   store.close();
 });
 

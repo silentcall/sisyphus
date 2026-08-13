@@ -291,6 +291,8 @@ npm run rotate     # switch pairs via the crash-safe rotation state machine
                    # (-- --to SYMBOL to override the scan's pick,
                    #  -- --rerange to keep the symbol and re-center the range,
                    #  -- --dispose to authorize maker-only inventory disposal)
+npm run import -- --id CLIENT_ID --confirm IMPORT-BTCUSDT
+                   # explicitly adopt named recovery orders; never adopts all
 npm run lab        # shadow lab: N parameter variants trading the same live
                    # stream in parallel, one DB per variant (see below)
 npm run backtest   # replay historical 1m klines through the same variants
@@ -309,6 +311,24 @@ holds the old pair's orders and inventory, and startup will refuse. `npm run
 rotate` does flatten → reconcile → reconfigure in the right order and survives
 crashes at any step (rerun it to resume). The setup wizard warns if you try the
 config-only route.
+
+**Ownership-ledger migration protocol**: stop the old engine, then verify at
+the OS/process-supervisor level that no engine process remains. Take a
+consistent database backup only after shutdown. Restore that exact database on
+the new deployment, run reconciliation, and refuse promotion if any current
+exchange order is absent from every authorized ledger. Placement may resume
+only after that report is clean and no durable quarantine remains active. Do
+not infer completeness from a later clean open-orders snapshot: a terminal
+unknown order can already have disappeared. Use `npm run import` with repeated
+`--id` flags for the exact orders reviewed, `--sell-origin
+ID,DESCRIPTION,COST_BASIS` for each SELL, and an explicit `--manual-qty`
+inventory/dust adjustment when the account balance cannot otherwise be
+reconstructed. Add `--clear-quarantine` only in the same reviewed recovery
+transaction. The engine, manual rotation, and import commands each acquire and
+hold the same OS lock derived from the resolved database path; a stale
+heartbeat or inherited environment variable is never treated as proof that
+import is safe. Flatten deliberately stays outside this lock so emergency
+cancel-all remains available.
 
 **Autopilot (Stage B)**: with `"autopilotEnabled": true` (requires
 `"pauseBuysOnRangeExit": true`), the engine scans every `scanIntervalHours` and

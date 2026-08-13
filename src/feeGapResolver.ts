@@ -92,10 +92,13 @@ function consequenceFor(
   }
 
   const buy = payload.buy ?? (row.pairClientOrderId ? store.getOrder(row.pairClientOrderId) : undefined);
+  const importedOrigin = store.getImportedSellOrigin(row.clientOrderId);
   const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
-  const unitNotional = hasBuy
-    ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
-    : Number(row.price);
+  const unitNotional = importedOrigin
+    ? importedOrigin.costBasisQuote / Number(importedOrigin.originalQty)
+    : hasBuy
+      ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
+      : Number(row.price);
   const unitFee = hasBuy ? buy.feeQuote / Number(buy.executedQty) : 0;
   const executedQty = Number(state.executedQty);
   const buyQuote = unitNotional * executedQty;
@@ -115,7 +118,7 @@ function consequenceFor(
       generation: row.generation,
       level: row.level,
       qty: state.executedQty,
-      buyClientOrderId: row.pairClientOrderId ?? "unknown",
+      buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
       sellClientOrderId: row.clientOrderId,
       buyQuote,
       sellQuote,

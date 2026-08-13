@@ -186,20 +186,17 @@ test("a geometry patch that would fail startup's live-price margin check is refu
 test("geometry cannot be staged across old SELL inventory or any pending pair", () => {
   const store = freshStore();
   store.setMeta("generation", "2");
-  store.adoptOrder({
+  store.recordPendingNew({
     clientOrderId: "g1_S_L3_old",
-    exchangeOrderId: 42,
     symbol: "LINKUSDT",
     side: "SELL",
     generation: 1,
     level: 3,
     price: "8.40",
     origQty: "1",
-    executedQty: "0",
-    cummulativeQuoteQty: "0",
-    status: "NEW",
     pairClientOrderId: null,
   });
+  store.ackOrder("g1_S_L3_old", 42);
   let r = validateConfigPatch(BASE_RAW, { upperBound: 8.8 }, patchContext({ store }));
   assert.deepEqual(r.errors, [STALE_GEOMETRY_REFUSAL]);
 
@@ -222,20 +219,17 @@ test("geometry cannot be staged across old SELL inventory or any pending pair", 
 test("geometry cannot be staged while a current-generation SELL is resting", () => {
   const store = freshStore();
   store.setMeta("generation", "2");
-  store.adoptOrder({
+  store.recordPendingNew({
     clientOrderId: "g2_S_L3_current",
-    exchangeOrderId: 43,
     symbol: "LINKUSDT",
     side: "SELL",
     generation: 2,
     level: 3,
     price: "8.40",
     origQty: "1",
-    executedQty: "0",
-    cummulativeQuoteQty: "0",
-    status: "NEW",
     pairClientOrderId: null,
   });
+  store.ackOrder("g2_S_L3_current", 43);
 
   const r = validateConfigPatch(BASE_RAW, { upperBound: 8.8 }, patchContext({ store }));
   assert.deepEqual(r.errors, [STALE_GEOMETRY_REFUSAL]);

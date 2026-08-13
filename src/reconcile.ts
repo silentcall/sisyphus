@@ -10,7 +10,6 @@
 // - Fills we missed while down are returned as missedFills so the engine can run
 //   replace-on-fill retroactively. Never guess, never continue past a mismatch.
 
-import { parseClientOrderId } from "./grid.js";
 import {
   GridStore,
   isOpenStatus,
@@ -76,14 +75,15 @@ export interface MissedFill {
 }
 
 export interface ReconcileReport {
-  /** false -> caller must hard-halt with this report in the alert. */
+  /** false -> caller must refuse startup or enter quarantine. */
   ok: boolean;
   adopted: string[];
   synced: string[];
   closedNeverPlaced: string[];
   /** Orders that (partially) filled while we were down; engine pairs them retroactively. */
   missedFills: MissedFill[];
-  ignoredForeign: string[];
+  /** Exchange orders absent from every authorized ledger. Always fatal. */
+  unexplained: string[];
   /** Explicit raw figures that could not be converted/recovered; never a silent zero. */
   feeGaps: string[];
   unresolved: string[];
@@ -125,7 +125,7 @@ export async function reconcile(
     synced: [],
     closedNeverPlaced: [],
     missedFills: [],
-    ignoredForeign: [],
+    unexplained: [],
     feeGaps: [],
     unresolved: [],
   };
@@ -230,7 +230,10 @@ export async function reconcile(
       });
       if (!feeUnvalued && trade.commissionAsset !== null) {
         for (const gap of gapsBefore) {
-          if (gap.tradeId === trade.tradeId && gap.kind === "third_asset_unvalued") {
+          if (
+            gap.tradeId === trade.tradeId &&
+            (gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset")
+          ) {
             resolutions.set(gap.dedupeKey, JSON.stringify({ feeQuote, feeBase }));
           }
         }
@@ -248,7 +251,10 @@ export async function reconcile(
   };
 
   const stagedConsequences: (() => void)[] = [];
+  const stagedRepairs: (() => void)[] = [];
+  const stagedClosedNeverPlaced: string[] = [];
   const stagedSynced: string[] = [];
+  const stagedConsequenceSynced: string[] = [];
   const stagedMissedFills: MissedFill[] = [];
   const stagedDeferredIds = new Set<number>();
   const resolveEvidenceOnly = (clientOrderId: string, result: BackfillResult): void => {
@@ -282,10 +288,13 @@ export async function reconcile(
   } => {
     const withFees = store.getOrder(row.clientOrderId)!;
     const buy = row.pairClientOrderId ? store.getOrder(row.pairClientOrderId) : undefined;
+    const importedOrigin = store.getImportedSellOrigin(row.clientOrderId);
     const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
-    const unitNotional = hasBuy
-      ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
-      : Number(row.price);
+    const unitNotional = importedOrigin
+      ? importedOrigin.costBasisQuote / Number(importedOrigin.originalQty)
+      : hasBuy
+        ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
+        : Number(row.price);
     const unitFee = hasBuy ? buy.feeQuote / Number(buy.executedQty) : 0;
     const executedQty = Number(eo.executedQty);
     const buyQuote = unitNotional * executedQty;
@@ -304,7 +313,7 @@ export async function reconcile(
         generation: row.generation,
         level: row.level,
         qty: eo.executedQty,
-        buyClientOrderId: row.pairClientOrderId ?? "unknown",
+        buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
         sellClientOrderId: row.clientOrderId,
         buyQuote,
         sellQuote,
@@ -333,58 +342,132 @@ export async function reconcile(
   const exchangeOpen = await exchange.openOrders();
   const exchangeOpenById = new Map(exchangeOpen.map((o) => [o.clientOrderId, o]));
 
-  // Pass 1: exchange -> local. Adopt ours, ignore foreign, sync differences.
-  for (const eo of exchangeOpen) {
-    const parsed = parseClientOrderId(eo.clientOrderId);
-    if (!parsed) {
-      report.ignoredForeign.push(eo.clientOrderId);
-      continue;
+  const statusRank: Record<OrderStatus, number> = {
+    PENDING_NEW: 0,
+    NEW: 1,
+    PARTIALLY_FILLED: 2,
+    FILLED: 3,
+    CANCELED: 3,
+    REJECTED: 3,
+    EXPIRED: 3,
+  };
+  const gridScopeMismatch = (local: OrderRow, eo: ExchangeOrder): string[] => {
+    const mismatches: string[] = [];
+    if (local.symbol !== eo.symbol) mismatches.push(`symbol local=${local.symbol} exchange=${eo.symbol}`);
+    if (local.side !== eo.side) mismatches.push(`side local=${local.side} exchange=${eo.side}`);
+    if (local.origQty !== eo.origQty) mismatches.push(`origQty local=${local.origQty} exchange=${eo.origQty}`);
+    if (local.price !== eo.price) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
+    if (local.exchangeOrderId !== null && local.exchangeOrderId !== eo.orderId) {
+      mismatches.push(`orderId local=${local.exchangeOrderId} exchange=${eo.orderId}`);
     }
+    if (Number(eo.executedQty) < Number(local.executedQty)) {
+      mismatches.push(`executedQty regressed local=${local.executedQty} exchange=${eo.executedQty}`);
+    }
+    if (isKnownStatus(eo.status) && statusRank[eo.status] < statusRank[local.status]) {
+      mismatches.push(`status regressed from terminal local=${local.status} exchange=${eo.status}`);
+    }
+    return mismatches;
+  };
+  const disposalScopeMismatch = (
+    local: NonNullable<ReturnType<GridStore["getDisposal"]>>,
+    eo: ExchangeOrder,
+  ): string[] => {
+    const mismatches: string[] = [];
+    if (local.symbol !== eo.symbol) mismatches.push(`symbol local=${local.symbol} exchange=${eo.symbol}`);
+    if (eo.side !== "SELL") mismatches.push(`side local=SELL exchange=${eo.side}`);
+    if (local.qty !== eo.origQty) mismatches.push(`origQty local=${local.qty} exchange=${eo.origQty}`);
+    if (local.price !== eo.price) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
+    if (local.exchangeOrderId !== null && local.exchangeOrderId !== eo.orderId) {
+      mismatches.push(`orderId local=${local.exchangeOrderId} exchange=${eo.orderId}`);
+    }
+    if (Number(eo.executedQty) < Number(local.executedQty)) {
+      mismatches.push(`executedQty regressed local=${local.executedQty} exchange=${eo.executedQty}`);
+    }
+    return mismatches;
+  };
+
+  // Pass 1: exchange -> authorized ledger. Client-id grammar is irrelevant.
+  for (const eo of exchangeOpen) {
     if (!isKnownStatus(eo.status)) {
       report.unresolved.push(
         `${eo.clientOrderId}: exchange returned unknown status ${JSON.stringify(eo.status)}`,
       );
       continue;
     }
-    const local = store.getOrder(eo.clientOrderId);
-    if (!local) {
-      store.adoptOrder({
-        clientOrderId: eo.clientOrderId,
-        exchangeOrderId: eo.orderId,
-        symbol: eo.symbol,
-        side: parsed.side,
-        generation: parsed.generation,
-        level: parsed.level,
-        price: eo.price,
-        origQty: eo.origQty,
-        executedQty: eo.executedQty,
-        cummulativeQuoteQty: eo.cummulativeQuoteQty,
-        status: toRowStatus(eo.status),
-        pairClientOrderId: null,
+    const authorized = store.getAuthorizedOrder(eo.clientOrderId);
+    if (!authorized) {
+      const queried = await exchange.queryOrder(eo.clientOrderId);
+      const resolved = queried ?? eo;
+      // Snapshot membership is not resolution: point-query the order and its
+      // trades even when it currently says NEW (a fill can race this read).
+      const trades = await exchange.tradesForOrder(resolved.symbol, resolved.orderId);
+      const evidenceKey = `reconcile:${resolved.symbol}:${resolved.orderId}:${resolved.status}:${resolved.executedQty}:${resolved.cummulativeQuoteQty}`;
+      store.recordUnknownExecutionReport({
+        dedupeKey: evidenceKey,
+        symbol: resolved.symbol,
+        clientOrderId: resolved.clientOrderId,
+        exchangeOrderId: resolved.orderId,
+        status: resolved.status,
+        rawPayload: JSON.stringify({ snapshot: eo, queried, trades }),
       });
-      if (Number(eo.executedQty) > 0) {
-        resolveEvidenceOnly(eo.clientOrderId, await backfillTrades(eo, eo.clientOrderId));
+      store.activateQuarantine(
+        resolved.symbol,
+        `unexplained exchange order ${resolved.clientOrderId} (${resolved.status})`,
+        evidenceKey,
+      );
+      report.unexplained.push(eo.clientOrderId);
+      continue;
+    }
+    if (authorized.kind === "disposal") {
+      const mismatches = disposalScopeMismatch(authorized.row, eo);
+      if (mismatches.length > 0) {
+        report.unresolved.push(`${eo.clientOrderId}: disposal scope mismatch: ${mismatches.join("; ")}`);
+        continue;
       }
-      report.adopted.push(eo.clientOrderId);
-    } else if (isOpenStatus(local.status)) {
+      const stateDrift =
+        authorized.row.status !== eo.status ||
+        authorized.row.executedQty !== eo.executedQty ||
+        authorized.row.cummulativeQuoteQty !== eo.cummulativeQuoteQty ||
+        authorized.row.exchangeOrderId === null;
+      if (stateDrift) {
+        stagedRepairs.push(() => store.updateDisposal(
+          eo.clientOrderId,
+          eo.status,
+          eo.executedQty,
+          Date.now(),
+          eo.orderId,
+          eo.cummulativeQuoteQty,
+        ));
+        stagedSynced.push(eo.clientOrderId);
+      }
+      continue;
+    }
+    const local = authorized.row;
+    const mismatches = gridScopeMismatch(local, eo);
+    if (mismatches.length > 0) {
+      report.unresolved.push(`${eo.clientOrderId}: grid scope mismatch: ${mismatches.join("; ")}`);
+      continue;
+    }
+    if (isOpenStatus(local.status)) {
       const stateDrift =
         local.status !== eo.status ||
         local.executedQty !== eo.executedQty ||
         local.exchangeOrderId === null;
       const retriableGaps = store.openFeeGapsForOrder(eo.clientOrderId)
-        .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued");
+        .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset");
       if (Number(eo.executedQty) > Number(local.executedQty) || retriableGaps) {
         resolveEvidenceOnly(eo.clientOrderId, await backfillTrades(eo, eo.clientOrderId));
       }
       if (stateDrift) {
-        store.applyOrderState({
+        const status = toRowStatus(eo.status);
+        stagedRepairs.push(() => { store.applyOrderState({
           clientOrderId: eo.clientOrderId,
-          status: toRowStatus(eo.status),
+          status,
           executedQty: eo.executedQty,
           cummulativeQuoteQty: eo.cummulativeQuoteQty,
           exchangeOrderId: eo.orderId,
-        });
-        report.synced.push(eo.clientOrderId);
+        }); });
+        stagedSynced.push(eo.clientOrderId);
       }
     } else {
       report.unresolved.push(
@@ -402,8 +485,8 @@ export async function reconcile(
     if (eo === null) {
       if (row.status === "PENDING_NEW") {
         // Write-ahead row whose REST call never succeeded: safe to close.
-        store.closeOrder(row.clientOrderId, "REJECTED");
-        report.closedNeverPlaced.push(row.clientOrderId);
+        stagedRepairs.push(() => { store.closeOrder(row.clientOrderId, "REJECTED"); });
+        stagedClosedNeverPlaced.push(row.clientOrderId);
       } else {
         report.unresolved.push(
           `${row.clientOrderId}: local ${row.status} but the exchange has no record of it`,
@@ -418,22 +501,28 @@ export async function reconcile(
       );
       continue;
     }
+    const mismatches = gridScopeMismatch(row, eo);
+    if (mismatches.length > 0) {
+      report.unresolved.push(`${row.clientOrderId}: grid scope mismatch: ${mismatches.join("; ")}`);
+      continue;
+    }
 
     if (isOpenStatus(eo.status)) {
       // Race between the openOrders snapshot and now: sync it.
       const retriableGaps = store.openFeeGapsForOrder(row.clientOrderId)
-        .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued");
+        .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset");
       if (Number(eo.executedQty) > Number(row.executedQty) || retriableGaps) {
         resolveEvidenceOnly(row.clientOrderId, await backfillTrades(eo, row.clientOrderId));
       }
-      store.applyOrderState({
+      const status = toRowStatus(eo.status);
+      stagedRepairs.push(() => { store.applyOrderState({
         clientOrderId: row.clientOrderId,
-        status: toRowStatus(eo.status),
+        status,
         executedQty: eo.executedQty,
         cummulativeQuoteQty: eo.cummulativeQuoteQty,
         exchangeOrderId: eo.orderId,
-      });
-      report.synced.push(row.clientOrderId);
+      }); });
+      stagedSynced.push(row.clientOrderId);
       continue;
     }
 
@@ -443,7 +532,7 @@ export async function reconcile(
       .find((candidate) => candidate.clientOrderId === row.clientOrderId);
     let backfill: BackfillResult = { identified: false, resolutions: [] };
     const retriableGaps = store.openFeeGapsForOrder(row.clientOrderId)
-      .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued");
+      .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset");
     if (Number(eo.executedQty) > Number(row.executedQty) || retriableGaps) {
       backfill = await backfillTrades(eo, row.clientOrderId);
       if (!existingDeferred) resolveEvidenceOnly(row.clientOrderId, backfill);
@@ -493,7 +582,7 @@ export async function reconcile(
             store.resolveDeferredConsequence({ id: deferred.id, resolutions, state: finalState, cycle, pending });
           });
         }
-        stagedSynced.push(row.clientOrderId);
+        stagedConsequenceSynced.push(row.clientOrderId);
         if (Number(eo.executedQty) > 0) stagedMissedFills.push({
           clientOrderId: row.clientOrderId,
           side: row.side,
@@ -515,7 +604,7 @@ export async function reconcile(
     } else {
       stagedConsequences.push(() => { store.applyOrderState(finalState); });
     }
-    stagedSynced.push(row.clientOrderId);
+    stagedConsequenceSynced.push(row.clientOrderId);
     if (Number(eo.executedQty) > 0) {
       // Spec Section 2: on CANCELED after partial fill, pair whatever actually filled.
       stagedMissedFills.push({
@@ -530,17 +619,65 @@ export async function reconcile(
     }
   }
 
+  // Disposal rows are a distinct authorized ledger with rotation semantics.
+  for (const row of store.openDisposals(opts.filters.symbol)) {
+    if (exchangeOpenById.has(row.clientOrderId)) continue;
+    const eo = await exchange.queryOrder(row.clientOrderId);
+    if (eo === null) {
+      if (row.status === "PENDING_NEW") {
+        stagedRepairs.push(() => store.updateDisposal(row.clientOrderId, "REJECTED", "0"));
+        stagedClosedNeverPlaced.push(row.clientOrderId);
+      } else {
+        report.unresolved.push(
+          `${row.clientOrderId}: disposal ${row.status} but the exchange has no record of it`,
+        );
+      }
+      continue;
+    }
+    if (!isKnownStatus(eo.status)) {
+      report.unresolved.push(
+        `${row.clientOrderId}: exchange returned unknown status ${JSON.stringify(eo.status)}`,
+      );
+      continue;
+    }
+    const mismatches = disposalScopeMismatch(row, eo);
+    if (mismatches.length > 0) {
+      report.unresolved.push(`${row.clientOrderId}: disposal scope mismatch: ${mismatches.join("; ")}`);
+      continue;
+    }
+    stagedRepairs.push(() => store.updateDisposal(
+      row.clientOrderId,
+      eo.status,
+      eo.executedQty,
+      Date.now(),
+      eo.orderId,
+      eo.cummulativeQuoteQty,
+    ));
+    stagedSynced.push(row.clientOrderId);
+  }
+
   for (const gap of store.feeGaps("OPEN")) noteGap(gap);
   const blockingFatalGap = store.feeGaps("OPEN").some(
     (gap) => gap.severity === "fatal" && !restResolvableGapKeys.has(gap.dedupeKey),
   );
   const blockingDeferred = store.deferredConsequences("PENDING")
     .some((deferred) => !stagedDeferredIds.has(deferred.id));
-  report.ok = report.unresolved.length === 0 && !blockingFatalGap && !blockingDeferred;
+  report.ok =
+    report.unexplained.length === 0 &&
+    report.unresolved.length === 0 &&
+    !blockingFatalGap &&
+    !blockingDeferred;
+  // Exchange-state repairs are evidence, not strategy consequences. They may
+  // commit on a failed report; cycles and inventory obligations may not.
+  store.transaction(() => { for (const apply of stagedRepairs) apply(); });
+  report.synced.push(...stagedSynced);
+  report.closedNeverPlaced.push(...stagedClosedNeverPlaced);
   if (report.ok) {
-    store.transaction(() => { for (const apply of stagedConsequences) apply(); });
-    report.synced.push(...stagedSynced);
+    store.transaction(() => {
+      for (const apply of stagedConsequences) apply();
+    });
     report.missedFills.push(...stagedMissedFills);
+    report.synced.push(...stagedConsequenceSynced);
   }
   return report;
 }
@@ -548,12 +685,12 @@ export async function reconcile(
 /** Human-readable summary for logs/alerts (full diff on halt). */
 export function formatReconcileReport(r: ReconcileReport): string {
   const lines = [
-    `reconcile ${r.ok ? "OK" : "FAILED — HARD HALT REQUIRED"}:`,
+    `reconcile ${r.ok ? "OK" : "FAILED — QUARANTINE/REFUSAL REQUIRED"}:`,
     `  adopted: ${r.adopted.length ? r.adopted.join(", ") : "none"}`,
     `  synced: ${r.synced.length ? r.synced.join(", ") : "none"}`,
     `  closed never-placed: ${r.closedNeverPlaced.length ? r.closedNeverPlaced.join(", ") : "none"}`,
     `  missed fills: ${r.missedFills.length ? r.missedFills.map((m) => `${m.clientOrderId} (${m.executedQty})`).join(", ") : "none"}`,
-    `  foreign ignored: ${r.ignoredForeign.length}`,
+    `  unexplained: ${r.unexplained.length ? r.unexplained.join(", ") : "none"}`,
   ];
   for (const gap of r.feeGaps) lines.push(`  FEE GAP: ${gap}`);
   for (const u of r.unresolved) lines.push(`  UNRESOLVED: ${u}`);

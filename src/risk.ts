@@ -68,8 +68,17 @@ export class RiskMonitor {
     let inventoryBase = 0;
     let costQuote = 0;
     let approximated = 0;
+    const pendingSources = new Set(
+      this.#store.pendingPairs(this.#cfg.symbol).map((pending) => pending.sourceClientOrderId),
+    );
     for (const row of this.#store.openOrders()) {
-      if (row.side !== "SELL") continue;
+      if (row.side === "BUY") {
+        if (Number(row.executedQty) > 0 && !pendingSources.has(row.clientOrderId)) {
+          inventoryBase += Number(row.executedQty) - row.feeBase;
+          costQuote += Number(row.cummulativeQuoteQty) + row.feeQuote;
+        }
+        continue;
+      }
       const remainingQty = Number(row.origQty) - Number(row.executedQty);
       if (!(remainingQty > 0)) continue;
       inventoryBase += remainingQty;

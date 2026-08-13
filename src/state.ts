@@ -70,14 +70,59 @@ export interface FillRow {
 
 export interface DisposalRow {
   clientOrderId: string;
+  exchangeOrderId: number | null;
   planId: string;
   symbol: string;
   qty: string;
   price: string;
   status: string;
   executedQty: string;
+  cummulativeQuoteQty: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export type AuthorizedOrder =
+  | { kind: "grid"; row: OrderRow }
+  | { kind: "disposal"; row: DisposalRow };
+
+export interface QuarantineRow {
+  id: number;
+  symbol: string;
+  reason: string;
+  evidenceKey: string | null;
+  active: number;
+  createdAt: number;
+  clearedAt: number | null;
+}
+
+export interface UnknownExecutionReportRow {
+  id: number;
+  dedupeKey: string;
+  symbol: string;
+  clientOrderId: string;
+  exchangeOrderId: number;
+  status: string;
+  rawPayload: string;
+  createdAt: number;
+}
+
+export interface InventoryAdjustmentRow {
+  id: number;
+  symbol: string;
+  kind: "MANUAL_INVENTORY" | "DUST";
+  qty: string;
+  costBasisQuote: number;
+  note: string;
+  createdAt: number;
+}
+
+export interface ImportedSellOriginRow {
+  clientOrderId: string;
+  origin: string;
+  originalQty: string;
+  costBasisQuote: number;
+  createdAt: number;
 }
 
 /** A replace-on-fill pairing that could not be placed yet (spec: PENDING_PAIR). */
@@ -268,16 +313,62 @@ CREATE INDEX IF NOT EXISTS idx_fills_clientOrderId ON fills (clientOrderId);
 
 CREATE TABLE IF NOT EXISTS disposal_orders (
   clientOrderId TEXT PRIMARY KEY,
+  exchangeOrderId INTEGER,
   planId        TEXT NOT NULL,
   symbol        TEXT NOT NULL,
   qty           TEXT NOT NULL,
   price         TEXT NOT NULL,
   status        TEXT NOT NULL,
   executedQty   TEXT NOT NULL DEFAULT '0',
+  cummulativeQuoteQty TEXT NOT NULL DEFAULT '0',
   createdAt     INTEGER NOT NULL,
   updatedAt     INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_disposal_orders_planId ON disposal_orders (planId);
+
+CREATE TABLE IF NOT EXISTS quarantines (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol      TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  evidenceKey TEXT,
+  active      INTEGER NOT NULL CHECK (active IN (0,1)),
+  createdAt   INTEGER NOT NULL,
+  clearedAt   INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_active_quarantine_symbol
+  ON quarantines(symbol) WHERE active = 1;
+
+CREATE TABLE IF NOT EXISTS unknown_execution_reports (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  dedupeKey       TEXT NOT NULL UNIQUE,
+  symbol          TEXT NOT NULL,
+  clientOrderId   TEXT NOT NULL,
+  exchangeOrderId INTEGER NOT NULL,
+  status          TEXT NOT NULL,
+  rawPayload      TEXT NOT NULL,
+  createdAt       INTEGER NOT NULL
+);
+
+-- A positive adjustment is base inventory whose provenance is explicitly
+-- manual rather than a bot BUY. It is a first-class representation, including
+-- sub-step dust; it is never inferred or auto-cleared by reconciliation.
+CREATE TABLE IF NOT EXISTS inventory_adjustments (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol         TEXT NOT NULL,
+  kind           TEXT NOT NULL CHECK (kind IN ('MANUAL_INVENTORY','DUST')),
+  qty            TEXT NOT NULL,
+  costBasisQuote REAL NOT NULL,
+  note           TEXT NOT NULL,
+  createdAt      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS imported_sell_origins (
+  clientOrderId  TEXT PRIMARY KEY,
+  origin         TEXT NOT NULL,
+  originalQty    TEXT NOT NULL,
+  costBasisQuote REAL NOT NULL,
+  createdAt      INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS cycles (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -437,6 +528,7 @@ CREATE INDEX IF NOT EXISTS idx_web_session_ips_session ON web_session_ips (sessi
  * that actually expires means something is wedged, not merely busy.
  */
 export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+export const REQUIRED_SCHEMA_VERSION = 12;
 
 export class GridStore {
   readonly #db: Database.Database;
@@ -462,6 +554,13 @@ export class GridStore {
     const fillCols = this.#db.prepare(`PRAGMA table_info(fills)`).all() as { name: string }[];
     if (!fillCols.some((c) => c.name === "feeUnvalued")) {
       this.#db.exec(`ALTER TABLE fills ADD COLUMN feeUnvalued INTEGER NOT NULL DEFAULT 0 CHECK (feeUnvalued IN (0,1))`);
+    }
+    const disposalCols = this.#db.prepare(`PRAGMA table_info(disposal_orders)`).all() as { name: string }[];
+    if (!disposalCols.some((c) => c.name === "exchangeOrderId")) {
+      this.#db.exec(`ALTER TABLE disposal_orders ADD COLUMN exchangeOrderId INTEGER`);
+    }
+    if (!disposalCols.some((c) => c.name === "cummulativeQuoteQty")) {
+      this.#db.exec(`ALTER TABLE disposal_orders ADD COLUMN cummulativeQuoteQty TEXT NOT NULL DEFAULT '0'`);
     }
     const pendingPairCols = this.#db.prepare(`PRAGMA table_info(pending_pairs)`).all() as {
       name: string;
@@ -527,6 +626,16 @@ export class GridStore {
       throw new Error(`database migration refused: ${duplicateDeferral.n} pending deferred consequences share order ${duplicateDeferral.clientOrderId}`);
     }
     this.#db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_deferred_pending_order ON deferred_consequences (clientOrderId) WHERE status = 'PENDING'`);
+    const collision = this.#db
+      .prepare(
+        `SELECT o.clientOrderId FROM orders o JOIN disposal_orders d USING (clientOrderId) LIMIT 1`,
+      )
+      .get() as { clientOrderId: string } | undefined;
+    if (collision) {
+      throw new Error(
+        `database migration refused: clientOrderId ${collision.clientOrderId} exists in both authorized ledgers`,
+      );
+    }
     const bankCols = this.#db.prepare(`PRAGMA table_info(bank)`).all() as { name: string }[];
     if (!bankCols.some((c) => c.name === "environment")) {
       this.#db.exec(`ALTER TABLE bank ADD COLUMN environment TEXT NOT NULL DEFAULT 'unknown'`);
@@ -535,6 +644,7 @@ export class GridStore {
       `INSERT OR IGNORE INTO web_session_ips (sessionId, ip, firstSeenAt)
        SELECT id, ip, createdAt FROM web_sessions`,
     );
+    this.setMeta("schemaVersion", String(REQUIRED_SCHEMA_VERSION));
   }
 
   close(): void {
@@ -571,6 +681,9 @@ export class GridStore {
     pairClientOrderId?: string | null;
     now?: number;
   }): void {
+    if (this.getDisposal(o.clientOrderId)) {
+      throw new Error(`authorized-ledger collision for ${o.clientOrderId}: already in disposal ledger`);
+    }
     const now = o.now ?? Date.now();
     this.#db
       .prepare(
@@ -650,7 +763,7 @@ export class GridStore {
       if (order?.pairClientOrderId === null) {
         return this.addPendingPair(pending);
       }
-      this.#assertEquivalentPendingPair(pending);
+      this.#assertEquivalentOrSettledPendingPair(pending);
       return false;
     })();
   }
@@ -674,7 +787,7 @@ export class GridStore {
       if (!inserted) {
         this.#assertEquivalentCycle(cycle);
         if (pending) {
-          this.#assertEquivalentPendingPair(pending);
+          this.#assertEquivalentOrSettledPendingPair(pending);
         } else if (this.#db.prepare(`SELECT 1 FROM pending_pairs WHERE sourceClientOrderId = ?`).get(r.clientOrderId)) {
           throw new Error(`non-equivalent inventory obligation already exists for ${r.clientOrderId}`);
         }
@@ -748,6 +861,9 @@ export class GridStore {
     price: string;
     now?: number;
   }): void {
+    if (this.getOrder(d.clientOrderId)) {
+      throw new Error(`authorized-ledger collision for ${d.clientOrderId}: already in grid ledger`);
+    }
     const now = d.now ?? Date.now();
     this.#db
       .prepare(
@@ -758,12 +874,57 @@ export class GridStore {
       .run(d.clientOrderId, d.planId, d.symbol, d.qty, d.price, now, now);
   }
 
-  updateDisposal(clientOrderId: string, status: string, executedQty: string, now = Date.now()): void {
+  updateDisposal(
+    clientOrderId: string,
+    status: string,
+    executedQty: string,
+    now = Date.now(),
+    exchangeOrderId?: number,
+    cummulativeQuoteQty?: string,
+  ): void {
     this.#db
       .prepare(
-        `UPDATE disposal_orders SET status = ?, executedQty = ?, updatedAt = ? WHERE clientOrderId = ?`,
+        `UPDATE disposal_orders SET status = ?, executedQty = ?, updatedAt = ?,
+           exchangeOrderId = COALESCE(?, exchangeOrderId),
+           cummulativeQuoteQty = COALESCE(?, cummulativeQuoteQty)
+         WHERE clientOrderId = ?`,
       )
-      .run(status, executedQty, now, clientOrderId);
+      .run(status, executedQty, now, exchangeOrderId ?? null, cummulativeQuoteQty ?? null, clientOrderId);
+  }
+
+  getDisposal(clientOrderId: string): DisposalRow | undefined {
+    return this.#db.prepare(`SELECT * FROM disposal_orders WHERE clientOrderId = ?`).get(clientOrderId) as
+      | DisposalRow
+      | undefined;
+  }
+
+  openDisposals(symbol?: string): DisposalRow[] {
+    if (symbol !== undefined) {
+      return this.#db
+        .prepare(
+          `SELECT * FROM disposal_orders
+           WHERE symbol = ? AND status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED')
+           ORDER BY createdAt`,
+        )
+        .all(symbol) as DisposalRow[];
+    }
+    return this.#db
+      .prepare(
+        `SELECT * FROM disposal_orders WHERE status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED') ORDER BY createdAt`,
+      )
+      .all() as DisposalRow[];
+  }
+
+  /** Authorized ownership lookup. A collision is corruption, never precedence. */
+  getAuthorizedOrder(clientOrderId: string): AuthorizedOrder | undefined {
+    const grid = this.getOrder(clientOrderId);
+    const disposal = this.getDisposal(clientOrderId);
+    if (grid && disposal) {
+      throw new Error(`authorized-ledger collision for ${clientOrderId}`);
+    }
+    if (grid) return { kind: "grid", row: grid };
+    if (disposal) return { kind: "disposal", row: disposal };
+    return undefined;
   }
 
   disposalsForPlan(planId: string): DisposalRow[] {
@@ -801,6 +962,9 @@ export class GridStore {
 
   /** Reconciliation: an exchange order matching our ID scheme that we have no row for. */
   adoptOrder(o: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt"> & { now?: number }): void {
+    if (this.getDisposal(o.clientOrderId)) {
+      throw new Error(`authorized-ledger collision for ${o.clientOrderId}: already in disposal ledger`);
+    }
     const now = o.now ?? Date.now();
     this.#db
       .prepare(
@@ -985,6 +1149,56 @@ export class GridStore {
     }
   }
 
+  #assertEquivalentOrSettledPendingPair(expected: PendingPairInput): void {
+    const source = expected.sourceClientOrderId ?? expected.originClientOrderId;
+    const actual = this.#db
+      .prepare(`SELECT * FROM pending_pairs WHERE sourceClientOrderId = ?`)
+      .get(source) as PendingPairRow | undefined;
+    if (actual) {
+      const sameIdentity =
+        actual.sourceClientOrderId === source &&
+        actual.originClientOrderId === expected.originClientOrderId &&
+        actual.symbol === expected.symbol && actual.side === expected.side &&
+        actual.level === expected.level && actual.generation === expected.generation;
+      const exact = sameIdentity && actual.qty === expected.qty &&
+        actual.dustQty === (expected.dustQty ?? "0") &&
+        actual.replacementClientOrderId === (expected.replacementClientOrderId ?? null) &&
+        actual.costBasisQuote === expected.costBasisQuote;
+      if (exact) return;
+
+      const total = Number(expected.qty) + Number(expected.dustQty ?? "0");
+      const settledCost = total > 0
+        ? expected.costBasisQuote * Number(expected.dustQty ?? "0") / total
+        : 0;
+      const settledDust = sameIdentity && actual.qty === "0" &&
+        actual.dustQty === (expected.dustQty ?? "0") &&
+        actual.replacementClientOrderId === null &&
+        Math.abs(actual.costBasisQuote - settledCost) <= Number.EPSILON * Math.max(1, settledCost);
+      if (settledDust && this.#equivalentReplacementFor(expected)) return;
+      throw new Error(`non-equivalent inventory obligation already exists for ${source}`);
+    }
+    if (this.#equivalentReplacementFor(expected)) return;
+    throw new Error(`non-equivalent inventory obligation already exists for ${source}`);
+  }
+
+  #equivalentReplacementFor(expected: PendingPairInput): boolean {
+    const replacement = this.#db.prepare(
+      `SELECT * FROM orders
+       WHERE pairClientOrderId = ? AND symbol = ? AND side = ? AND level = ?
+         AND generation = ? AND origQty = ?
+       ORDER BY createdAt LIMIT 1`,
+    ).get(
+      expected.originClientOrderId,
+      expected.symbol,
+      expected.side,
+      expected.level,
+      expected.generation,
+      expected.qty,
+    ) as OrderRow | undefined;
+    return replacement !== undefined &&
+      replacement.pairClientOrderId === expected.originClientOrderId;
+  }
+
   // ---- fee-integrity evidence and deferred consequences ------------------
 
   recordFeeGap(g: FeeGapInput): FeeGapRow {
@@ -1089,7 +1303,7 @@ export class GridStore {
           `UPDATE pending_pairs
            SET costBasisQuote = costBasisQuote +
              (? * (CAST(qty AS REAL) + CAST(dustQty AS REAL)) / ?)
-           WHERE originClientOrderId = ?`,
+           WHERE sourceClientOrderId = ?`,
         ).run(quoteDelta, Number(buy.executedQty), gap.clientOrderId);
       }
       this.#db.prepare(
@@ -1278,6 +1492,197 @@ export class GridStore {
     return this.#db
       .prepare(`SELECT * FROM cycles WHERE unvalued = 1${clause} ORDER BY closedAt`)
       .all(...params) as CycleRow[];
+  }
+
+  // ---- ownership-integrity evidence / quarantine -------------------------
+
+  recordUnknownExecutionReport(input: {
+    dedupeKey: string;
+    symbol: string;
+    clientOrderId: string;
+    exchangeOrderId: number;
+    status: string;
+    rawPayload: string;
+    now?: number;
+  }): UnknownExecutionReportRow {
+    this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO unknown_execution_reports
+           (dedupeKey, symbol, clientOrderId, exchangeOrderId, status, rawPayload, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.dedupeKey,
+        input.symbol,
+        input.clientOrderId,
+        input.exchangeOrderId,
+        input.status,
+        input.rawPayload,
+        input.now ?? Date.now(),
+      );
+    return this.#db
+      .prepare(`SELECT * FROM unknown_execution_reports WHERE dedupeKey = ?`)
+      .get(input.dedupeKey) as UnknownExecutionReportRow;
+  }
+
+  unknownExecutionReports(): UnknownExecutionReportRow[] {
+    return this.#db.prepare(`SELECT * FROM unknown_execution_reports ORDER BY id`).all() as
+      UnknownExecutionReportRow[];
+  }
+
+  activateQuarantine(symbol: string, reason: string, evidenceKey?: string, now = Date.now()): QuarantineRow {
+    return this.#db.transaction(() => {
+      const current = this.activeQuarantine(symbol);
+      if (current) return current;
+      this.#db
+        .prepare(
+          `INSERT INTO quarantines (symbol, reason, evidenceKey, active, createdAt)
+           VALUES (?, ?, ?, 1, ?)`,
+        )
+        .run(symbol, reason, evidenceKey ?? null, now);
+      return this.activeQuarantine(symbol)!;
+    })();
+  }
+
+  activeQuarantine(symbol?: string): QuarantineRow | undefined {
+    return (symbol === undefined
+      ? this.#db.prepare(`SELECT * FROM quarantines WHERE active = 1 ORDER BY id DESC LIMIT 1`).get()
+      : this.#db.prepare(`SELECT * FROM quarantines WHERE active = 1 AND symbol = ? ORDER BY id DESC LIMIT 1`).get(symbol)) as
+      | QuarantineRow
+      | undefined;
+  }
+
+  /** Operator recovery only: callers perform import/resolution in this transaction. */
+  clearQuarantineWith<T>(symbol: string, recovery: () => T, now = Date.now()): T {
+    return this.#db.transaction(() => {
+      const active = this.activeQuarantine(symbol);
+      if (!active) throw new Error(`${symbol}: no active quarantine to clear`);
+      const result = recovery();
+      this.#db
+        .prepare(`UPDATE quarantines SET active = 0, clearedAt = ? WHERE id = ? AND active = 1`)
+        .run(now, active.id);
+      return result;
+    })();
+  }
+
+  recordInventoryAdjustment(input: {
+    symbol: string;
+    kind: "MANUAL_INVENTORY" | "DUST";
+    qty: string;
+    costBasisQuote: number;
+    note: string;
+    now?: number;
+  }): InventoryAdjustmentRow {
+    if (!(Number(input.qty) >= 0) || !Number.isFinite(input.costBasisQuote) || input.costBasisQuote < 0) {
+      throw new Error("inventory adjustment requires non-negative quantity and cost basis");
+    }
+    const result = this.#db
+      .prepare(
+        `INSERT INTO inventory_adjustments (symbol, kind, qty, costBasisQuote, note, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.symbol, input.kind, input.qty, input.costBasisQuote, input.note, input.now ?? Date.now());
+    return this.#db.prepare(`SELECT * FROM inventory_adjustments WHERE id = ?`).get(result.lastInsertRowid) as
+      InventoryAdjustmentRow;
+  }
+
+  inventoryAdjustments(symbol: string): InventoryAdjustmentRow[] {
+    return this.#db
+      .prepare(`SELECT * FROM inventory_adjustments WHERE symbol = ? ORDER BY id`)
+      .all(symbol) as InventoryAdjustmentRow[];
+  }
+
+  /** Current base represented exactly once as a resting SELL, pending SELL
+   * obligation/dust, live disposal, or explicit manual adjustment. */
+  representedBaseQty(symbol: string): number {
+    const grid = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(origQty AS REAL) - CAST(executedQty AS REAL)), 0) AS qty
+         FROM orders
+         WHERE symbol = ? AND side = 'SELL' AND status IN ('NEW','PARTIALLY_FILLED')`,
+      )
+      .get(symbol) as { qty: number };
+    const openBuy = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(executedQty AS REAL) - feeBase), 0) AS qty
+         FROM orders
+         WHERE symbol = ? AND side = 'BUY' AND status = 'PARTIALLY_FILLED'
+           AND NOT EXISTS (
+             SELECT 1 FROM pending_pairs
+             WHERE pending_pairs.sourceClientOrderId = orders.clientOrderId
+           )`,
+      )
+      .get(symbol) as { qty: number };
+    const pending = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(
+           CASE WHEN EXISTS (
+             SELECT 1 FROM orders replacement
+             WHERE replacement.clientOrderId = pending_pairs.replacementClientOrderId
+               AND replacement.status IN ('NEW','PARTIALLY_FILLED')
+           ) THEN 0 ELSE CAST(qty AS REAL) END
+           + CAST(dustQty AS REAL)
+         ), 0) AS qty
+         FROM pending_pairs WHERE symbol = ? AND side = 'SELL'`,
+      )
+      .get(symbol) as { qty: number };
+    const disposal = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(qty AS REAL) - CAST(executedQty AS REAL)), 0) AS qty
+         FROM disposal_orders
+         WHERE symbol = ? AND status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED')`,
+      )
+      .get(symbol) as { qty: number };
+    const manual = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(qty AS REAL)), 0) AS qty
+         FROM inventory_adjustments WHERE symbol = ?`,
+      )
+      .get(symbol) as { qty: number };
+    return grid.qty + openBuy.qty + pending.qty + disposal.qty + manual.qty;
+  }
+
+  recordImportedSellOrigin(input: {
+    clientOrderId: string;
+    origin: string;
+    originalQty: string;
+    costBasisQuote: number;
+    now?: number;
+  }): void {
+    this.#db
+      .prepare(
+        `INSERT INTO imported_sell_origins
+           (clientOrderId, origin, originalQty, costBasisQuote, createdAt)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.clientOrderId,
+        input.origin,
+        input.originalQty,
+        input.costBasisQuote,
+        input.now ?? Date.now(),
+      );
+  }
+
+  getImportedSellOrigin(clientOrderId: string): ImportedSellOriginRow | undefined {
+    return this.#db
+      .prepare(`SELECT * FROM imported_sell_origins WHERE clientOrderId = ?`)
+      .get(clientOrderId) as ImportedSellOriginRow | undefined;
+  }
+
+  /** Hold a SQLite write lock across the operator import workflow. */
+  beginExclusive(): () => void {
+    this.#db.exec("BEGIN EXCLUSIVE");
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.#db.exec("COMMIT");
+    };
+  }
+
+  rollbackExclusive(): void {
+    if (this.#db.inTransaction) this.#db.exec("ROLLBACK");
   }
 
   // ---- meta / events ----

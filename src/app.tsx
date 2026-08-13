@@ -242,7 +242,10 @@ function runChild(scriptRelativeToDist: string): Promise<number> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--env-file-if-exists=.env", script], { stdio: "inherit" });
     child.on("exit", (code) => resolve(code ?? 0));
-    child.on("error", () => resolve(1));
+    child.on("error", (error) => {
+      console.error(`could not start ${scriptRelativeToDist}: ${error.message}`);
+      resolve(1);
+    });
   });
 }
 

@@ -28,9 +28,9 @@ import {
 import { buildClientOrderId, computeGridLevels, makeOrderIdSuffix, type OrderSide } from "./grid.js";
 import type { GateStatus, Candle } from "./regime.js";
 import type { RiskMonitor } from "./risk.js";
-import { ledgerEnvironment, type GridStore, type OrderRow } from "./state.js";
+import { isOpenStatus, ledgerEnvironment, type GridStore, type OrderRow } from "./state.js";
 import type { ExecutionReport } from "./binanceWs.js";
-import type { MissedFill } from "./reconcile.js";
+import { reconcile, type ExchangeOrder, type ExchangeTrade, type MissedFill } from "./reconcile.js";
 import type { FeeRateSource } from "./feeConverter.js";
 
 /** Thrown by gateways when LIMIT_MAKER would immediately match (Binance -2010). */
@@ -54,6 +54,9 @@ export interface OrderGateway {
   cancelAllOpen(symbol: string): Promise<number>;
   /** Cancel one order; "gone" = the exchange no longer knows it (filled/canceled). */
   cancelOrder(symbol: string, clientOrderId: string): Promise<"canceled" | "gone">;
+  /** Point lookup is required for cancellation races and unknown-report evidence. */
+  queryOrder(symbol: string, clientOrderId: string): Promise<ExchangeOrder | null>;
+  tradesForOrder(symbol: string, orderId: number): Promise<ExchangeTrade[]>;
 }
 
 /** What the engine needs from the regime gate (RegimeGate satisfies this). */
@@ -101,6 +104,8 @@ export class Engine {
   #haltReason: string | null = null;
   #haltCleanup: Promise<void> | null = null;
   #haltCleanupPending = false;
+  #quarantined = false;
+  #quarantineReason: string | null = null;
   readonly #buyPauseReasons = new Map<string, string>();
   /** True while the user-data stream is disconnected: a fill during this gap
    *  would be invisible, so no NEW risk-adding order may be placed until a
@@ -136,6 +141,12 @@ export class Engine {
     if (deps.store.hasFeeIntegrityIssues()) {
       this.#buyPauseReasons.set("fee-integrity", "fee integrity: unresolved fee evidence");
     }
+    const activeQuarantine = deps.store.activeQuarantine(deps.config.symbol);
+    if (activeQuarantine) {
+      this.#quarantined = true;
+      this.#quarantineReason = activeQuarantine.reason;
+      this.#acceptingWork = false;
+    }
     this.levels = computeGridLevels(
       deps.config.lowerBound,
       deps.config.upperBound,
@@ -154,6 +165,14 @@ export class Engine {
 
   get haltCleanupPending(): boolean {
     return this.#haltCleanupPending;
+  }
+
+  get quarantined(): boolean {
+    return this.#quarantined;
+  }
+
+  get quarantineReason(): string | null {
+    return this.#quarantineReason;
   }
 
   get buysPaused(): string | null {
@@ -175,9 +194,111 @@ export class Engine {
   #enqueue(work: () => Promise<void>): Promise<void> {
     if (!this.#acceptingWork) return Promise.resolve();
     this.#queue = this.#queue.then(work).catch(async (e: unknown) => {
+      if (this.#quarantined) {
+        const message = `quarantine cleanup/queued work failed: ${(e as Error).message}`;
+        this.#d.store.addEvent("quarantine", message, this.#d.nowFn());
+        this.#d.alert(`QUARANTINE: ${message}`);
+        return;
+      }
       await this.haltNow(`engine error: ${(e as Error).message}`);
     });
     return this.#queue;
+  }
+
+  /** Latch synchronously; privileged cleanup is appended despite closed admission. */
+  quarantineNow(reason: string, report?: ExecutionReport): Promise<void> {
+    let evidenceKey: string | undefined;
+    if (report) {
+      evidenceKey = this.#unknownReportKey(report);
+      this.#d.store.recordUnknownExecutionReport({
+        dedupeKey: evidenceKey,
+        symbol: report.symbol,
+        clientOrderId: report.clientOrderId,
+        exchangeOrderId: report.orderId,
+        status: report.status,
+        rawPayload: JSON.stringify(report),
+        now: this.#d.nowFn(),
+      });
+      if (this.#quarantined) this.#d.onEvent("quarantine", reason);
+    }
+    if (!this.#quarantined) {
+      this.#quarantined = true;
+      this.#quarantineReason = reason;
+      this.#acceptingWork = false;
+      this.#d.store.activateQuarantine(this.#d.config.symbol, reason, evidenceKey, this.#d.nowFn());
+      this.#d.onEvent("quarantine", reason);
+      this.#d.alert(`QUARANTINE: ${reason}`);
+      // Do not use ordinary admission: it is intentionally closed above.
+      this.#queue = this.#queue.then(() => this.#quarantineCleanup(report)).catch((e: unknown) => {
+        const message = `privileged cleanup failed: ${(e as Error).message}`;
+        this.#d.store.addEvent("quarantine", message, this.#d.nowFn());
+        this.#d.alert(`QUARANTINE cleanup FAILED: ${message}`);
+      });
+    }
+    return this.#queue;
+  }
+
+  #unknownReportKey(r: ExecutionReport): string {
+    return `execution:${r.symbol}:${r.orderId}:${r.clientOrderId}:${r.executionType}:${r.status}:${r.executedQty}:${r.cummulativeQuoteQty}:${r.tradeId}:${r.eventTime}`;
+  }
+
+  async #quarantineCleanup(trigger?: ExecutionReport): Promise<void> {
+    if (trigger) {
+      const queried = await this.#d.gateway.queryOrder(trigger.symbol, trigger.clientOrderId);
+      const orderId = queried?.orderId ?? trigger.orderId;
+      const trades = await this.#d.gateway.tradesForOrder(trigger.symbol, orderId);
+      this.#d.store.recordUnknownExecutionReport({
+        dedupeKey: `resolved:${this.#unknownReportKey(trigger)}`,
+        symbol: trigger.symbol,
+        clientOrderId: trigger.clientOrderId,
+        exchangeOrderId: orderId,
+        status: queried?.status ?? trigger.status,
+        rawPayload: JSON.stringify({ report: trigger, queried, trades }),
+        now: this.#d.nowFn(),
+      });
+    }
+
+    const queriedKnown = new Map<string, ExchangeOrder | null>();
+    for (const row of this.#d.store.openOrders()) {
+      if (row.side !== "BUY") continue; // protective SELLs remain resting
+      try {
+        await this.#d.gateway.cancelOrder(row.symbol, row.clientOrderId);
+      } catch (e) {
+        this.#d.onEvent(
+          "quarantine",
+          `${row.clientOrderId}: cancel outcome unknown (${(e as Error).message}); querying exchange truth`,
+        );
+      }
+      // A cancel acknowledgement is not settlement: it can race a fill.
+      queriedKnown.set(
+        row.clientOrderId,
+        await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId),
+      );
+    }
+    if (queriedKnown.size === 0) return;
+    const open = [...queriedKnown.values()].filter(
+      (o): o is ExchangeOrder => o !== null && isOpenStatus(o.status),
+    );
+    const result = await reconcile(
+      this.#d.store,
+      {
+        openOrders: async () => open,
+        queryOrder: async (clientOrderId) =>
+          queriedKnown.has(clientOrderId)
+            ? queriedKnown.get(clientOrderId) ?? null
+            : this.#d.gateway.queryOrder(this.#d.config.symbol, clientOrderId),
+        tradesForOrder: (symbol, orderId) => this.#d.gateway.tradesForOrder(symbol, orderId),
+      },
+      {
+        filters: this.#d.filters,
+        environment: ledgerEnvironment(this.#d.config),
+        quoteAsset: this.#d.filters.quoteAsset,
+        feeRates: this.#feeRates,
+      },
+    );
+    if (!result.ok) {
+      this.#d.onEvent("quarantine", `known-BUY settlement remains unresolved: ${result.unresolved.join("; ")}`);
+    }
   }
 
   // ---- lifecycle -----------------------------------------------------------
@@ -367,15 +488,44 @@ export class Engine {
   // ---- fills ---------------------------------------------------------------
 
   onExecutionReport(r: ExecutionReport): Promise<void> {
-    return this.#enqueue(async () => {
-      if (r.symbol !== this.#d.config.symbol) return;
-      if (!this.#d.store.getOrder(r.clientOrderId)) {
-        this.#d.onEvent(
-          "warn",
-          `executionReport for unknown order ${r.clientOrderId} (${r.status}) — ignored`,
+    if (r.symbol !== this.#d.config.symbol) return Promise.resolve();
+    let authorized: ReturnType<GridStore["getAuthorizedOrder"]>;
+    try {
+      authorized = this.#d.store.getAuthorizedOrder(r.clientOrderId);
+    } catch (e) {
+      return this.quarantineNow(`authorized-ledger collision for ${r.clientOrderId}: ${(e as Error).message}`, r);
+    }
+    if (!authorized) {
+      return this.quarantineNow(
+        `executionReport for unknown order ${r.clientOrderId} (${r.status})`,
+        r,
+      );
+    }
+    if (authorized.kind === "disposal") {
+      return this.#enqueue(async () => {
+        const queried = await this.#d.gateway.queryOrder(r.symbol, r.clientOrderId);
+        if (
+          queried === null ||
+          queried.symbol !== authorized.row.symbol ||
+          queried.side !== "SELL" ||
+          queried.origQty !== authorized.row.qty ||
+          queried.price !== authorized.row.price ||
+          (authorized.row.exchangeOrderId !== null && queried.orderId !== authorized.row.exchangeOrderId)
+        ) {
+          void this.quarantineNow(`disposal scope mismatch for ${r.clientOrderId}`, r);
+          return;
+        }
+        this.#d.store.updateDisposal(
+          r.clientOrderId,
+          queried.status,
+          queried.executedQty,
+          this.#d.nowFn(),
+          queried.orderId,
+          queried.cummulativeQuoteQty,
         );
-        return;
-      }
+      });
+    }
+    return this.#enqueue(async () => {
       if (r.executionType === "TRADE") {
         this.#checkFeeAsset(r);
         if (!Number.isSafeInteger(r.tradeId) || r.tradeId < 0) {
@@ -532,10 +682,13 @@ export class Engine {
   ): boolean {
     const alreadyRecorded = this.#d.store.cycleExistsForSell(row.clientOrderId);
     const buy = row.pairClientOrderId ? this.#d.store.getOrder(row.pairClientOrderId) : undefined;
+    const importedOrigin = this.#d.store.getImportedSellOrigin(row.clientOrderId);
     const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
-    const unitNotional = hasBuy
-      ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
-      : Number(row.price);
+    const unitNotional = importedOrigin
+      ? importedOrigin.costBasisQuote / Number(importedOrigin.originalQty)
+      : hasBuy
+        ? Number(buy.cummulativeQuoteQty) / Number(buy.executedQty)
+        : Number(row.price);
     const unitFee = hasBuy ? buy.feeQuote / Number(buy.executedQty) : 0;
     const executedQty = Number(state.executedQty);
     const buyQuote = unitNotional * executedQty;
@@ -570,7 +723,7 @@ export class Engine {
         generation: row.generation,
         level: row.level,
         qty: state.executedQty,
-        buyClientOrderId: row.pairClientOrderId ?? "unknown",
+        buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
         sellClientOrderId: row.clientOrderId,
         buyQuote,
         sellQuote,
@@ -686,13 +839,16 @@ export class Engine {
       return;
     }
     const buy = row.pairClientOrderId ? this.#d.store.getOrder(row.pairClientOrderId) : undefined;
+    const importedOrigin = this.#d.store.getImportedSellOrigin(row.clientOrderId);
     // Per-unit cost from the IMMUTABLE original buy (terminal before any SELL
     // is ever paired): safe to reuse across any number of replacement sells
     // for the same lot's remainder, never re-inflated to the buy's full size.
     const hasBuy = buy !== undefined && Number(buy.executedQty) > 0;
-    const unitNotional = hasBuy
-      ? Number(buy!.cummulativeQuoteQty) / Number(buy!.executedQty)
-      : Number(row.price);
+    const unitNotional = importedOrigin
+      ? importedOrigin.costBasisQuote / Number(importedOrigin.originalQty)
+      : hasBuy
+        ? Number(buy!.cummulativeQuoteQty) / Number(buy!.executedQty)
+        : Number(row.price);
     const unitFee = hasBuy ? buy!.feeQuote / Number(buy!.executedQty) : 0;
 
     const executedQty = Number(row.executedQty);
@@ -707,7 +863,7 @@ export class Engine {
       generation: row.generation,
       level: row.level,
       qty: row.executedQty,
-      buyClientOrderId: row.pairClientOrderId ?? "unknown",
+      buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
       sellClientOrderId: row.clientOrderId,
       buyQuote,
       sellQuote,
@@ -895,6 +1051,9 @@ export class Engine {
       if (pendingId !== undefined) this.#d.store.setPendingPairReplacement(pendingId, clientOrderId);
     });
     try {
+      // Quarantine may have latched while this work was preparing its durable
+      // write-ahead row. The REST boundary is the final admission check.
+      if (this.#quarantined) return "halted";
       const res = await this.#d.gateway.placeLimitMaker({
         symbol: this.#d.config.symbol,
         side,

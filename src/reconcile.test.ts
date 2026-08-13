@@ -90,31 +90,91 @@ const BASE = {
   origQty: "0.00016",
 };
 
-test("adopts exchange orders matching our scheme that the DB never saw", async () => {
+test("an exchange order matching our scheme with no authorized row fails and is not adopted", async () => {
   const store = freshStore();
   const report = await reconcile(
     store,
     fixtureExchange([exchangeOrder({ clientOrderId: "g1_B_L3_lost1", orderId: 55 })]),
   );
-  assert.equal(report.ok, true);
-  assert.deepEqual(report.adopted, ["g1_B_L3_lost1"]);
-  const row = store.getOrder("g1_B_L3_lost1");
-  assert.ok(row);
-  assert.equal(row.status, "NEW");
-  assert.equal(row.exchangeOrderId, 55);
-  assert.equal(row.level, 3);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.unexplained, ["g1_B_L3_lost1"]);
+  assert.equal(store.getOrder("g1_B_L3_lost1"), undefined);
   store.close();
 });
 
-test("foreign clientOrderIds are ignored, never adopted", async () => {
+test("a non-parsing foreign clientOrderId is equally unexplained and fatal", async () => {
   const store = freshStore();
   const report = await reconcile(
     store,
     fixtureExchange([exchangeOrder({ clientOrderId: "web_manual_trade_1" })]),
   );
-  assert.equal(report.ok, true);
-  assert.deepEqual(report.ignoredForeign, ["web_manual_trade_1"]);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.unexplained, ["web_manual_trade_1"]);
   assert.equal(store.getOrder("web_manual_trade_1"), undefined);
+  store.close();
+});
+
+test("a live rotation disposal is authorized and dispatched to its own ledger", async () => {
+  const store = freshStore();
+  store.recordPendingDisposal({
+    clientOrderId: "rotDlive1",
+    planId: "rotation-1",
+    symbol: "BTCUSDT",
+    qty: "0.00016",
+    price: "53000.00",
+    now: 1,
+  });
+  const report = await reconcile(
+    store,
+    fixtureExchange([
+      exchangeOrder({
+        clientOrderId: "rotDlive1",
+        orderId: 991,
+        side: "SELL",
+        origQty: "0.00016",
+      }),
+    ]),
+  );
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.unexplained, []);
+  assert.equal(store.getAuthorizedOrder("rotDlive1")?.kind, "disposal");
+  assert.equal(store.getDisposal("rotDlive1")?.status, "NEW");
+  store.close();
+});
+
+test("an authorized grid row with an old-grammar id is managed normally", async () => {
+  const store = freshStore();
+  store.recordPendingNew({ ...BASE, clientOrderId: "legacy-order-before-grammar" });
+  const report = await reconcile(
+    store,
+    fixtureExchange([
+      exchangeOrder({ clientOrderId: "legacy-order-before-grammar", orderId: 772 }),
+    ]),
+  );
+  assert.equal(report.ok, true);
+  assert.equal(store.getOrder("legacy-order-before-grammar")?.exchangeOrderId, 772);
+  store.close();
+});
+
+test("matching clientOrderId with corrupt exchange scope fails without mutating the row", async () => {
+  const store = freshStore();
+  store.recordPendingNew({ ...BASE, clientOrderId: "legacy-scope-row" });
+  store.ackOrder("legacy-scope-row", 44);
+  const report = await reconcile(
+    store,
+    fixtureExchange([
+      exchangeOrder({
+        clientOrderId: "legacy-scope-row",
+        orderId: 45,
+        side: "SELL",
+        price: "54000.00",
+      }),
+    ]),
+  );
+  assert.equal(report.ok, false);
+  assert.ok(report.unresolved.some((line) => line.includes("scope mismatch")));
+  assert.equal(store.getOrder("legacy-scope-row")?.exchangeOrderId, 44);
+  assert.equal(store.getOrder("legacy-scope-row")?.status, "NEW");
   store.close();
 });
 
@@ -351,6 +411,74 @@ test("commission with no asset identity is fatal and defers the BUY consequence"
   assert.equal(report.ok, false);
   assert.equal(store.pendingPairs("BTCUSDT").length, 0);
   assert.equal(store.deferredConsequences().length, 1);
+  store.close();
+});
+
+test("REST backfill resolves a persisted unknown-commission-asset gap", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L3_unknown_fee_recovered";
+  store.recordPendingNew({ ...BASE, clientOrderId });
+  store.ackOrder(clientOrderId, 1285);
+  const terminal = exchangeOrder({
+    clientOrderId,
+    orderId: 1285,
+    status: "FILLED",
+    executedQty: "0.00016",
+    cummulativeQuoteQty: "8.48",
+  });
+  store.recordFeeGap({
+    dedupeKey: "runtime-unknown-asset",
+    symbol: "BTCUSDT",
+    clientOrderId,
+    exchangeOrderId: 1285,
+    tradeId: 1926,
+    evidenceIdentity: "1285:1926",
+    kind: "unknown_commission_asset",
+    severity: "fatal",
+    message: "runtime report omitted commissionAsset",
+    rawPayload: "{}",
+  });
+  const report = await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => terminal,
+    tradesForOrder: async () => [{
+      symbol: "BTCUSDT",
+      orderId: 1285,
+      tradeId: 1926,
+      price: "53000.00",
+      qty: "0.00016",
+      quoteQty: "8.48",
+      commission: 0.006,
+      commissionAsset: "USDT",
+      time: 1234,
+    }],
+  }, { tradeBackfillRetryDelaysMs: [] });
+  assert.equal(report.ok, true, formatReconcileReport(report));
+  assert.equal(store.feeGaps()[0]!.status, "RESOLVED");
+  store.close();
+});
+
+test("reconciliation ignores open disposal rows belonging to a prior symbol", async () => {
+  const store = freshStore();
+  store.recordPendingDisposal({
+    clientOrderId: "rotD_old_symbol",
+    planId: "old-plan",
+    symbol: "ETHUSDT",
+    qty: "0.01",
+    price: "3000.00",
+  });
+  store.updateDisposal("rotD_old_symbol", "NEW", "0", 2, 99);
+  let queried = false;
+  const report = await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => {
+      queried = true;
+      throw new Error("adapter is bound to BTCUSDT");
+    },
+    tradesForOrder: async () => [],
+  });
+  assert.equal(report.ok, true);
+  assert.equal(queried, false);
   store.close();
 });
 
@@ -702,7 +830,7 @@ test("reconcile applies a pending deferral whose gap was already resolved", asyn
   store.close();
 });
 
-test("acknowledged order the exchange has NO record of -> unresolved, halt", async () => {
+test("acknowledged order the exchange has NO record of -> unresolved, startup refusal", async () => {
   const store = freshStore();
   store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_ghost1" });
   store.ackOrder("g1_B_L3_ghost1", 90);
@@ -710,7 +838,7 @@ test("acknowledged order the exchange has NO record of -> unresolved, halt", asy
   assert.equal(report.ok, false);
   assert.equal(report.unresolved.length, 1);
   assert.ok(report.unresolved[0]!.includes("no record"));
-  assert.ok(formatReconcileReport(report).includes("HARD HALT"));
+  assert.ok(formatReconcileReport(report).includes("QUARANTINE/REFUSAL"));
   store.close();
 });
 

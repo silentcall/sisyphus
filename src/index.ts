@@ -54,6 +54,7 @@ import { createControlServer, parseDefaultGateway } from "./webServer.js";
 import { buildReportText } from "./report.js";
 import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
+import { acquireDatabaseLock } from "./exclusiveLock.js";
 
 // ---------------------------------------------------------------------------
 // Helpers (exported for tests)
@@ -299,6 +300,42 @@ export class RestGateway implements OrderGateway {
       throw e;
     }
   }
+
+  async queryOrder(symbol: string, clientOrderId: string): Promise<ExchangeOrder | null> {
+    try {
+      return (await this.#rest.signed("GET", "/api/v3/order", {
+        symbol,
+        origClientOrderId: clientOrderId,
+      })) as ExchangeOrder;
+    } catch (e) {
+      if (e instanceof BinanceApiError && e.binanceCode === -2013) return null;
+      throw e;
+    }
+  }
+
+  async tradesForOrder(symbol: string, orderId: number) {
+    const rows = (await this.#rest.signed("GET", "/api/v3/myTrades", { symbol, orderId })) as {
+      id: number;
+      orderId: number;
+      price: string;
+      qty: string;
+      quoteQty: string;
+      commission: string;
+      commissionAsset: string | null;
+      time: number;
+    }[];
+    return rows.map((t) => ({
+      symbol,
+      orderId: t.orderId,
+      tradeId: t.id,
+      price: t.price,
+      qty: t.qty,
+      quoteQty: t.quoteQty,
+      commission: Number(t.commission),
+      commissionAsset: t.commissionAsset,
+      time: t.time,
+    }));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +422,26 @@ export class ShadowGateway implements OrderGateway {
     return "canceled";
   }
 
+  async queryOrder(symbol: string, clientOrderId: string): Promise<ExchangeOrder | null> {
+    const o = this.#orders.get(clientOrderId);
+    if (!o) return null;
+    return {
+      clientOrderId,
+      orderId: o.orderId,
+      symbol,
+      side: o.side,
+      price: String(o.price),
+      origQty: o.qty,
+      executedQty: "0",
+      cummulativeQuoteQty: "0",
+      status: "NEW",
+    };
+  }
+
+  async tradesForOrder(): Promise<[]> {
+    return [];
+  }
+
   /** Feed live ticks; fills any shadow order the market crossed. */
   onBookTicker(bid: number, ask: number): void {
     this.#lastBid = bid;
@@ -431,6 +488,15 @@ let currentShutdown: (reason: string) => void = () => process.exit(0);
 let currentUnhandled: (e: unknown) => void = (e) => {
   throw e instanceof Error ? e : new Error(String(e));
 };
+
+export function assertStartupLedgerReady(store: GridStore, symbol: string): void {
+  const quarantine = store.activeQuarantine(symbol);
+  if (quarantine) {
+    throw new Error(
+      `active quarantine from ${new Date(quarantine.createdAt).toISOString()}: ${quarantine.reason} — resolve/import-and-clear before starting`,
+    );
+  }
+}
 
 /** One engine lifetime. Resolves ONLY when the Stage B autopilot asks for a
  *  rotation (quit paths exit the process, as before); the caller then runs
@@ -494,6 +560,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // State, alerts, risk.
   const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
   const store = new GridStore(dbPath);
+  assertStartupLedgerReady(store, config.symbol);
   store.setMeta("enginePid", String(process.pid));
   // A half-finished rotation means the config and the exchange may disagree —
   // starting the engine there would trade on a broken map (Section 11.7).
@@ -648,7 +715,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           "reconcile",
           `post-reconnect reconciliation failed — halting:\n${formatReconcileReport(report)}`,
         );
-        await engine.haltNow("post-reconnect reconciliation found unrepairable mismatches");
+        await engine.quarantineNow("post-reconnect reconciliation found unrepairable mismatches");
         return;
       }
       if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
@@ -1080,13 +1147,20 @@ async function runStageBRotation(plan: RotationPlan, store: GridStore, logger: F
 }
 
 async function main(): Promise<void> {
+  const initialConfig = loadConfigFile();
+  const dbPath = initialConfig.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const lock = acquireDatabaseLock(dbPath);
   process.on("SIGINT", () => currentShutdown("SIGINT"));
   process.on("SIGTERM", () => currentShutdown("SIGTERM"));
   process.on("unhandledRejection", (e) => currentUnhandled(e));
 
-  for (;;) {
-    const { plan, store } = await runSession();
-    await runStageBRotation(plan, store, new FileLogger());
+  try {
+    for (;;) {
+      const { plan, store } = await runSession();
+      await runStageBRotation(plan, store, new FileLogger());
+    }
+  } finally {
+    lock.release();
   }
 }
 

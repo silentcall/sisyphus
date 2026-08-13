@@ -456,6 +456,141 @@ test("terminal BUY equivalent replay returns false instead of claiming a new con
   store.close();
 });
 
+test("terminal BUY replay is benign after its successor obligation was settled", () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L3_pending_settled";
+  store.recordPendingNew({ ...BASE, clientOrderId });
+  store.ackOrder(clientOrderId, 13);
+  const pending = {
+    sourceClientOrderId: clientOrderId,
+    originClientOrderId: clientOrderId,
+    symbol: "BTCUSDT",
+    side: "SELL" as const,
+    level: 4,
+    generation: 1,
+    qty: "0.00019",
+    dustQty: "0.00001",
+    costBasisQuote: 10.6,
+    createdAt: 2,
+  };
+  const state = {
+    clientOrderId,
+    status: "FILLED" as const,
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  };
+  assert.equal(store.applyOrderStateWithPendingPair(state, pending), true);
+  const obligation = store.pendingPairs("BTCUSDT")[0]!;
+  const replacement = "g1_S_L4_pending_settled";
+  store.setPendingPairReplacement(obligation.id, replacement);
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId: replacement,
+    side: "SELL",
+    level: 4,
+    price: "54000.00",
+    origQty: "0.00019",
+    pairClientOrderId: clientOrderId,
+  });
+  store.ackOrderAndLinkPair(replacement, 14, clientOrderId);
+  store.settlePendingPair(obligation.id);
+
+  assert.equal(store.pendingPairs("BTCUSDT")[0]?.qty, "0", "only the settled dust row survives");
+  assert.equal(store.applyOrderStateWithPendingPair(state, pending), false);
+  store.close();
+});
+
+test("represented base does not double-count a linked resting SELL or an unacked SELL", () => {
+  const store = freshStore();
+  const buyId = "g1_B_L3_linked_representation";
+  store.recordPendingNew({ ...BASE, clientOrderId: buyId });
+  store.ackOrder(buyId, 20);
+  store.applyOrderStateWithPendingPair({
+    clientOrderId: buyId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  }, {
+    sourceClientOrderId: buyId,
+    originClientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 4,
+    generation: 1,
+    qty: "0.00020",
+    costBasisQuote: 10.6,
+    createdAt: 1,
+  });
+  const pending = store.pendingPairs("BTCUSDT")[0]!;
+  const sellId = "g1_S_L4_linked_representation";
+  store.setPendingPairReplacement(pending.id, sellId);
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId: sellId,
+    side: "SELL",
+    level: 4,
+    price: "54000.00",
+    origQty: "0.00020",
+    pairClientOrderId: buyId,
+  });
+  assert.equal(store.representedBaseQty("BTCUSDT"), 0.0002, "PENDING_NEW remains represented by its obligation");
+  store.ackOrderAndLinkPair(sellId, 21, buyId);
+  assert.equal(store.representedBaseQty("BTCUSDT"), 0.0002, "NEW replacement owns the quantity exactly once");
+  store.close();
+});
+
+test("BUY fee resolution updates only the obligation uniquely sourced by that BUY", () => {
+  const store = freshStore();
+  const buyId = "g1_B_L3_fee_source";
+  store.recordPendingNew({ ...BASE, clientOrderId: buyId, origQty: "0.00020" });
+  store.applyOrderState({
+    clientOrderId: buyId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  });
+  store.addPendingPair({
+    sourceClientOrderId: buyId,
+    originClientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 4,
+    generation: 1,
+    qty: "0",
+    dustQty: "0.00001",
+    costBasisQuote: 0.53,
+    createdAt: 1,
+  });
+  store.addPendingPair({
+    sourceClientOrderId: "g1_S_L4_fee_source",
+    originClientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 4,
+    generation: 1,
+    qty: "0.00005",
+    costBasisQuote: 2.65,
+    createdAt: 2,
+  });
+  store.recordFeeGap({
+    dedupeKey: "fee-source-gap",
+    symbol: "BTCUSDT",
+    clientOrderId: buyId,
+    exchangeOrderId: 30,
+    tradeId: null,
+    evidenceIdentity: "30:fee",
+    kind: "missing_trades",
+    severity: "fatal",
+    message: "missing BUY fee",
+    rawPayload: "{}",
+  });
+  store.resolveFeeGap("fee-source-gap", JSON.stringify({ feeQuote: 0.02, feeBase: 0 }));
+  const bySource = new Map(store.pendingPairs("BTCUSDT").map((row) => [row.sourceClientOrderId, row]));
+  assert.equal(bySource.get("g1_S_L4_fee_source")!.costBasisQuote, 2.65);
+  assert.ok(bySource.get(buyId)!.costBasisQuote > 0.53);
+  store.close();
+});
+
 test("a pending deferred consequence is a fee-integrity issue even after its gaps resolve", () => {
   const store = freshStore();
   const clientOrderId = "g1_B_L3_orphan";
@@ -961,6 +1096,31 @@ test("migration refuses duplicate pending deferrals instead of deleting fee evid
     () => new GridStore(path),
     /migration refused: 2 pending deferred consequences share order deferred-order/,
   );
+});
+
+test("authorized ledgers refuse client-order-id collisions instead of choosing precedence", () => {
+  const store = freshStore();
+  store.recordPendingDisposal({
+    clientOrderId: "collision-id",
+    planId: "rotation-1",
+    symbol: "BTCUSDT",
+    qty: "0.001",
+    price: "50000.00",
+  });
+  assert.throws(
+    () => store.recordPendingNew({
+      clientOrderId: "collision-id",
+      symbol: "BTCUSDT",
+      side: "BUY",
+      generation: 1,
+      level: 1,
+      price: "50000.00",
+      origQty: "0.001",
+    }),
+    /authorized-ledger collision/i,
+  );
+  assert.equal(store.getAuthorizedOrder("collision-id")?.kind, "disposal");
+  store.close();
 });
 
 test("daily_stats upsert is idempotent per (day, generation, source)", () => {

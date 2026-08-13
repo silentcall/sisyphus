@@ -18,13 +18,13 @@ import { createInterface } from "node:readline/promises";
 
 import { loadConfigFile, loadCredentials, writeFileAtomic, type GridBotConfig } from "./config.js";
 import { BinanceRest, BinanceApiError, isWouldMatchError } from "./binanceRest.js";
-import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
-import { floorToStep } from "./exchangeFilters.js";
+import { floorToStep, parseSymbolFilters, subtractBaseQuantities, type SymbolFilters } from "./exchangeFilters.js";
 import { GridStore, ledgerEnvironment, type LedgerEnvironment, type OrderRow } from "./state.js";
 import { reconcile, formatReconcileReport, type ExchangeOrder, type ReconcileReport } from "./reconcile.js";
 import { runFlatten } from "./flatten.js";
 import { RiskMonitor } from "./risk.js";
 import { FileLogger } from "./logger.js";
+import { acquireDatabaseLock } from "./exclusiveLock.js";
 import type { DerivedRange } from "./scanner.js";
 import { FeeConverter } from "./feeConverter.js";
 
@@ -188,12 +188,22 @@ export function recordMissedSellCycles(
 export interface DisposalOps {
   bidPrice: (symbol: string) => Promise<number>;
   /** Throws WouldMatch-like (caller treats as "reprice, try again") on -2010. */
-  placeMakerSell: (symbol: string, qty: string, price: string, clientOrderId: string) => Promise<void>;
+  placeMakerSell: (
+    symbol: string,
+    qty: string,
+    price: string,
+    clientOrderId: string,
+  ) => Promise<void | { orderId: number }>;
   /** null = the exchange has no record of this order (e.g. Binance -2013). */
   queryOrder: (
     symbol: string,
     clientOrderId: string,
-  ) => Promise<{ status: string; executedQty: string } | null>;
+  ) => Promise<{
+    status: string;
+    executedQty: string;
+    orderId?: number;
+    cummulativeQuoteQty?: string;
+  } | null>;
   /** Never throws for "already gone" (-2011) — swallow it; the caller ALWAYS
    *  re-queries afterward rather than trusting a cancel response as proof of fill. */
   cancelOrder: (symbol: string, clientOrderId: string) => Promise<void>;
@@ -221,6 +231,20 @@ export async function disposeInventoryCore(
 ): Promise<void> {
   const now = ops.nowFn ?? Date.now;
   const target = Number(floorToStep(qty, filters.stepSize));
+  const trackDust = (dustQty: number, reason: "sub-step" | "below-min-notional"): void => {
+    if (!durability || !(dustQty > 0)) return;
+    const note = `rotation ${durability.planId} disposal ${reason} remainder`;
+    if (durability.store.inventoryAdjustments(symbol).some((row) => row.note === note)) return;
+    durability.store.recordInventoryAdjustment({
+      symbol,
+      kind: "DUST",
+      qty: String(dustQty),
+      costBasisQuote: 0,
+      note,
+      now: now(),
+    });
+  };
+  trackDust(Number(subtractBaseQuantities(qty, String(target))), "sub-step");
   let totalExecuted = durability
     ? durability.store
         .disposalsForPlan(durability.planId)
@@ -235,7 +259,14 @@ export async function disposeInventoryCore(
       await ops.sleep(3000);
       const o = await ops.queryOrder(symbol, clientOrderId);
       if (o === null) continue;
-      durability?.store.updateDisposal(clientOrderId, o.status, o.executedQty, now());
+      durability?.store.updateDisposal(
+        clientOrderId,
+        o.status,
+        o.executedQty,
+        now(),
+        o.orderId,
+        o.cummulativeQuoteQty,
+      );
       if (o.status === "FILLED") return Number(o.executedQty);
       if (o.status !== "NEW" && o.status !== "PARTIALLY_FILLED") return Number(o.executedQty);
     }
@@ -249,7 +280,14 @@ export async function disposeInventoryCore(
       }
       return 0;
     }
-    durability?.store.updateDisposal(clientOrderId, final.status, final.executedQty, now());
+    durability?.store.updateDisposal(
+      clientOrderId,
+      final.status,
+      final.executedQty,
+      now(),
+      final.orderId,
+      final.cummulativeQuoteQty,
+    );
     return Number(final.executedQty);
   };
 
@@ -269,10 +307,12 @@ export async function disposeInventoryCore(
     const remaining = Number(floorToStep(target - totalExecuted, filters.stepSize));
     const bid = await ops.bidPrice(symbol);
     if (isDust(remaining, bid)) {
-      if (remaining > 0)
+      if (remaining > 0) {
+        trackDust(remaining, "below-min-notional");
         out(
           `remaining ${remaining} is dust (below step or minNotional at current book) — leaving it, cannot be sold further`,
         );
+      }
       return;
     }
     const remainingStr = floorToStep(remaining, filters.stepSize);
@@ -289,7 +329,10 @@ export async function disposeInventoryCore(
       now: now(),
     });
     try {
-      await ops.placeMakerSell(symbol, remainingStr, price, clientOrderId);
+      const placed = await ops.placeMakerSell(symbol, remainingStr, price, clientOrderId);
+      if (placed) {
+        durability?.store.updateDisposal(clientOrderId, "NEW", "0", now(), placed.orderId);
+      }
     } catch (e) {
       if (e instanceof WouldMatchDisposal) {
         durability?.store.updateDisposal(clientOrderId, "REJECTED", "0", now());
@@ -411,11 +454,31 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     // into disposal, same as a missed buy fill, and clear the rows.
     const stranded = store.pendingPairs(plan.fromSymbol);
     if (stranded.length > 0) {
-      const extra = stranded.reduce((s, p) => s + Number(p.qty) + Number(p.dustQty), 0);
+      const extra = stranded.reduce((s, p) => s + Number(p.qty), 0);
+      let trackedDust = 0;
       plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + extra) };
-      for (const p of stranded) store.removePendingPair(p.id);
+      for (const p of stranded) {
+        const dustQty = Number(p.dustQty);
+        if (dustQty > 0) {
+          const note = `rotation ${plan.createdAt} pending-pair dust ${p.sourceClientOrderId}`;
+          if (!store.inventoryAdjustments(plan.fromSymbol).some((row) => row.note === note)) {
+            const totalQty = Number(p.qty) + dustQty;
+            store.recordInventoryAdjustment({
+              symbol: plan.fromSymbol,
+              kind: "DUST",
+              qty: p.dustQty,
+              costBasisQuote: totalQty > 0 ? p.costBasisQuote * dustQty / totalQty : 0,
+              note,
+              now: now(),
+            });
+          }
+          trackedDust += dustQty;
+        }
+        store.removePendingPair(p.id);
+      }
       out(
-        `${stranded.length} pending pair(s) totaling ${extra} base (grid SELL never placed) folded into disposal`,
+        `${stranded.length} pending pair(s): ${extra} sellable base folded into disposal` +
+          (trackedDust > 0 ? `; ${trackedDust} base retained as tracked dust` : ""),
       );
     }
     persist(store, (state = "RECONCILED"), plan);
@@ -640,14 +703,14 @@ export function makeRotateDeps(opts: {
           ),
         placeMakerSell: async (s, sellQty, price, clientOrderId) => {
           try {
-            await rest.signed("POST", "/api/v3/order", {
+            return (await rest.signed("POST", "/api/v3/order", {
               symbol: s,
               side: "SELL",
               type: "LIMIT_MAKER",
               quantity: sellQty,
               price,
               newClientOrderId: clientOrderId,
-            });
+            })) as { orderId: number };
           } catch (e) {
             if (isWouldMatchError(e)) throw new WouldMatchDisposal();
             throw e;
@@ -697,13 +760,15 @@ async function main(): Promise<void> {
     throw new Error("--rerange keeps the current symbol; it cannot be combined with --to");
 
   const config = loadConfigFile();
+  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const lock = acquireDatabaseLock(dbPath);
   const creds = loadCredentials({ telegramEnabled: false });
   const rest = new BinanceRest({
     apiKey: creds.apiKey,
     apiSecret: creds.apiSecret,
     useTestnet: config.useTestnet,
   });
-  const store = new GridStore(config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const store = new GridStore(lock.databasePath);
   const logger = new FileLogger();
   const out = (line: string): void => {
     console.log(line);
@@ -795,6 +860,7 @@ async function main(): Promise<void> {
     throw e;
   } finally {
     store.close();
+    lock.release();
   }
 }
 

@@ -85,7 +85,10 @@ test("image build and bootstrap keep native modules compatible and seed the moun
   assert.match(dockerfile, /^FROM base AS builder$/m);
   assert.match(dockerfile, /^FROM base AS runtime$/m);
   assert.match(dockerfile, /^ENTRYPOINT \[[^\n]+\]$/m, "exec-form ENTRYPOINT");
-  assert.match(dockerfile, /^CMD \["node", "\/opt\/sisyphus\/dist\/index\.js"\]$/m);
+  assert.match(
+    dockerfile,
+    /^CMD \["node", "\/opt\/sisyphus\/dist\/index\.js"\]$/m,
+  );
   assert.match(dockerfile, /tini/);
   assert.match(entrypoint, /\/opt\/sisyphus\/defaults\/gridbot\.config\.json/);
   assert.match(entrypoint, /state_dir=\/var\/lib\/sisyphus/);
@@ -197,4 +200,13 @@ test("BUILD_SPEC records the Docker/systemd and Tailscale/public-proxy amendment
 test("runtime dependency lock remains exactly the four authorized packages", () => {
   const pkg = JSON.parse(read("package.json")) as { dependencies: Record<string, string> };
   assert.deepEqual(Object.keys(pkg.dependencies).sort(), ["better-sqlite3", "ink", "react", "ws"]);
+});
+
+test("entrypoints let each Node process own the database-relative lock while flatten stays lock-free", () => {
+  const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> };
+  assert.doesNotMatch(pkg.scripts["bot"]!, /flock|SISYPHUS_.*LOCK/);
+  assert.doesNotMatch(pkg.scripts["bot:supervised"]!, /flock|SISYPHUS_.*LOCK/);
+  assert.doesNotMatch(pkg.scripts["rotate"]!, /flock|SISYPHUS_.*LOCK/);
+  assert.doesNotMatch(pkg.scripts["import"]!, /flock|SISYPHUS_.*LOCK/);
+  assert.equal(pkg.scripts["flatten"], "node --env-file-if-exists=.env dist/flatten.js");
 });

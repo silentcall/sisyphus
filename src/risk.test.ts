@@ -204,23 +204,46 @@ test("bug fix: a PENDING_PAIR (bought, unsold, no SELL order placed yet) counts 
   store.close();
 });
 
-test("adopted sell without a known buy falls back to its own price as basis", () => {
+test("an open partially-filled BUY counts as inventory before it has a terminal successor", () => {
   const store = freshStore();
   const risk = new RiskMonitor(CFG, store);
-  store.adoptOrder({
+  store.recordPendingNew({
+    clientOrderId: "manual-open-buy",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 0,
+    level: 0,
+    price: "50000.00",
+    origQty: "0.00020",
+  });
+  store.ackOrder("manual-open-buy", 100);
+  store.applyOrderState({
+    clientOrderId: "manual-open-buy",
+    status: "PARTIALLY_FILLED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5",
+  });
+  const snap = risk.unrealized(49000);
+  assert.equal(snap.inventoryBase, 0.0001);
+  assert.equal(snap.costQuote, 5);
+  assert.ok(Math.abs(snap.pnlQuote - -0.1) < 1e-9);
+  store.close();
+});
+
+test("sell without a known buy falls back to its own price as basis", () => {
+  const store = freshStore();
+  const risk = new RiskMonitor(CFG, store);
+  store.recordPendingNew({
     clientOrderId: "g1_S_L4_adopted",
-    exchangeOrderId: 9,
     symbol: "BTCUSDT",
     side: "SELL",
     generation: 1,
     level: 4,
     price: "54000.00",
     origQty: "0.001",
-    executedQty: "0.00000",
-    cummulativeQuoteQty: "0",
-    status: "NEW",
     pairClientOrderId: null,
   });
+  store.ackOrder("g1_S_L4_adopted", 9);
   const snap = risk.unrealized(53000);
   assert.equal(snap.approximated, 1);
   assert.ok(Math.abs(snap.pnlQuote - -1) < 1e-9); // (53000-54000) * 0.001

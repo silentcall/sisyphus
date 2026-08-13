@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import {
   applyTestnetOverride,
+  assertStartupLedgerReady,
   LIVE_WEB_CONTROL_WARNING,
   prepareManualRotation,
   redactControlToken,
@@ -200,4 +201,19 @@ test("a stop deferred behind halt cleanup is reported as queued, not ignored", (
   const message = stopQueuedMessage("SIGINT");
   assert.match(message, /stop queued — finishing halt cleanup first/);
   assert.doesNotMatch(message, /ignored/);
+});
+
+test("startup relies on constructor migration completion and refuses a durable active quarantine", () => {
+  const migrated = freshStore();
+  migrated.setMeta("schemaVersion", "11");
+  assert.doesNotThrow(() => assertStartupLedgerReady(migrated, "BTCUSDT"));
+  migrated.close();
+
+  const quarantined = freshStore();
+  quarantined.activateQuarantine("BTCUSDT", "unexplained terminal execution");
+  assert.throws(
+    () => assertStartupLedgerReady(quarantined, "BTCUSDT"),
+    /active quarantine.*resolve\/import-and-clear/i,
+  );
+  quarantined.close();
 });
