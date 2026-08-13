@@ -50,7 +50,22 @@ function viewOf(data: ExchangeFile): ExchangeView {
     openOrders: async () =>
       Object.values(data.orders).filter((o) => o.status === "NEW" || o.status === "PARTIALLY_FILLED"),
     queryOrder: async (id) => data.orders[id] ?? null,
-    tradesForOrder: async () => [],
+    tradesForOrder: async (_symbol, orderId) => {
+      const order = Object.values(data.orders).find((candidate) => candidate.orderId === orderId);
+      if (!order || !(Number(order.executedQty) > 0)) return [];
+      const fee = Number(order.cummulativeQuoteQty) * 0.00075;
+      return [{
+        symbol: order.symbol,
+        orderId,
+        tradeId: orderId,
+        price: order.price,
+        qty: order.executedQty,
+        quoteQty: order.cummulativeQuoteQty,
+        commission: fee,
+        commissionAsset: "USDT",
+        time: 1,
+      }];
+    },
   };
 }
 

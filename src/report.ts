@@ -19,6 +19,7 @@ import { auditFees, formatFeeAudit, makerRejectStats } from "./feeAudit.js";
 
 export interface CycleTotals {
   cycles: number;
+  unvaluedCycles: number;
   grossQuote: number;
   feeQuote: number;
   netQuote: number;
@@ -27,11 +28,18 @@ export interface CycleTotals {
 export function cycleTotals(cycles: readonly CycleRow[]): CycleTotals {
   let gross = 0;
   let fees = 0;
-  for (const c of cycles) {
+  const valued = cycles.filter((c) => !c.unvalued);
+  for (const c of valued) {
     gross += c.pnlQuote + c.feeQuote;
     fees += c.feeQuote;
   }
-  return { cycles: cycles.length, grossQuote: gross, feeQuote: fees, netQuote: gross - fees };
+  return {
+    cycles: valued.length,
+    unvaluedCycles: cycles.length - valued.length,
+    grossQuote: gross,
+    feeQuote: fees,
+    netQuote: gross - fees,
+  };
 }
 
 export function cyclesByLedgerBucket(
@@ -163,6 +171,9 @@ export function formatReport(input: {
   lines.push(
     `  all-time: ${all.cycles} cycle(s), net ${q(all.netQuote)} (gross ${q(all.grossQuote)}, fees ${all.feeQuote.toFixed(4)})`,
   );
+  if (all.unvaluedCycles > 0) {
+    lines.push(`  unvalued: ${all.unvaluedCycles} cycle(s), excluded from realized and banking totals`);
+  }
   if ((input.bankedQuote ?? 0) > 0) {
     lines.push(`  banked: ${q(input.bankedQuote!)} (Section 11.8 ledger — move it off the exchange)`);
   }
@@ -202,7 +213,7 @@ export function formatReport(input: {
   // way a wrong one ever surfaces.
   lines.push(
     formatFeeAudit(
-      auditFees(input.cycles, input.feePctPerSide),
+      auditFees(input.cycles.filter((c) => !c.unvalued), input.feePctPerSide),
       makerRejectStats(input.orderCounts, input.symbol),
     ),
   );
@@ -331,7 +342,7 @@ export async function buildDailyStats(
     const stats = computeDailyStats({
       dayStartMs: dayStart,
       dayEndMs: dayEnd,
-      cycles: cycles.map((c) => ({
+      cycles: cycles.filter((c) => !c.unvalued).map((c) => ({
         closedAt: c.closedAt,
         pnlQuote: c.pnlQuote,
         feeQuote: c.feeQuote,

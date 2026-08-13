@@ -100,6 +100,29 @@ test("daily realized loss breach halts; yesterday's losses don't count", () => {
   store.close();
 });
 
+test("an open fee gap blocks a definitive daily-loss conclusion", () => {
+  const store = freshStore();
+  const risk = new RiskMonitor(CFG, store);
+  store.recordCycle(cycleAt(-20, NOW - 60_000));
+  store.recordFeeGap({
+    dedupeKey: "risk-gap",
+    symbol: "BTCUSDT",
+    clientOrderId: "fee-order",
+    exchangeOrderId: 1,
+    tradeId: null,
+    evidenceIdentity: "missing",
+    kind: "missing_trades",
+    severity: "fatal",
+    message: "missing",
+    rawPayload: "{}",
+  });
+
+  const verdict = risk.evaluate({ nowMs: NOW, currentPrice: 55000, lastClosedCandle: CANDLE });
+  assert.deepEqual(verdict.halts, []);
+  assert.match(verdict.pauseBuys.join("; "), /fee integrity/);
+  store.close();
+});
+
 test("unrealized loss on held inventory uses the paired buy's actual cost", () => {
   const store = freshStore();
   const risk = new RiskMonitor(CFG, store);

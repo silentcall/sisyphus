@@ -346,11 +346,11 @@ export class WebAuth {
       this.#store.deleteWebSession(hashedId);
       return null;
     }
-    if (row.ip !== requestIp) {
-      // Alert once per observed transition, then settle the session on the
-      // new address. Roaming operators retain the emergency controls, while
-      // a stolen cookie still trips the alarm without flooding Telegram on
-      // every subsequent request from the same address.
+    if (!this.#store.hasWebSessionIp(hashedId, requestIp)) {
+      // A session may legitimately alternate between multiple addresses
+      // (IPv4/IPv6 happy-eyeballs, LAN/Tailscale). Alert once for each newly
+      // observed address instead of once for every transition between them.
+      this.#store.addWebSessionIp(hashedId, requestIp, now);
       this.#store.updateWebSessionIp(hashedId, requestIp);
       this.#store.addEvent("web-auth", `session IP changed from ${row.ip} to ${requestIp}`, now);
       this.#alertQuietly(

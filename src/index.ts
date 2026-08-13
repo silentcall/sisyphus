@@ -494,6 +494,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // State, alerts, risk.
   const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
   const store = new GridStore(dbPath);
+  store.setMeta("enginePid", String(process.pid));
   // A half-finished rotation means the config and the exchange may disagree —
   // starting the engine there would trade on a broken map (Section 11.7).
   const rotationState = store.getMeta("rotationState");

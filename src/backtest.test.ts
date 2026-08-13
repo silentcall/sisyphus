@@ -38,6 +38,8 @@ const BASE_RAW = {
 
 const FILTERS = parseSymbolFilters({
   symbol: "BTCUSDT",
+  baseAsset: "BTC",
+  quoteAsset: "USDT",
   filters: [
     {
       filterType: "PRICE_FILTER",

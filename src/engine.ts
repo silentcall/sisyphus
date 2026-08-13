@@ -101,7 +101,7 @@ export class Engine {
   #haltReason: string | null = null;
   #haltCleanup: Promise<void> | null = null;
   #haltCleanupPending = false;
-  #buysPaused: string | null = null;
+  readonly #buyPauseReasons = new Map<string, string>();
   /** True while the user-data stream is disconnected: a fill during this gap
    *  would be invisible, so no NEW risk-adding order may be placed until a
    *  reconciliation barrier confirms nothing was missed (correctness review,
@@ -133,6 +133,9 @@ export class Engine {
     this.#haltCancelRetryDelaysMs = deps.haltCancelRetryDelaysMs ?? [];
     this.#sleep = deps.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.#feeRates = deps.feeRates ?? { rateFor: () => undefined };
+    if (deps.store.hasFeeIntegrityIssues()) {
+      this.#buyPauseReasons.set("fee-integrity", "fee integrity: unresolved fee evidence");
+    }
     this.levels = computeGridLevels(
       deps.config.lowerBound,
       deps.config.upperBound,
@@ -154,7 +157,7 @@ export class Engine {
   }
 
   get buysPaused(): string | null {
-    return this.#buysPaused;
+    return this.#buyPauseReasons.size > 0 ? [...this.#buyPauseReasons.values()].join("; ") : null;
   }
 
   get userStreamGap(): boolean {
@@ -337,17 +340,23 @@ export class Engine {
         await this.haltNow(verdict.halts.join("; "));
         return;
       }
-      if (verdict.pauseBuys.length > 0) {
-        if (this.#buysPaused === null) {
-          this.#buysPaused = verdict.pauseBuys.join("; ");
-          this.#d.onEvent("risk", `buys paused: ${this.#buysPaused}`);
-          this.#d.alert(`Buys paused: ${this.#buysPaused}`);
+      const feeReasons = verdict.pauseBuys.filter((reason) => reason.startsWith("fee integrity:"));
+      const rangeReasons = verdict.pauseBuys.filter((reason) => !reason.startsWith("fee integrity:"));
+      if (feeReasons.length > 0) {
+        this.#buyPauseReasons.set("fee-integrity", feeReasons.join("; "));
+      }
+      if (rangeReasons.length > 0) {
+        const reason = rangeReasons.join("; ");
+        if (this.#buyPauseReasons.get("risk-range") !== reason) {
+          this.#buyPauseReasons.set("risk-range", reason);
+          this.#d.onEvent("risk", `buys paused: ${reason}`);
+          this.#d.alert(`Buys paused: ${reason}`);
         }
-      } else if (this.#buysPaused !== null) {
+      } else if (this.#buyPauseReasons.delete("risk-range")) {
         this.#d.onEvent("risk", "buys resumed: price back inside range");
         this.#d.alert("Buys resumed: price back inside the grid range");
-        this.#buysPaused = null;
       }
+      this.#syncFeeIntegrityPause();
 
       this.#checkGateTransition();
       if (this.#gateGreen()) await this.#armGrid();
@@ -370,12 +379,29 @@ export class Engine {
       if (r.executionType === "TRADE") {
         this.#checkFeeAsset(r);
         if (!Number.isSafeInteger(r.tradeId) || r.tradeId < 0) {
-          this.#d.onEvent(
-            "warn",
+          this.#recordRuntimeFeeGap(
+            r,
+            "invalid_trade_id",
+            "fatal",
             `${r.clientOrderId}: TRADE report has no valid trade id; raw commission ${r.commission} ${r.commissionAsset ?? "unknown"} was not applied`,
           );
+        } else if (r.commission !== 0 && r.commissionAsset === null) {
+          this.#recordRuntimeFeeGap(
+            r,
+            "unknown_commission_asset",
+            "fatal",
+            `${r.clientOrderId}: TRADE report has commission ${r.commission} with no commission asset`,
+          );
         } else {
-          const { feeQuote, feeBase } = this.#feeSplit(r);
+          const { feeQuote, feeBase, unvalued } = this.#feeSplit(r);
+          if (unvalued) {
+            this.#recordRuntimeFeeGap(
+              r,
+              "third_asset_unvalued",
+              "unvalued",
+              `${r.clientOrderId}: commission ${r.commission} ${r.commissionAsset ?? "unknown"} has no cached ${this.#d.filters.quoteAsset} valuation`,
+            );
+          }
           this.#d.store.applyTrade({
             symbol: r.symbol,
             tradeId: r.tradeId,
@@ -384,6 +410,7 @@ export class Engine {
             feeRaw: r.commission,
             feeQuote,
             feeBase,
+            feeUnvalued: unvalued,
             now: this.#d.nowFn(),
           });
         }
@@ -398,6 +425,38 @@ export class Engine {
       };
       const terminal = r.status === "FILLED" || r.status === "CANCELED" || r.status === "EXPIRED";
       const current = this.#d.store.getOrder(r.clientOrderId)!;
+      const fatalGaps = this.#d.store
+        .openFeeGapsForOrder(r.clientOrderId)
+        .filter((gap) => gap.severity === "fatal");
+      const existingDeferred = terminal
+        ? this.#d.store.deferredConsequences("PENDING")
+            .find((candidate) => candidate.clientOrderId === r.clientOrderId)
+        : undefined;
+      if (terminal && Number(r.executedQty) > 0 && (fatalGaps.length > 0 || existingDeferred)) {
+        const buy = current.pairClientOrderId
+          ? this.#d.store.getOrder(current.pairClientOrderId)
+          : undefined;
+        if (!existingDeferred && fatalGaps.length > 0) this.#d.store.deferConsequence({
+          dedupeKey: `terminal:${r.clientOrderId}:${r.orderId}:${r.status}:${r.executedQty}:${r.cummulativeQuoteQty}`,
+          clientOrderId: r.clientOrderId,
+          consequenceKind: current.side === "BUY" ? "BUY_PAIR" : "SELL_CYCLE",
+          terminalState: JSON.stringify(state),
+          executedQty: r.executedQty,
+          cummulativeQuoteQty: r.cummulativeQuoteQty,
+          buyClientOrderId: current.side === "BUY" ? current.clientOrderId : current.pairClientOrderId,
+          buyCostSnapshot: JSON.stringify(buy ?? (current.side === "BUY" ? current : null)),
+          gapKeys: fatalGaps.map((gap) => gap.dedupeKey),
+          consequencePayload: JSON.stringify({
+            order: current,
+            buy,
+            filters: this.#d.filters,
+            environment: ledgerEnvironment(this.#d.config),
+          }),
+          now: this.#d.nowFn(),
+        });
+        this.#pauseForFeeIntegrity(r.clientOrderId);
+        return;
+      }
       const pairLevel = Math.min(current.level + 1, this.levels.length - 1);
       const buyObligation = sellableBuyObligation(
         r.executedQty,
@@ -425,9 +484,12 @@ export class Engine {
             ? this.#applyTerminalSellConsequence(state, current)
             : this.#d.store.applyOrderState(state);
       if (!known) {
+        const stillKnown = this.#d.store.getOrder(r.clientOrderId) !== undefined;
         this.#d.onEvent(
-          "warn",
-          `executionReport for unknown order ${r.clientOrderId} (${r.status}) — ignored`,
+          stillKnown ? "replay" : "warn",
+          stillKnown
+            ? `executionReport consequence for ${r.clientOrderId} was already applied equivalently`
+            : `executionReport for unknown order ${r.clientOrderId} (${r.status}) — ignored`,
         );
         return;
       }
@@ -514,6 +576,7 @@ export class Engine {
         sellQuote,
         feeQuote: fees,
         pnlQuote: sellQuote - buyQuote - fees,
+        unvalued: row.feeUnvalued || buy?.feeUnvalued ? 1 : 0,
         closedAt: state.now,
       },
       pending,
@@ -613,7 +676,7 @@ export class Engine {
         );
         await this.#placePaired(
           durableRemainder.side,
-          durableRemainder.level,
+          this.#levelForFilledOrder(row)!,
           durableRemainder.qty,
           durableRemainder.originClientOrderId,
           durableRemainder.costBasisQuote,
@@ -650,6 +713,7 @@ export class Engine {
       sellQuote,
       feeQuote: fees,
       pnlQuote: pnl,
+      unvalued: row.feeUnvalued || buy?.feeUnvalued ? 1 : 0,
       closedAt: this.#d.nowFn(),
     });
     const partial = executedQty < origQty;
@@ -690,7 +754,7 @@ export class Engine {
         );
         await this.#placePaired(
           durableRemainder.side,
-          durableRemainder.level,
+          this.#levelForFilledOrder(row)!,
           durableRemainder.qty,
           durableRemainder.originClientOrderId,
           durableRemainder.costBasisQuote,
@@ -703,11 +767,13 @@ export class Engine {
     // Profit banking (Section 11.8): ledger entry + nudge at the threshold.
     const environment = ledgerEnvironment(this.#d.config);
     const lifetimeNet = this.#d.store.realizedSince(0, { environment }).pnlQuote;
-    const bankable = bankableAmount(
-      lifetimeNet,
-      this.#d.store.bankedTotal(environment),
-      this.#d.config.bankThresholdQuote,
-    );
+    const bankable = this.#d.store.hasFeeIntegrityIssues()
+      ? 0
+      : bankableAmount(
+          lifetimeNet,
+          this.#d.store.bankedTotal(environment),
+          this.#d.config.bankThresholdQuote,
+        );
     if (bankable > 0) {
       this.#d.store.addBankEntry({
         ts: this.#d.nowFn(),
@@ -727,7 +793,7 @@ export class Engine {
     // Re-arm: a fresh BUY one level below (this is a NEW risk-adding order -> gated).
     const buyLevel = row.level - 1;
     if (buyLevel < 0) return;
-    if (!this.#gateGreen() || this.#buysPaused !== null) {
+    if (!this.#gateGreen() || this.buysPaused !== null) {
       this.#d.onEvent(
         "gate",
         `re-arm BUY at L${buyLevel} deferred (gate red or buys paused) — will re-arm when green`,
@@ -864,7 +930,7 @@ export class Engine {
     if (
       !this.#started ||
       this.#halted ||
-      this.#buysPaused !== null ||
+      this.buysPaused !== null ||
       this.#userStreamGap ||
       !this.#gateGreen()
     )
@@ -908,11 +974,16 @@ export class Engine {
       const existingSell = this.#d.store
         .openOrders()
         .find((o) => o.side === pending.side && o.pairClientOrderId === pending.originClientOrderId);
-      if (origin?.pairClientOrderId !== null && origin?.pairClientOrderId !== undefined) {
+      const buyPairingObligation = pending.sourceClientOrderId === pending.originClientOrderId;
+      if (
+        buyPairingObligation &&
+        origin?.pairClientOrderId !== null &&
+        origin?.pairClientOrderId !== undefined
+      ) {
         this.#d.store.settlePendingPair(pending.id);
         continue;
       }
-      if (this.#d.store.cycleExistsForBuy(pending.originClientOrderId)) {
+      if (buyPairingObligation && this.#d.store.cycleExistsForBuy(pending.originClientOrderId)) {
         this.#d.store.settlePendingPair(pending.id);
         continue;
       }
@@ -964,6 +1035,50 @@ export class Engine {
       this.#d.alert(msg);
     }
     this.#lastGateGreen = status.green;
+  }
+
+  #pauseForFeeIntegrity(clientOrderId: string): void {
+    const wasPaused = this.#buyPauseReasons.has("fee-integrity");
+    this.#buyPauseReasons.set("fee-integrity", "fee integrity: unresolved fee evidence");
+    if (!wasPaused) {
+      this.#d.onEvent("fee", `buys paused for fee integrity after ${clientOrderId}`);
+      this.#d.alert(`Fee integrity gap on ${clientOrderId}: BUYs paused; protective SELLs remain resting.`);
+    }
+  }
+
+  #syncFeeIntegrityPause(): void {
+    if (this.#d.store.hasFeeIntegrityIssues()) {
+      this.#buyPauseReasons.set("fee-integrity", "fee integrity: unresolved fee evidence");
+    } else if (this.#buyPauseReasons.delete("fee-integrity")) {
+      this.#d.onEvent("fee", "fee-integrity evidence resolved");
+    }
+  }
+
+  #recordRuntimeFeeGap(
+    r: ExecutionReport,
+    kind: string,
+    severity: "fatal" | "unvalued",
+    message: string,
+  ): void {
+    const validTradeId = Number.isSafeInteger(r.tradeId) && r.tradeId >= 0;
+    const evidenceIdentity = validTradeId
+      ? `${r.orderId}:trade:${r.tradeId}`
+      : `${r.orderId}:${r.executionType}:${r.status}:${r.executedQty}:${r.cummulativeQuoteQty}:${r.lastExecutedQty}:${r.lastExecutedPrice}`;
+    this.#d.store.recordFeeGap({
+      dedupeKey: `ws:${r.symbol}:${r.clientOrderId}:${evidenceIdentity}:${kind}`,
+      symbol: r.symbol,
+      clientOrderId: r.clientOrderId,
+      exchangeOrderId: r.orderId,
+      tradeId: validTradeId ? r.tradeId : null,
+      evidenceIdentity,
+      kind,
+      severity,
+      message,
+      rawPayload: JSON.stringify(r),
+      now: this.#d.nowFn(),
+    });
+    this.#d.onEvent("warn", message);
+    this.#pauseForFeeIntegrity(r.clientOrderId);
   }
 
   /**
@@ -1102,14 +1217,14 @@ export class Engine {
     }
   }
 
-  #feeSplit(r: ExecutionReport): { feeQuote: number; feeBase: number } {
-    if (!r.commission || !r.commissionAsset) return { feeQuote: 0, feeBase: 0 };
-    if (r.commissionAsset === this.#d.filters.quoteAsset) return { feeQuote: r.commission, feeBase: 0 };
+  #feeSplit(r: ExecutionReport): { feeQuote: number; feeBase: number; unvalued: boolean } {
+    if (!r.commission || !r.commissionAsset) return { feeQuote: 0, feeBase: 0, unvalued: false };
+    if (r.commissionAsset === this.#d.filters.quoteAsset) return { feeQuote: r.commission, feeBase: 0, unvalued: false };
     if (r.commissionAsset === this.#d.filters.baseAsset) {
-      return { feeQuote: r.commission * Number(r.lastExecutedPrice), feeBase: r.commission };
+      return { feeQuote: r.commission * Number(r.lastExecutedPrice), feeBase: r.commission, unvalued: false };
     }
     const rate = this.#feeRates.rateFor(r.commissionAsset);
-    if (rate !== undefined) return { feeQuote: r.commission * rate, feeBase: 0 };
+    if (rate !== undefined) return { feeQuote: r.commission * rate, feeBase: 0, unvalued: false };
     if (!this.#unknownFeeAssets.has(r.commissionAsset)) {
       this.#unknownFeeAssets.add(r.commissionAsset);
       this.#d.onEvent(
@@ -1117,6 +1232,6 @@ export class Engine {
         `commission in ${r.commissionAsset} has no cached ${this.#d.filters.quoteAsset} rate — raw fee ${r.commission} recorded, PnL slightly overstated`,
       );
     }
-    return { feeQuote: 0, feeBase: 0 };
+    return { feeQuote: 0, feeBase: 0, unvalued: true };
   }
 }

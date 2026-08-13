@@ -170,6 +170,7 @@ export function recordMissedSellCycles(
       sellQuote,
       feeQuote: fees,
       pnlQuote: sellQuote - buyQuote - fees,
+      unvalued: row.feeUnvalued || buy?.feeUnvalued ? 1 : 0,
       closedAt: nowMs,
     });
     recorded++;

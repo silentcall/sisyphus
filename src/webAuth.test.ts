@@ -277,6 +277,25 @@ test("a session IP change alerts once, records it, updates the DB, and still aut
   assert.equal(sent.length, 2, "the settled address must not flood Telegram");
 });
 
+test("a dual-homed session alerts once per address instead of on every IP flip", async () => {
+  const { auth: a, store, sent } = auth();
+  const r = await a.login(TOKEN, "203.0.113.7");
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  const cookie = `${SESSION_COOKIE}=${r.sessionId}`;
+
+  assert.ok(a.authenticate(cookie, "2001:db8::7"));
+  assert.ok(a.authenticate(cookie, "203.0.113.7"));
+  assert.ok(a.authenticate(cookie, "2001:db8::7"));
+  assert.ok(a.authenticate(cookie, "203.0.113.7"));
+
+  assert.equal(sent.length, 2, "login plus one alert for the newly observed IPv6 address");
+  assert.equal(
+    store.eventsByKind("web-auth", 100).filter((e) => e.message.includes("session IP changed")).length,
+    1,
+  );
+});
+
 test("missing, unknown, tampered and expired cookies all fail alike", async () => {
   const store = freshStore();
   let now = NOW;

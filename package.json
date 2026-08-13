@@ -37,6 +37,7 @@
     "format:check": "prettier --check .",
     "audit": "npm audit",
     "rotate": "npm run build && node --env-file-if-exists=.env dist/rotate.js",
+    "resolve-fee-gap": "npm run build && node dist/feeGapResolver.js",
     "chaos-drill": "npm run build && node --env-file-if-exists=.env dist/chaosDrill.js"
   },
   "dependencies": {

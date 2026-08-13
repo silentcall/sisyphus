@@ -593,6 +593,68 @@ test("BNB commission uses the cached quote rate without a fill-path network call
   store.close();
 });
 
+test("TRADE without a valid id durably pauses BUYs and defers its terminal consequence", async () => {
+  const { engine, store, gateway, alerts } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+
+  await engine.onExecutionReport(report({
+    clientOrderId: buy.clientOrderId,
+    tradeId: -1,
+    status: "FILLED",
+    executedQty: buy.qty,
+    cummulativeQuoteQty: "9.90",
+    lastExecutedQty: buy.qty,
+    lastExecutedPrice: "55000.00",
+    commission: 0.0074,
+    commissionAsset: "USDT",
+  }));
+
+  assert.match(engine.buysPaused ?? "", /fee integrity/i);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0);
+  assert.equal(store.getOrder(buy.clientOrderId)!.status, "NEW");
+  assert.equal((store as unknown as { feeGaps(): unknown[] }).feeGaps().length, 1);
+  assert.equal((store as unknown as { deferredConsequences(): unknown[] }).deferredConsequences().length, 1);
+  assert.ok(alerts.some((a) => /fee integrity/i.test(a)));
+  store.close();
+});
+
+test("price recovery clears only the range pause, never the fee-integrity pause", async () => {
+  const { engine, store, gateway } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  await engine.onExecutionReport(report({
+    clientOrderId: buy.clientOrderId,
+    tradeId: -1,
+    status: "PARTIALLY_FILLED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.50",
+    lastExecutedQty: "0.00010",
+    lastExecutedPrice: "55000.00",
+    commission: 0.005,
+    commissionAsset: "USDT",
+  }));
+
+  await engine.onCandleClose({
+    openTime: 1,
+    open: 61000,
+    high: 61000,
+    low: 61000,
+    close: 61000,
+  });
+  await engine.onCandleClose({
+    openTime: 3,
+    open: 55000,
+    high: 55000,
+    low: 55000,
+    close: 55000,
+  });
+
+  assert.match(engine.buysPaused ?? "", /fee integrity/i);
+  assert.doesNotMatch(engine.buysPaused ?? "", /outside grid range/i);
+  store.close();
+});
+
 test("bug fix: a canceled PARTIALLY-filled SELL prorates the cycle and re-places the unsold remainder", async () => {
   const { engine, store, gateway, events } = build();
   await engine.start(55499, 55501);
@@ -656,6 +718,158 @@ test("bug fix: a canceled PARTIALLY-filled SELL prorates the cycle and re-places
   const openSell = store.openOrders().find((o) => o.side === "SELL");
   assert.ok(openSell !== undefined);
   assert.equal(openSell.origQty, "0.00010");
+  store.close();
+});
+
+test("a rejected partial-SELL remainder survives the next book tick", async () => {
+  const { engine, store, gateway } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  await engine.onExecutionReport(report({
+    clientOrderId: buy.clientOrderId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "11.00",
+    lastExecutedPrice: "55000.00",
+  }));
+  const sell = gateway.placed[gateway.placed.length - 1]!;
+  gateway.rejectWouldMatch = (placed) => placed.side === "SELL";
+
+  await engine.onExecutionReport(report({
+    clientOrderId: sell.clientOrderId,
+    side: "SELL",
+    status: "CANCELED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.60",
+    lastExecutedPrice: "56000.00",
+  }));
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1, "the rejected replacement is durable");
+
+  await engine.onBookTicker(55499, 55501);
+
+  const pending = store.pendingPairs("BTCUSDT");
+  assert.equal(pending.length, 1, "a book tick must not mistake a SELL remainder for a BUY-pair replay");
+  assert.equal(pending[0]!.sourceClientOrderId, sell.clientOrderId);
+  assert.equal(pending[0]!.originClientOrderId, buy.clientOrderId);
+  assert.equal(pending[0]!.qty, "0.00010");
+  store.close();
+});
+
+test("a reconcile-created partial-SELL remainder survives engine retry ticks", async () => {
+  const { engine, store, gateway } = build();
+  const buyId = "g1_B_L5_reconcile_origin";
+  const sellId = "g1_S_L6_reconcile_partial";
+  store.recordPendingNew({
+    clientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 5,
+    price: "55000.00",
+    origQty: "0.00020",
+  });
+  store.applyOrderState({
+    clientOrderId: buyId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "11.00",
+  });
+  store.recordPendingNew({
+    clientOrderId: sellId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 6,
+    price: "56000.00",
+    origQty: "0.00020",
+    pairClientOrderId: buyId,
+  });
+  store.ackOrder(sellId, 808);
+  store.setPair(buyId, sellId);
+  const terminal: ExchangeOrder = {
+    clientOrderId: sellId,
+    orderId: 808,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    price: "56000.00",
+    origQty: "0.00020",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.60",
+    status: "CANCELED",
+  };
+  const reconciled = await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => terminal,
+    tradesForOrder: async () => [{
+      symbol: "BTCUSDT",
+      orderId: 808,
+      tradeId: 8808,
+      price: "56000.00",
+      qty: "0.00010",
+      quoteQty: "5.60",
+      commission: 0,
+      commissionAsset: null,
+      time: 1,
+    }],
+  }, { filters: FILTERS, environment: "testnet" });
+  assert.equal(reconciled.ok, true);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+  gateway.rejectWouldMatch = (placed) => placed.side === "SELL";
+
+  await engine.start(55499, 55501);
+  await engine.onBookTicker(55499, 55501);
+
+  const pending = store.pendingPairs("BTCUSDT");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]!.sourceClientOrderId, sellId);
+  assert.equal(pending[0]!.originClientOrderId, buyId);
+  store.close();
+});
+
+test("a cross-generation partial SELL re-places at its filled price level", async () => {
+  const { engine, store, gateway } = build({}, 2);
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L0_cost",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 0,
+    price: "52000.00",
+    origQty: "0.00020",
+  });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L0_cost",
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.40",
+  });
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L1_cross",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 1,
+    price: "53000.00",
+    origQty: "0.00020",
+    pairClientOrderId: "g1_B_L0_cost",
+  });
+  store.ackOrder("g1_S_L1_cross", 77);
+  await engine.start(49999, 50001);
+  gateway.placed.length = 0;
+
+  await engine.onExecutionReport(report({
+    clientOrderId: "g1_S_L1_cross",
+    side: "SELL",
+    status: "CANCELED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.30",
+    lastExecutedPrice: "53000.00",
+  }));
+
+  const remainder = gateway.placed.find((p) => p.side === "SELL");
+  assert.ok(remainder);
+  assert.equal(remainder.price, "53000.00", "old L1 must translate through 53000, not current L1=51000");
+  assert.equal(remainder.qty, "0.00010");
   store.close();
 });
 

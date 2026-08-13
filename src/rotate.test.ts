@@ -160,6 +160,58 @@ test("fresh heartbeat stops the machine resumably before any mutation", async ()
   store.close();
 });
 
+test("rotation-created missed SELL cycles inherit unvalued fees", () => {
+  const store = freshStore();
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L3_unvalued_rotate",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 3,
+    price: "53000.00",
+    origQty: "0.00020",
+  });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L3_unvalued_rotate",
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  });
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L4_unvalued_rotate",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 4,
+    price: "54000.00",
+    origQty: "0.00020",
+    pairClientOrderId: "g1_B_L3_unvalued_rotate",
+  });
+  store.applyTrade({
+    symbol: "BTCUSDT",
+    tradeId: 881,
+    clientOrderId: "g1_S_L4_unvalued_rotate",
+    feeAsset: "BNB",
+    feeRaw: 0.00001,
+    feeQuote: 0,
+    feeBase: 0,
+    feeUnvalued: true,
+    now: 2,
+  });
+  store.applyOrderState({
+    clientOrderId: "g1_S_L4_unvalued_rotate",
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.80",
+  });
+
+  recordMissedSellCycles(store, ["g1_S_L4_unvalued_rotate"], 3, "testnet");
+
+  assert.equal(store.allCycles()[0]!.unvalued, 1);
+  assert.deepEqual(store.realizedSince(0), { pnlQuote: 0, cycles: 0 });
+  store.close();
+});
+
 test("rotation refuses before flatten when held inventory exceeds the cap without disposal authorization", async () => {
   const store = freshStore();
   const d = Object.assign(fakeDeps(store), {

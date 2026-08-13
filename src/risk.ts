@@ -118,6 +118,10 @@ export class RiskMonitor {
       verdict.halts.push(
         `daily realized loss ${daily.toFixed(2)} breaches maxDailyLossQuote ${cfg.maxDailyLossQuote}`,
       );
+    } else if (this.#store.hasFeeIntegrityIssues()) {
+      // Known losses may already prove a breach, but an incomplete fee figure
+      // can never prove safety below the threshold.
+      verdict.pauseBuys.push("fee integrity: realized loss is incomplete while a fee gap is open");
     }
 
     const u = this.unrealized(input.currentPrice);
