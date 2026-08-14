@@ -52,6 +52,11 @@ test("event history indexes cover kind history and timestamp windows", () => {
       .all("gate", 100) as { detail: string }[];
     assert.match(byKindPlan.map((row) => row.detail).join("\n"), /idx_events_kind_id/);
 
+    const followPlan = db
+      .prepare(`EXPLAIN QUERY PLAN SELECT * FROM events WHERE kind = ? AND id > ? ORDER BY id ASC LIMIT ?`)
+      .all("gate", 10, 100) as { detail: string }[];
+    assert.match(followPlan.map((row) => row.detail).join("\n"), /idx_events_kind_id/);
+
     const betweenPlan = db
       .prepare(`EXPLAIN QUERY PLAN SELECT * FROM events WHERE kind = ? AND ts >= ? AND ts < ? ORDER BY ts`)
       .all("halt", 0, 1) as { detail: string }[];
@@ -359,29 +364,30 @@ test("terminal SELL replay rejects a pre-existing non-equivalent cycle", () => {
     closedAt: 1,
   });
 
-  assert.throws(() =>
-    store.applyTerminalSellConsequence(
-      {
-        clientOrderId: "g1_S_L3_replay",
-        status: "FILLED",
-        executedQty: "0.00020",
-        cummulativeQuoteQty: "11",
-      },
-      {
-        symbol: "BTCUSDT",
-        environment: "testnet",
-        generation: 1,
-        level: 3,
-        qty: "0.00020",
-        buyClientOrderId: "buy",
-        sellClientOrderId: "g1_S_L3_replay",
-        buyQuote: 10,
-        sellQuote: 11,
-        feeQuote: 0.2,
-        pnlQuote: 0.8,
-        closedAt: 2,
-      },
-    ),
+  assert.throws(
+    () =>
+      store.applyTerminalSellConsequence(
+        {
+          clientOrderId: "g1_S_L3_replay",
+          status: "FILLED",
+          executedQty: "0.00020",
+          cummulativeQuoteQty: "11",
+        },
+        {
+          symbol: "BTCUSDT",
+          environment: "testnet",
+          generation: 1,
+          level: 3,
+          qty: "0.00020",
+          buyClientOrderId: "buy",
+          sellClientOrderId: "g1_S_L3_replay",
+          buyQuote: 10,
+          sellQuote: 11,
+          feeQuote: 0.2,
+          pnlQuote: 0.8,
+          closedAt: 2,
+        },
+      ),
     /non-equivalent cycle/,
   );
   assert.equal(store.getOrder("g1_S_L3_replay")!.status, "NEW", "the failed replay rolls state back");
@@ -413,14 +419,20 @@ test("terminal SELL replay accepts equivalent exchange quantities with fixed dec
     closedAt: 2,
   };
   assert.equal(store.applyTerminalSellConsequence(state, cycle), true);
-  assert.equal(store.applyTerminalSellConsequence({
-    ...state,
-    executedQty: "0.00020000",
-    cummulativeQuoteQty: "11.00000000",
-  }, {
-    ...cycle,
-    qty: "0.00020000",
-  }), false);
+  assert.equal(
+    store.applyTerminalSellConsequence(
+      {
+        ...state,
+        executedQty: "0.00020000",
+        cummulativeQuoteQty: "11.00000000",
+      },
+      {
+        ...cycle,
+        qty: "0.00020000",
+      },
+    ),
+    false,
+  );
   store.close();
 });
 
@@ -441,25 +453,29 @@ test("terminal BUY replay rejects a pre-existing non-equivalent obligation", () 
     createdAt: 1,
   });
 
-  assert.throws(() => store.applyOrderStateWithPendingPair(
-    {
-      clientOrderId,
-      status: "FILLED",
-      executedQty: "0.00020",
-      cummulativeQuoteQty: "10.60",
-    },
-    {
-      sourceClientOrderId: clientOrderId,
-      originClientOrderId: clientOrderId,
-      symbol: "BTCUSDT",
-      side: "SELL",
-      level: 4,
-      generation: 1,
-      qty: "0.00020",
-      costBasisQuote: 10.60,
-      createdAt: 2,
-    },
-  ), /non-equivalent inventory obligation/);
+  assert.throws(
+    () =>
+      store.applyOrderStateWithPendingPair(
+        {
+          clientOrderId,
+          status: "FILLED",
+          executedQty: "0.00020",
+          cummulativeQuoteQty: "10.60",
+        },
+        {
+          sourceClientOrderId: clientOrderId,
+          originClientOrderId: clientOrderId,
+          symbol: "BTCUSDT",
+          side: "SELL",
+          level: 4,
+          generation: 1,
+          qty: "0.00020",
+          costBasisQuote: 10.6,
+          createdAt: 2,
+        },
+      ),
+    /non-equivalent inventory obligation/,
+  );
   assert.equal(store.getOrder(clientOrderId)!.status, "NEW", "the mismatch rolls terminal state back");
   store.close();
 });
@@ -477,7 +493,7 @@ test("terminal BUY equivalent replay returns false instead of claiming a new con
     level: 4,
     generation: 1,
     qty: "0.00020",
-    costBasisQuote: 10.60,
+    costBasisQuote: 10.6,
     createdAt: 2,
   };
   const state = {
@@ -488,11 +504,14 @@ test("terminal BUY equivalent replay returns false instead of claiming a new con
   };
 
   assert.equal(store.applyOrderStateWithPendingPair(state, pending), true);
-  assert.equal(store.applyOrderStateWithPendingPair(state, {
-    ...pending,
-    level: 5,
-    generation: 2,
-  }), false);
+  assert.equal(
+    store.applyOrderStateWithPendingPair(state, {
+      ...pending,
+      level: 5,
+      generation: 2,
+    }),
+    false,
+  );
   store.close();
 });
 
@@ -511,14 +530,17 @@ test("an unplaced obligation replay treats level, generation, and formatting as 
     createdAt: 1,
   };
   assert.equal(store.addPendingPair(pending), true);
-  assert.equal(store.addPendingPair({
-    ...pending,
-    level: 8,
-    generation: 2,
-    qty: "0.00020000",
-    dustQty: "0.00000000",
-    replacementClientOrderId: "g2_S_L8_write_ahead",
-  }), false);
+  assert.equal(
+    store.addPendingPair({
+      ...pending,
+      level: 8,
+      generation: 2,
+      qty: "0.00020000",
+      dustQty: "0.00000000",
+      replacementClientOrderId: "g2_S_L8_write_ahead",
+    }),
+    false,
+  );
   store.close();
 });
 
@@ -578,35 +600,39 @@ test("resolving a SELL fee gap does not add sell commission to its unsold remain
     origQty: "0.00020",
   });
   store.ackOrder(sellId, 31);
-  store.applyTerminalSellConsequence({
-    clientOrderId: sellId,
-    status: "CANCELED",
-    executedQty: "0.00010",
-    cummulativeQuoteQty: "5.40",
-  }, {
-    symbol: "BTCUSDT",
-    environment: "testnet",
-    generation: 1,
-    level: 4,
-    qty: "0.00010",
-    buyClientOrderId: "unknown",
-    sellClientOrderId: sellId,
-    buyQuote: 5.3,
-    sellQuote: 5.4,
-    feeQuote: 0,
-    pnlQuote: 0.1,
-    closedAt: 2,
-  }, {
-    sourceClientOrderId: sellId,
-    originClientOrderId: sellId,
-    symbol: "BTCUSDT",
-    side: "SELL",
-    level: 4,
-    generation: 1,
-    qty: "0.00010",
-    costBasisQuote: 5.3,
-    createdAt: 2,
-  });
+  store.applyTerminalSellConsequence(
+    {
+      clientOrderId: sellId,
+      status: "CANCELED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.40",
+    },
+    {
+      symbol: "BTCUSDT",
+      environment: "testnet",
+      generation: 1,
+      level: 4,
+      qty: "0.00010",
+      buyClientOrderId: "unknown",
+      sellClientOrderId: sellId,
+      buyQuote: 5.3,
+      sellQuote: 5.4,
+      feeQuote: 0,
+      pnlQuote: 0.1,
+      closedAt: 2,
+    },
+    {
+      sourceClientOrderId: sellId,
+      originClientOrderId: sellId,
+      symbol: "BTCUSDT",
+      side: "SELL",
+      level: 4,
+      generation: 1,
+      qty: "0.00010",
+      costBasisQuote: 5.3,
+      createdAt: 2,
+    },
+  );
   store.recordFeeGap({
     dedupeKey: "partial-sell-fee",
     symbol: "BTCUSDT",
@@ -633,22 +659,25 @@ test("represented base does not double-count a linked resting SELL or an unacked
   const buyId = "g1_B_L3_linked_representation";
   store.recordPendingNew({ ...BASE, clientOrderId: buyId });
   store.ackOrder(buyId, 20);
-  store.applyOrderStateWithPendingPair({
-    clientOrderId: buyId,
-    status: "FILLED",
-    executedQty: "0.00020",
-    cummulativeQuoteQty: "10.60",
-  }, {
-    sourceClientOrderId: buyId,
-    originClientOrderId: buyId,
-    symbol: "BTCUSDT",
-    side: "SELL",
-    level: 4,
-    generation: 1,
-    qty: "0.00020",
-    costBasisQuote: 10.6,
-    createdAt: 1,
-  });
+  store.applyOrderStateWithPendingPair(
+    {
+      clientOrderId: buyId,
+      status: "FILLED",
+      executedQty: "0.00020",
+      cummulativeQuoteQty: "10.60",
+    },
+    {
+      sourceClientOrderId: buyId,
+      originClientOrderId: buyId,
+      symbol: "BTCUSDT",
+      side: "SELL",
+      level: 4,
+      generation: 1,
+      qty: "0.00020",
+      costBasisQuote: 10.6,
+      createdAt: 1,
+    },
+  );
   const pending = store.pendingPairs("BTCUSDT")[0]!;
   const sellId = "g1_S_L4_linked_representation";
   store.setPendingPairReplacement(pending.id, sellId);
@@ -661,7 +690,11 @@ test("represented base does not double-count a linked resting SELL or an unacked
     origQty: "0.00020",
     pairClientOrderId: buyId,
   });
-  assert.equal(store.representedBaseQty("BTCUSDT"), 0.0002, "PENDING_NEW remains represented by its obligation");
+  assert.equal(
+    store.representedBaseQty("BTCUSDT"),
+    0.0002,
+    "PENDING_NEW remains represented by its obligation",
+  );
   store.ackOrderAndLinkPair(sellId, 21, buyId);
   assert.equal(store.representedBaseQty("BTCUSDT"), 0.0002, "NEW replacement owns the quantity exactly once");
   store.close();
@@ -754,13 +787,18 @@ test("a pending deferred consequence is a fee-integrity issue even after its gap
     consequencePayload: "{}",
   });
 
-  (store as unknown as {
-    resolveFeeGap: (dedupeKey: string, payload: string) => boolean;
-  }).resolveFeeGap(gap.dedupeKey, JSON.stringify({ alreadyApplied: true }));
+  (
+    store as unknown as {
+      resolveFeeGap: (dedupeKey: string, payload: string) => boolean;
+    }
+  ).resolveFeeGap(gap.dedupeKey, JSON.stringify({ alreadyApplied: true }));
 
   assert.equal(store.hasOpenFeeGaps(), false);
-  assert.equal((store as unknown as { hasFeeIntegrityIssues: () => boolean }).hasFeeIntegrityIssues(), true,
-    "PENDING deferral must keep trading paused");
+  assert.equal(
+    (store as unknown as { hasFeeIntegrityIssues: () => boolean }).hasFeeIntegrityIssues(),
+    true,
+    "PENDING deferral must keep trading paused",
+  );
   store.close();
 });
 
@@ -803,30 +841,33 @@ test("fee-gap resolution atomically resolves evidence and applies a deferred BUY
     now: 10,
   });
 
-  assert.equal(store.resolveDeferredConsequence({
-    id: deferred.id,
-    resolutions: [{ dedupeKey: gap.dedupeKey, payload: JSON.stringify({ feeQuote: 0.01, feeBase: 0 }) }],
-    state: {
-      clientOrderId,
-      status: "FILLED",
-      executedQty: "0.00020",
-      cummulativeQuoteQty: "10.6",
-      exchangeOrderId: 60,
+  assert.equal(
+    store.resolveDeferredConsequence({
+      id: deferred.id,
+      resolutions: [{ dedupeKey: gap.dedupeKey, payload: JSON.stringify({ feeQuote: 0.01, feeBase: 0 }) }],
+      state: {
+        clientOrderId,
+        status: "FILLED",
+        executedQty: "0.00020",
+        cummulativeQuoteQty: "10.6",
+        exchangeOrderId: 60,
+        now: 20,
+      },
+      pending: {
+        sourceClientOrderId: clientOrderId,
+        originClientOrderId: clientOrderId,
+        symbol: "BTCUSDT",
+        side: "SELL",
+        level: 4,
+        generation: 1,
+        qty: "0.00020",
+        costBasisQuote: 10.61,
+        createdAt: 20,
+      },
       now: 20,
-    },
-    pending: {
-      sourceClientOrderId: clientOrderId,
-      originClientOrderId: clientOrderId,
-      symbol: "BTCUSDT",
-      side: "SELL",
-      level: 4,
-      generation: 1,
-      qty: "0.00020",
-      costBasisQuote: 10.61,
-      createdAt: 20,
-    },
-    now: 20,
-  }), true);
+    }),
+    true,
+  );
 
   assert.equal(store.feeGaps()[0]!.status, "RESOLVED");
   assert.equal(store.deferredConsequences()[0]!.status, "APPLIED");
@@ -865,21 +906,25 @@ test("a failed deferred resolution rolls its fee-gap updates back", () => {
     consequencePayload: "{}",
   });
 
-  assert.throws(() => store.resolveDeferredConsequence({
-    id: deferred.id,
-    resolutions: [{ dedupeKey: gap.dedupeKey, payload: JSON.stringify({ feeQuote: -1 }) }],
-    state: { clientOrderId, status: "FILLED", executedQty: "1", cummulativeQuoteQty: "1" },
-    pending: {
-      originClientOrderId: clientOrderId,
-      symbol: "BTCUSDT",
-      side: "SELL",
-      level: 4,
-      generation: 1,
-      qty: "1",
-      costBasisQuote: 1,
-      createdAt: 1,
-    },
-  }), /invalid fee resolution/);
+  assert.throws(
+    () =>
+      store.resolveDeferredConsequence({
+        id: deferred.id,
+        resolutions: [{ dedupeKey: gap.dedupeKey, payload: JSON.stringify({ feeQuote: -1 }) }],
+        state: { clientOrderId, status: "FILLED", executedQty: "1", cummulativeQuoteQty: "1" },
+        pending: {
+          originClientOrderId: clientOrderId,
+          symbol: "BTCUSDT",
+          side: "SELL",
+          level: 4,
+          generation: 1,
+          qty: "1",
+          costBasisQuote: 1,
+          createdAt: 1,
+        },
+      }),
+    /invalid fee resolution/,
+  );
   assert.equal(store.feeGaps()[0]!.status, "OPEN");
   assert.equal(store.deferredConsequences()[0]!.status, "PENDING");
   assert.equal(store.getOrder(clientOrderId)!.status, "PENDING_NEW");
@@ -1000,29 +1045,32 @@ test("terminal SELL inventory remains exactly-once across all five placement kil
   });
 
   for (const accepted of [false, true]) {
-    await t.test(accepted ? "after exchange acceptance, before local ack" : "after PENDING_NEW, before REST", () => {
-      const x = make();
-      consequence(x.store);
-      const obligation = x.store.pendingPairs()[0]!;
-      x.store.transaction(() => {
-        x.store.recordPendingNew({
-          clientOrderId: "g1_S_L3_replacement",
-          symbol: "BTCUSDT",
-          side: "SELL",
-          generation: 1,
-          level: 3,
-          price: "53000.00",
-          origQty: "0.00005",
-          pairClientOrderId: "g1_B_L2_origin",
+    await t.test(
+      accepted ? "after exchange acceptance, before local ack" : "after PENDING_NEW, before REST",
+      () => {
+        const x = make();
+        consequence(x.store);
+        const obligation = x.store.pendingPairs()[0]!;
+        x.store.transaction(() => {
+          x.store.recordPendingNew({
+            clientOrderId: "g1_S_L3_replacement",
+            symbol: "BTCUSDT",
+            side: "SELL",
+            generation: 1,
+            level: 3,
+            price: "53000.00",
+            origQty: "0.00005",
+            pairClientOrderId: "g1_B_L2_origin",
+          });
+          x.store.setPendingPairReplacement(obligation.id, "g1_S_L3_replacement");
         });
-        x.store.setPendingPairReplacement(obligation.id, "g1_S_L3_replacement");
-      });
-      const restarted = reopen(x.path, x.store);
-      assert.equal(accounted(restarted), 0.0002);
-      assert.equal(restarted.pendingPairs()[0]!.replacementClientOrderId, "g1_S_L3_replacement");
-      assert.equal(restarted.openOrders().filter((o) => o.status === "PENDING_NEW").length, 1);
-      restarted.close();
-    });
+        const restarted = reopen(x.path, x.store);
+        assert.equal(accounted(restarted), 0.0002);
+        assert.equal(restarted.pendingPairs()[0]!.replacementClientOrderId, "g1_S_L3_replacement");
+        assert.equal(restarted.openOrders().filter((o) => o.status === "PENDING_NEW").length, 1);
+        restarted.close();
+      },
+    );
   }
 
   await t.test("after linking, before obligation cleanup", () => {
@@ -1044,7 +1092,11 @@ test("terminal SELL inventory remains exactly-once across all five placement kil
     });
     x.store.ackOrderAndLinkPair("g1_S_L3_replacement", 11, "g1_B_L2_origin", 200);
     const restarted = reopen(x.path, x.store);
-    assert.equal(accounted(restarted), 0.0002, "linked order replaces, rather than duplicates, obligation qty");
+    assert.equal(
+      accounted(restarted),
+      0.0002,
+      "linked order replaces, rather than duplicates, obligation qty",
+    );
     assert.equal(restarted.pendingPairs().length, 1, "cleanup may safely happen after linking");
     restarted.settlePendingPair(obligation.id);
     assert.equal(restarted.pendingPairs().length, 0);
@@ -1143,7 +1195,10 @@ test("migration refuses duplicate cycle consequences instead of deleting financi
     FROM cycles LIMIT 1;
   `);
   raw.close();
-  assert.throws(() => new GridStore(path), /migration refused: 2 cycles share sellClientOrderId duplicate-sell/);
+  assert.throws(
+    () => new GridStore(path),
+    /migration refused: 2 cycles share sellClientOrderId duplicate-sell/,
+  );
 });
 
 test("migration refuses duplicate obligation sources instead of guessing which inventory row is real", () => {
@@ -1236,15 +1291,16 @@ test("authorized ledgers refuse client-order-id collisions instead of choosing p
     price: "50000.00",
   });
   assert.throws(
-    () => store.recordPendingNew({
-      clientOrderId: "collision-id",
-      symbol: "BTCUSDT",
-      side: "BUY",
-      generation: 1,
-      level: 1,
-      price: "50000.00",
-      origQty: "0.001",
-    }),
+    () =>
+      store.recordPendingNew({
+        clientOrderId: "collision-id",
+        symbol: "BTCUSDT",
+        side: "BUY",
+        generation: 1,
+        level: 1,
+        price: "50000.00",
+        origQty: "0.001",
+      }),
     /authorized-ledger collision/i,
   );
   assert.equal(store.getAuthorizedOrder("collision-id")?.kind, "disposal");

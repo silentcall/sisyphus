@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { safeStaticPath, SECURITY_HEADERS } from "./webServer.js";
+import { CONFIG_REFUSED_KEYS } from "./webControl.js";
 
 const WEB_DIR = join(import.meta.dirname, "..", "web");
 const read = (name: string): string => readFileSync(join(WEB_DIR, name), "utf8");
@@ -12,6 +14,7 @@ const html = read("index.html");
 const js = read("app.js");
 const css = read("app.css");
 const design = read("DESIGN.md");
+const logic = read("appLogic.js");
 
 /** Comments are prose, not behaviour. Scanning them for forbidden API names
  *  would mean the file cannot document why it avoids them — and would let
@@ -60,16 +63,136 @@ test("the page carries no inline script or style, which the CSP would refuse", (
 });
 
 test("every asset the page references is local and servable", () => {
-  const refs = [...htmlCode.matchAll(/(?:href|src)="([^"]+)"/g)].map((m) => m[1]!);
+  const refs = [...htmlCode.matchAll(/(?:href|src)="([^"]+)"/g)]
+    .map((m) => m[1]!)
+    .filter((ref) => !ref.startsWith("#"));
   assert.ok(refs.length >= 2, "the page should reference its stylesheet and script");
   for (const ref of refs) {
     assert.ok(
       !/^(https?:)?\/\//.test(ref),
       `${ref} is remote — the CSP is default-src 'self' and it would not load`,
     );
-    assert.notEqual(safeStaticPath(WEB_DIR, ref), null, `${ref} is not servable by the static route`);
+    const assetPath = safeStaticPath(WEB_DIR, ref);
+    assert.notEqual(assetPath, null, `${ref} is not servable by the static route`);
+    assert.ok(assetPath !== null && existsSync(assetPath), `${ref} is referenced but missing on disk`);
   }
   assert.ok(css.length > 0 && js.length > 0);
+});
+
+interface UiLogic {
+  resolveRoute: (hash: string) => "overview" | "config" | "logs";
+  mergeEvents: (
+    current: Array<{ id: number; ts: number; kind: string; message: string }>,
+    incoming: Array<{ id: number; ts: number; kind: string; message: string }>,
+    cap?: number,
+  ) => Array<{ id: number; ts: number; kind: string; message: string }>;
+  stagedBanner: (staged: { state: string; differentKeys?: string[]; reason?: string }) => {
+    visible: boolean;
+    text: string;
+    tone: string;
+  };
+  configValueState: (entry: { running: unknown; staged?: unknown }) => string;
+  stagedBaselineValue: (staged: { state: string }, entry: { staged?: unknown }) => number | undefined;
+  olderButtonState: (
+    eventCount: number,
+    endReached: boolean,
+    cap?: number,
+  ) => {
+    disabled: boolean;
+    text: string;
+  };
+}
+
+function browserLogic(): UiLogic {
+  const context: { SisyphusUiLogic?: UiLogic } = {};
+  runInNewContext(logic, context);
+  assert.ok(context.SisyphusUiLogic);
+  return context.SisyphusUiLogic;
+}
+
+test("acceptance 3: a hostile hash resolves to Overview and never reaches the DOM as markup", () => {
+  const hostile = "#/<img src=x onerror=alert(1)>";
+  assert.equal(browserLogic().resolveRoute(hostile), "overview");
+  assert.ok(!jsCode.includes("$(location.hash)"));
+  assert.ok(!jsCode.includes("getElementById(location.hash"));
+  assert.ok(!jsCode.includes("querySelector(location.hash"));
+  assert.ok(!jsCode.includes("innerHTML"));
+});
+
+test("acceptance 2: refused keys show exact server reasons and expose no input control", () => {
+  for (const [key, reason] of Object.entries(CONFIG_REFUSED_KEYS)) {
+    const row = html.match(new RegExp(`<div data-refused-key="${key}">([\\s\\S]*?)<\\/div>`))?.[1];
+    assert.ok(row, `${key} has a dedicated refused row`);
+    assert.ok(!/<input\b/i.test(row), `${key} must not provide somewhere to type`);
+    assert.match(jsCode, /entry\.reason/, "the displayed reason is the server's exact string");
+    assert.ok(reason.length > 0);
+  }
+});
+
+test("acceptance 6: follow-mode merge is idempotent", () => {
+  const merge = browserLogic().mergeEvents;
+  const event = { id: 7, ts: 100, kind: "exchange", message: "hostile <error>" };
+  const once = merge([], [event]);
+  const twice = merge(once, [event]);
+  assert.equal(twice.map((row) => row.id).join(","), "7");
+});
+
+test("acceptance 7: staged banner names differences and unknown is never in sync", () => {
+  const banner = browserLogic().stagedBanner;
+  const different = banner({ state: "different", differentKeys: ["lowerBound", "numGrids"] });
+  assert.equal(different.visible, true);
+  assert.match(different.text, /lowerBound, numGrids/);
+  assert.match(different.text, /restart is required/i);
+  const unknown = banner({ state: "unknown" });
+  assert.equal(unknown.visible, true);
+  assert.match(unknown.text, /unknown/i);
+  assert.doesNotMatch(unknown.text, /^in sync$/i);
+});
+
+test("an invalid staged snapshot is an alarm with its restart-blocking reason", () => {
+  const invalid = browserLogic().stagedBanner({ state: "invalid", reason: "numGrids must be at least 2" });
+  assert.equal(invalid.visible, true);
+  assert.equal(invalid.tone, "alarm");
+  assert.match(invalid.text, /numGrids must be at least 2/);
+  assert.match(invalid.text, /cannot restart/i);
+});
+
+test("unknown staged values never become no-op suppression baselines", () => {
+  const baseline = browserLogic().stagedBaselineValue;
+  assert.equal(baseline({ state: "unknown" }, { staged: 8 }), undefined);
+  assert.equal(baseline({ state: "invalid" }, { staged: 8 }), undefined);
+  assert.equal(baseline({ state: "different" }, { staged: 8 }), 8);
+  assert.equal(baseline({ state: "in-sync" }, { staged: 9 }), 9);
+});
+
+test("refused and read-only config rows expose running and staged values", () => {
+  const state = browserLogic().configValueState;
+  assert.equal(state({ running: true, staged: false }), "running true · staged false");
+  assert.equal(state({ running: "LINKUSDT" }), "running LINKUSDT · staged unknown");
+  assert.match(jsCode, /configValueState\(entry\).*entry\.reason/s);
+  assert.match(jsCode, /read-only-other[\s\S]*configValueState\(entry\)/);
+});
+
+test("load older exposes and disables a no-older-events terminal state", () => {
+  const button = browserLogic().olderButtonState;
+  assert.equal(button(20, true).disabled, true);
+  assert.equal(button(20, true).text, "No older events");
+  assert.equal(button(20, false).disabled, false);
+  assert.equal(button(20, false).text, "Load older");
+  assert.match(jsCode, /incoming\.length < 100\) logsEndReached = true/);
+});
+
+test("acceptance 9: navigation is keyboard-operable and hidden panels leave the tab order", () => {
+  const overview = html.indexOf('id="nav-overview"');
+  const config = html.indexOf('id="nav-config"');
+  const logs = html.indexOf('id="nav-logs"');
+  assert.ok(overview >= 0 && overview < config && config < logs, "links are in DOM navigation order");
+  assert.match(html, /<a id="nav-overview"[^>]*href="#\/overview"/);
+  assert.match(html, /id="config-panel"[^>]*hidden/);
+  assert.match(html, /id="logs-panel"[^>]*hidden/);
+  assert.match(jsCode, /setAttribute\("aria-current", "page"\)/);
+  assert.match(css, /:focus-visible/);
+  assert.match(css, /\[hidden\][\s\S]*?display: none !important/);
 });
 
 test("no remote font or asset is pulled in from the stylesheet", () => {
@@ -275,18 +398,52 @@ test("polling is single-flight and discards a superseded response", () => {
   assert.match(jsCode, /finally \{\s*polling = false/, "the guard clears even when a poll throws");
 });
 
+test("a slow poll drops queued ticks instead of immediately polling again", () => {
+  const finallyBody = jsCode.match(/finally \{\s*polling = false;([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+  assert.match(jsCode, /function requestRefresh\(\) \{\s*if \(polling\) return/);
+  assert.ok(!finallyBody.includes("requestRefresh"), "completion must wait for the next interval tick");
+});
+
 test("a lifecycle transition is shown, and gates the actions the server would refuse", () => {
   for (const phase of ["stopping", "halting", "rotating"]) {
     assert.match(jsCode, new RegExp(`status\\.phase === "${phase}"`), `${phase} is rendered`);
   }
   assert.match(jsCode, /function gateControls/);
-  assert.match(jsCode, /\["restart", "stop", "config-submit"\]/, "the refusable actions are gated");
+  assert.match(
+    jsCode,
+    /\["restart", "stop", "config-submit", "config-full-submit"\]/,
+    "both config forms and the lifecycle actions are gated",
+  );
   assert.match(html, /id="config-submit"/);
+  assert.match(html, /id="config-full-submit"/);
   assert.match(html, /id="phase-note"[^>]*role="status"/);
   // The kill switch is a safety action the server never refuses; gating it
   // would remove the control exactly when something is already wrong.
   const gate = jsCode.slice(jsCode.indexOf("function gateControls"));
   assert.ok(!/"kill"/.test(gate.slice(0, gate.indexOf("\n}"))), "the kill switch is never disabled");
+});
+
+test("the halt switch and phase note remain outside every routed panel", () => {
+  const overview = html.indexOf('id="overview-panel"');
+  assert.ok(html.indexOf('id="kill"') < overview, "halt is global, before the routed panels");
+  assert.ok(html.indexOf('id="phase-note"') < overview, "phase status is global, before the routed panels");
+  assert.equal(html.match(/id="kill"/g)?.length, 1);
+  assert.equal(html.match(/id="phase-note"/g)?.length, 1);
+});
+
+test("follow mode advances from the newest loaded event with afterId", () => {
+  assert.match(jsCode, /query\.set\("afterId", String\(newest\)\)/);
+  assert.match(jsCode, /const newest = logEvents\.at\(0\)\?\.id/);
+});
+
+test("the staged banner starts hidden before the first config snapshot", () => {
+  assert.match(html, /id="staged-banner"[^>]*hidden/);
+});
+
+test("a successful config action releases both forms from stale typed values", () => {
+  const success = jsCode.match(/if \(action === "config"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+  assert.match(success, /touched\.clear\(\)/);
+  assert.match(success, /configFullTouched\.clear\(\)/);
 });
 
 test("config fields are validated against config.ts's own rules, no stricter", () => {

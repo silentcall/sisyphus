@@ -23,7 +23,14 @@ import { extname, join, resolve, sep } from "node:path";
 import type { GridStore } from "./state.js";
 import type { DashboardModel } from "./ui.js";
 import { clearedSessionCookie, hasCsrfHeader, sessionCookie, WebAuth, SESSION_TTL_MS } from "./webAuth.js";
-import { runControlAction, type ControlAction, type ControlDeps } from "./webControl.js";
+import {
+  runControlAction,
+  webConfigPayload,
+  type ControlAction,
+  type ControlDeps,
+  type StagedConfigSnapshot,
+} from "./webControl.js";
+import type { GridBotConfig } from "./config.js";
 import { candidatesPayload } from "./candidates.js";
 import type { ControlPhase } from "./sessionTransition.js";
 
@@ -51,6 +58,9 @@ export const KEEP_ALIVE_TIMEOUT_MS = 5_000;
  *  rejects a flood hundreds of descriptors before it can approach the
  *  process or host fd limit shared with the live-order engine. */
 export const MAX_CONNECTIONS = 128;
+
+/** One response can never ask SQLite for more than this many event rows. */
+export const MAX_EVENTS_PER_RESPONSE = 200;
 
 /**
  * How often Node sweeps connections for expired timeouts. The default is 30s,
@@ -220,6 +230,9 @@ export interface WebServerDeps {
   status: () => DashboardModel;
   /** Session lifecycle state that `halted` alone cannot express. */
   phase: () => ControlPhase;
+  /** Running startup config and an asynchronously refreshed staged snapshot. */
+  config?: GridBotConfig;
+  stagedConfig?: () => StagedConfigSnapshot;
   /** Directory holding the static control page. */
   staticDir: string;
   /** false only for local plaintext testing; production is always true. */
@@ -377,11 +390,37 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     });
   }
 
+  if (path === "/api/config") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.config === undefined || deps.stagedConfig === undefined) return errorResponse(404, "not found");
+    return json(200, webConfigPayload(deps.config, deps.stagedConfig()));
+  }
+
   if (path === "/api/events") {
     if (method !== "GET") return errorResponse(405, "method not allowed");
     const raw = Number(url.searchParams.get("limit") ?? "50");
-    const limit = Number.isFinite(raw) ? Math.min(200, Math.max(1, Math.trunc(raw))) : 50;
-    return json(200, { events: deps.store.recentEvents(limit) });
+    const limit = Number.isFinite(raw) ? Math.min(MAX_EVENTS_PER_RESPONSE, Math.max(1, Math.trunc(raw))) : 50;
+    const beforeRaw = url.searchParams.get("beforeId");
+    const beforeId = beforeRaw === null ? undefined : Number(beforeRaw);
+    if (beforeId !== undefined && (!Number.isSafeInteger(beforeId) || beforeId <= 0)) {
+      return errorResponse(400, "bad request");
+    }
+    const afterRaw = url.searchParams.get("afterId");
+    const afterId = afterRaw === null ? undefined : Number(afterRaw);
+    if (afterId !== undefined && (!Number.isSafeInteger(afterId) || afterId <= 0)) {
+      return errorResponse(400, "bad request");
+    }
+    if (beforeId !== undefined && afterId !== undefined) return errorResponse(400, "bad request");
+    const kindRaw = url.searchParams.get("kind");
+    const kind = kindRaw === null || kindRaw.trim() === "" ? undefined : kindRaw.trim();
+    if (kind !== undefined && kind.length > 100) return errorResponse(400, "bad request");
+    const events = deps.store.eventsPage({
+      limit,
+      ...(beforeId === undefined ? {} : { beforeId }),
+      ...(afterId === undefined ? {} : { afterId }),
+      ...(kind === undefined ? {} : { kind }),
+    });
+    return json(200, { events, cap: MAX_EVENTS_PER_RESPONSE });
   }
 
   // Read-only: the LATEST PERSISTED scan, never a fresh one. A scan fetches

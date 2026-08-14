@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   applyTestnetOverride,
   assertStartupLedgerReady,
+  captureStagedConfigSnapshot,
   LIVE_WEB_CONTROL_WARNING,
   prepareManualRotation,
   redactControlToken,
@@ -71,6 +72,20 @@ test("web control is silent when disabled and validates its token before startup
     /too short/,
   );
   assert.equal(resolveWebControlToken({ webControlEnabled: true }, { WEB_CONTROL_TOKEN: TOKEN }), TOKEN);
+});
+
+test("an unparseable staged config is captured as invalid rather than unknown", () => {
+  const snapshot = captureStagedConfigSnapshot(
+    () => {
+      throw new SyntaxError("unexpected token near private local content");
+    },
+    () => NOW,
+  );
+  assert.deepEqual(snapshot, {
+    state: "invalid",
+    capturedAtMs: NOW,
+    reason: "gridbot.config.json is not valid JSON",
+  });
 });
 
 test("a token removed from an enabled control plane revokes sessions before startup refuses", async () => {

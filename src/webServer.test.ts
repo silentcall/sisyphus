@@ -28,6 +28,7 @@ import {
   CSRF_HEADER_VALUE,
   SESSION_COOKIE,
   synchronizeControlToken,
+  sessionCookie,
   WebAuth,
 } from "./webAuth.js";
 import { GridStore } from "./state.js";
@@ -36,6 +37,8 @@ import type { DashboardModel } from "./ui.js";
 import type { IncomingMessage } from "node:http";
 import { rangeMarginViolation, synchronizeControlTokenAtStartup } from "./index.js";
 import { FileLogger } from "./logger.js";
+import { buildConfig, type GridBotConfig } from "./config.js";
+import { CONFIG_REFUSED_KEYS, type StagedConfigSnapshot } from "./webControl.js";
 
 const TOKEN = "a".repeat(64);
 const ROTATED_TOKEN = "0123456789abcdef".repeat(4);
@@ -143,6 +146,200 @@ function directGet(path: string, cookie: string): IncomingMessage {
   });
   return req;
 }
+
+async function directCookie(d: WebServerDeps): Promise<string> {
+  const login = await d.auth.login(TOKEN, "127.0.0.1");
+  assert.equal(login.ok, true);
+  if (!login.ok) throw new Error("test login failed");
+  return sessionCookie(login.sessionId, { secure: false }).split(";")[0]!;
+}
+
+function responseJson(response: { body: string | Buffer }): Record<string, any> {
+  return JSON.parse(String(response.body)) as Record<string, any>;
+}
+
+function configFixture(over: Partial<GridBotConfig> = {}): GridBotConfig {
+  const base = buildConfig({ lowerBound: 8, upperBound: 9 });
+  return Object.assign({}, base, over);
+}
+
+test("acceptance 1: /api/config emits no key outside its allow-list", async () => {
+  const running = configFixture() as GridBotConfig & { unexpectedWebhookToken?: string };
+  running.unexpectedWebhookToken = "must-never-reach-browser";
+  const d = deps({ config: running, stagedConfig: () => ({ state: "unknown" }) });
+  try {
+    const response = await handleRequest(d, directGet("/api/config", await directCookie(d)));
+    assert.equal(response.status, 200);
+    const serialized = String(response.body);
+    assert.ok(!serialized.includes("unexpectedWebhookToken"));
+    assert.ok(!serialized.includes("must-never-reach-browser"));
+    const emittedKeys = (responseJson(response)["keys"] as Array<{ key: string }>).map((entry) => entry.key);
+    assert.deepEqual(
+      emittedKeys.slice().sort(),
+      Object.keys(configFixture()).sort(),
+      "the explicit allow-list still covers every current non-secret config key",
+    );
+  } finally {
+    d.store.close();
+  }
+});
+
+test("acceptance 2 server projection carries exact refused-key reasons", async () => {
+  const d = deps({ config: configFixture(), stagedConfig: () => ({ state: "unknown" }) });
+  try {
+    const response = await handleRequest(d, directGet("/api/config", await directCookie(d)));
+    const entries = responseJson(response)["keys"] as Array<Record<string, unknown>>;
+    for (const [key, reason] of Object.entries(CONFIG_REFUSED_KEYS)) {
+      const entry = entries.find((candidate) => candidate["key"] === key);
+      assert.deepEqual(entry, {
+        key,
+        running: configFixture()[key as keyof GridBotConfig],
+        access: "refused",
+        reason,
+      });
+    }
+  } finally {
+    d.store.close();
+  }
+});
+
+test("acceptance 4: /api/config and /api/events invoke no filesystem or network dependency", async () => {
+  let forbiddenCalls = 0;
+  const failIo = (): never => {
+    forbiddenCalls += 1;
+    throw new Error("request-time I/O dependency called");
+  };
+  const d = deps({
+    config: configFixture(),
+    stagedConfig: () => ({ state: "unknown" }),
+    report: failIo,
+    advise: failIo,
+    control: {
+      readRawConfig: failIo,
+      alert: async () => failIo(),
+    } as unknown as ControlDeps,
+  });
+  try {
+    d.store.addEvent("test", "persisted", 1);
+    const cookie = await directCookie(d);
+    assert.equal((await handleRequest(d, directGet("/api/config", cookie))).status, 200);
+    assert.equal((await handleRequest(d, directGet("/api/events", cookie))).status, 200);
+    assert.equal(forbiddenCalls, 0);
+  } finally {
+    d.store.close();
+  }
+});
+
+test("acceptance 5: beforeId is strictly older, capped, and pages never overlap", async () => {
+  const d = deps();
+  try {
+    for (let id = 1; id <= 450; id += 1) d.store.addEvent("page", `event ${id}`, id);
+    const cookie = await directCookie(d);
+    const firstResponse = await handleRequest(d, directGet("/api/events?limit=999", cookie));
+    const first = responseJson(firstResponse)["events"] as Array<{ id: number }>;
+    assert.equal(first.length, 200, "hard response cap");
+    const cursor = first.at(-1)!.id;
+    const secondResponse = await handleRequest(
+      d,
+      directGet(`/api/events?limit=200&beforeId=${cursor}`, cookie),
+    );
+    const second = responseJson(secondResponse)["events"] as Array<{ id: number }>;
+    assert.equal(second.length, 200);
+    assert.ok(
+      second.every((row) => row.id < cursor),
+      "every row is strictly older than the cursor",
+    );
+    const firstIds = new Set(first.map((row) => row.id));
+    assert.ok(
+      second.every((row) => !firstIds.has(row.id)),
+      "adjacent pages are disjoint",
+    );
+  } finally {
+    d.store.close();
+  }
+});
+
+test("afterId follow pages are indexed cursor slices that cannot skip a burst over the cap", async () => {
+  const d = deps();
+  try {
+    for (let id = 1; id <= 5; id += 1) d.store.addEvent("follow", `seed ${id}`, id);
+    const cookie = await directCookie(d);
+    const seed = responseJson(await handleRequest(d, directGet("/api/events?kind=follow&limit=1", cookie)))[
+      "events"
+    ] as Array<{ id: number }>;
+    const cursor = seed[0]!.id;
+    for (let id = 1; id <= 250; id += 1) d.store.addEvent("follow", `burst ${id}`, 100 + id);
+
+    const seen: number[] = [];
+    let afterId = cursor;
+    for (const expectedLength of [100, 100, 50]) {
+      const response = await handleRequest(
+        d,
+        directGet(`/api/events?kind=follow&limit=100&afterId=${afterId}`, cookie),
+      );
+      assert.equal(response.status, 200);
+      const page = responseJson(response)["events"] as Array<{ id: number }>;
+      assert.equal(page.length, expectedLength);
+      assert.ok(page.every((row) => row.id > afterId));
+      assert.deepEqual(
+        page.map((row) => row.id),
+        page.map((row) => row.id).sort((left, right) => left - right),
+        "follow pages advance oldest-new-event first",
+      );
+      seen.push(...page.map((row) => row.id));
+      afterId = page.at(-1)!.id;
+    }
+    assert.equal(new Set(seen).size, 250);
+
+    for (const query of ["afterId=0", "afterId=1.5", "afterId=nope", "beforeId=2&afterId=1"]) {
+      assert.equal((await handleRequest(d, directGet(`/api/events?${query}`, cookie))).status, 400, query);
+    }
+  } finally {
+    d.store.close();
+  }
+});
+
+test("acceptance 7 server comparison distinguishes different and unknown staged config", async () => {
+  const running = configFixture();
+  let staged: StagedConfigSnapshot = {
+    state: "known",
+    capturedAtMs: 123,
+    config: configFixture({ lowerBound: 7.5, numGrids: 12 }),
+  };
+  const d = deps({ config: running, stagedConfig: () => staged });
+  try {
+    const cookie = await directCookie(d);
+    let body = responseJson(await handleRequest(d, directGet("/api/config", cookie)));
+    assert.equal(body["staged"].state, "different");
+    assert.deepEqual(body["staged"].differentKeys, ["lowerBound", "numGrids"]);
+    staged = { state: "unknown" };
+    body = responseJson(await handleRequest(d, directGet("/api/config", cookie)));
+    assert.equal(body["staged"].state, "unknown");
+    assert.notEqual(body["staged"].state, "in-sync");
+    staged = { state: "invalid", capturedAtMs: 456, reason: "numGrids must be at least 2" };
+    body = responseJson(await handleRequest(d, directGet("/api/config", cookie)));
+    assert.deepEqual(body["staged"], {
+      state: "invalid",
+      capturedAtMs: 456,
+      differentKeys: [],
+      reason: "numGrids must be at least 2",
+    });
+  } finally {
+    d.store.close();
+  }
+});
+
+test("acceptance 8: every snapshot endpoint is behind the session gate", async () => {
+  const d = deps({ config: configFixture(), stagedConfig: () => ({ state: "unknown" }) });
+  try {
+    for (const endpoint of ["/api/config", "/api/events"]) {
+      const response = await handleRequest(d, directGet(endpoint, ""));
+      assert.equal(response.status, 401, endpoint);
+    }
+  } finally {
+    d.store.close();
+  }
+});
 
 // ---- path traversal (21.6) ----
 
@@ -639,6 +836,7 @@ function controlDeps(store: GridStore, sink: { killed: string[]; rotations: unkn
     }),
     writeConfig: () => {},
     config: { symbol: "LINKUSDT", useTestnet: true },
+    phase: () => "running",
     currentPrice: () => 8.3,
     rangeMarginViolation,
     kill: async (r) => {

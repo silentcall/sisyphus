@@ -80,6 +80,7 @@ function harness(over: Partial<ControlDeps> = {}): Harness {
     readRawConfig: () => ({ ...BASE_RAW }),
     writeConfig: (json) => written.push(json),
     config: { symbol: "LINKUSDT", useTestnet: true },
+    phase: () => "running",
     currentPrice: () => 8.3,
     rangeMarginViolation,
     kill: async (r) => {
@@ -354,6 +355,25 @@ test("a no-op config patch is refused rather than staged", async () => {
   assert.equal(r.body["error"], "no effective change");
 });
 
+test("config writes are server-side refused during every lifecycle transition while kill remains available", async () => {
+  for (const phase of ["halting", "stopping", "rotating"] as const) {
+    const h = harness({ phase: () => phase });
+    const configResult = await runControlAction(h.deps, {
+      action: "config",
+      payload: { maxDailyLossQuote: 20 },
+      sessionId: SESSION,
+    });
+    assert.equal(configResult.status, 409, phase);
+    assert.match(String(configResult.body["error"]), new RegExp(phase));
+    assert.equal(configResult.body["confirmToken"], undefined);
+    assert.deepEqual(h.written, []);
+
+    const killResult = await confirmed(h, "kill");
+    assert.equal(killResult.status, 200, `kill remains available while ${phase}`);
+    h.store.close();
+  }
+});
+
 // ---- the actions themselves ----
 
 test("a confirmed config edit is staged atomically and announced", async () => {
@@ -371,6 +391,15 @@ test("a confirmed config edit is staged atomically and announced", async () => {
   assert.match(h.alerts[0]!, /lowerBound: 8\.045 -> 7\.8/);
   assert.match(h.alerts[0]!, /restart required/);
   assert.match(h.store.recentEvents(5)[0]!.message, /config changed/);
+});
+
+test("a successful config write refreshes the staged snapshot from the value already written", async () => {
+  let snapshotted: Record<string, unknown> | null = null;
+  const h = harness({ onConfigWritten: (raw) => (snapshotted = raw) });
+  const result = await confirmed(h, "config", { maxDailyLossQuote: 20 });
+  assert.equal(result.status, 200);
+  assert.equal(snapshotted?.["maxDailyLossQuote"], 20);
+  assert.equal(snapshotted?.["symbol"], "LINKUSDT");
 });
 
 test("the staged file is one config.ts can actually load", async () => {
@@ -436,6 +465,21 @@ test("a confirmed config write recomputes its summary from the commit-time raw f
   assert.equal(result.status, 200);
   assert.deepEqual(result.body["changes"], ["maxDailyLossQuote: 25 -> 20"]);
   assert.equal((JSON.parse(h.written[0]!) as Record<string, unknown>)["maxDailyLossQuote"], 20);
+});
+
+test("a confirmed config write validates the second file snapshot before writing", async () => {
+  let reads = 0;
+  const h = harness({
+    readRawConfig: () => {
+      reads += 1;
+      return reads < 3 ? { ...BASE_RAW } : { ...BASE_RAW, numGrids: 1 };
+    },
+  });
+  const result = await confirmed(h, "config", { maxDailyLossQuote: 20 });
+  assert.equal(result.status, 409);
+  assert.equal(result.body["error"], "the config changed while applying; no changes were written");
+  assert.ok((result.body["errors"] as string[]).some((error) => /numGrids/.test(error)));
+  assert.deepEqual(h.written, []);
 });
 
 test("kill calls the engine's own halt, the same one the TTY kill switch uses", async () => {

@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
+  buildConfig,
   loadConfigFile,
   loadCredentials,
   configFingerprint,
@@ -47,6 +48,7 @@ import { synchronizeControlToken, validateControlToken, WebAuth } from "./webAut
 import {
   ActionLimiter,
   ConfirmStore,
+  type StagedConfigSnapshot,
   type RotationRefusalReason,
   type RotationRequestResult,
 } from "./webControl.js";
@@ -86,6 +88,25 @@ export function rangeMarginViolation(config: GridBotConfig, price: number): stri
     );
   }
   return null;
+}
+
+/** Capture the staged file without collapsing a broken file into "unknown". */
+export function captureStagedConfigSnapshot(
+  readRawConfig: () => Record<string, unknown>,
+  now: () => number = Date.now,
+): StagedConfigSnapshot {
+  const capturedAtMs = now();
+  try {
+    return { state: "known", capturedAtMs, config: buildConfig(readRawConfig()) };
+  } catch (e) {
+    const reason =
+      e instanceof ConfigError
+        ? e.errors.join("; ")
+        : e instanceof SyntaxError
+          ? "gridbot.config.json is not valid JSON"
+          : "gridbot.config.json could not be read";
+    return { state: "invalid", capturedAtMs, reason };
+  }
 }
 
 /** Disabled means absent, even if an old shell happens to export a token. */
@@ -839,6 +860,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   const armer = new KillSwitchArmer();
   let ui: DashboardHandle | null = null;
   let statusTimer: NodeJS.Timeout | null = null;
+  let refreshStagedConfigSnapshot: (() => void) | null = null;
   let autopilot: AutopilotScheduler | null = null;
   let controlServer: Server | null = null;
 
@@ -847,6 +869,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     autopilot?.stop();
     if (statusTimer) clearInterval(statusTimer);
     statusTimer = null;
+    refreshStagedConfigSnapshot = null;
     market.stop();
     userStream?.stop();
     feeConverter?.stop();
@@ -986,6 +1009,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // Status heartbeat: always in the log file; echoed to stdout when headless.
   statusTimer = setInterval(() => {
     store.setMeta("heartbeatTs", String(Date.now()));
+    refreshStagedConfigSnapshot?.();
     const m = getModel();
     const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
     const line =
@@ -1014,11 +1038,37 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     });
     const readRawConfig = (): Record<string, unknown> =>
       JSON.parse(readFileSync("gridbot.config.json", "utf8")) as Record<string, unknown>;
+    let stagedConfigSnapshot: StagedConfigSnapshot = { state: "unknown" };
+    let stagedSnapshotFaulted = false;
+    const setStagedConfigSnapshot = (raw: Record<string, unknown>): void => {
+      stagedConfigSnapshot = {
+        state: "known",
+        capturedAtMs: Date.now(),
+        config: buildConfig(raw),
+      };
+      stagedSnapshotFaulted = false;
+    };
+    refreshStagedConfigSnapshot = (): void => {
+      stagedConfigSnapshot = captureStagedConfigSnapshot(readRawConfig);
+      if (stagedConfigSnapshot.state === "invalid") {
+        if (!stagedSnapshotFaulted) {
+          stagedSnapshotFaulted = true;
+          onEvent("web", `staged config snapshot invalid: ${stagedConfigSnapshot.reason}`);
+        }
+      } else {
+        stagedSnapshotFaulted = false;
+      }
+    };
+    // Startup/background work owns this file read. HTTP requests only see the
+    // value captured here, never the file or a callback that can reach it.
+    refreshStagedConfigSnapshot();
     controlServer = createControlServer({
       auth,
       store,
       status: getModel,
       phase: () => transitions.phase,
+      config,
+      stagedConfig: () => stagedConfigSnapshot,
       staticDir: resolve(import.meta.dirname, "..", "web"),
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
       // The CLI report keeps DB provenance; 21.3a forbids serving filesystem
@@ -1030,8 +1080,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       control: {
         store,
         readRawConfig,
+        onConfigWritten: setStagedConfigSnapshot,
         configPath: "gridbot.config.json",
         config,
+        phase: () => transitions.phase,
         currentPrice: () => (lastBid + lastAsk) / 2,
         rangeMarginViolation,
         kill: async (reason) => {

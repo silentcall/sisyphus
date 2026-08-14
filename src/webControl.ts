@@ -28,6 +28,7 @@ import {
   type GridBotConfig,
 } from "./config.js";
 import type { GridStore } from "./state.js";
+import type { ControlPhase } from "./sessionTransition.js";
 
 /**
  * The only config keys the web UI may change (21.1: range, step, numGrids,
@@ -63,6 +64,123 @@ export const CONFIG_REFUSED_KEYS: Readonly<Record<string, string>> = Object.free
     "changing the traded symbol needs the flatten-then-reconcile rotation procedure (11.7) — use rotate",
   autopilotEnabled: "autopilot is not remotely togglable in this build",
 });
+
+/**
+ * Browser-visible config is an explicit allow-list. Keep this verbose: adding
+ * a config field must not publish it to an authenticated browser by accident.
+ */
+export const WEB_CONFIG_KEYS = Object.freeze([
+  "useTestnet",
+  "shadowMode",
+  "symbol",
+  "lowerBound",
+  "upperBound",
+  "numGrids",
+  "quotePerOrder",
+  "totalQuoteCapital",
+  "feePctPerSide",
+  "minSpacingFeeMultiple",
+  "minStepAbsPct",
+  "feeOverridesBySymbol",
+  "quoteAsset",
+  "volWindowMin",
+  "volBaselineMin",
+  "volRatioMax",
+  "spikeCandlePct",
+  "spikeCooldownMin",
+  "spreadMaxRatio",
+  "emaPeriod",
+  "emaSlopeMaxPct",
+  "pauseBuysOnRangeExit",
+  "maxDailyLossQuote",
+  "maxUnrealizedLossQuote",
+  "staleDataHaltSec",
+  "telegramEnabled",
+  "webControlEnabled",
+  "webControlPort",
+  "autopilotEnabled",
+  "scanIntervalHours",
+  "universeTop",
+  "minQuoteVolume24h",
+  "excludedBases",
+  "unhealthyOutOfRangePct",
+  "starvationCyclesPerDay",
+  "unhealthyGateRedPct",
+  "nearHaltUnrealizedPct",
+  "unhealthyPersistHours",
+  "minScoreImprovement",
+  "dwellDays",
+  "maxRotationsPer30d",
+  "maxRotateInventoryQuote",
+  "escalateAfterHours",
+  "rerangeDwellHours",
+  "maxRerangesPer30d",
+  "rerangeMaxUnrealizedPct",
+  "bankThresholdQuote",
+] as const satisfies readonly (keyof GridBotConfig)[]);
+
+export type WebConfigKey = (typeof WEB_CONFIG_KEYS)[number];
+
+export type StagedConfigSnapshot =
+  | { state: "unknown" }
+  | { state: "invalid"; capturedAtMs: number; reason: string }
+  | { state: "known"; capturedAtMs: number; config: GridBotConfig };
+
+export interface WebConfigEntry {
+  key: WebConfigKey;
+  running: GridBotConfig[WebConfigKey];
+  access: "editable" | "refused" | "read-only-other";
+  reason?: string;
+  staged?: GridBotConfig[WebConfigKey];
+}
+
+function sameConfigValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Pure, request-safe projection over config already held in memory. */
+export function webConfigPayload(
+  running: GridBotConfig,
+  staged: StagedConfigSnapshot,
+): {
+  staged: {
+    state: "unknown" | "invalid" | "in-sync" | "different";
+    capturedAtMs: number | null;
+    differentKeys: WebConfigKey[];
+    reason?: string;
+  };
+  geometry: { refusal: string; restartSummary: string };
+  keys: WebConfigEntry[];
+} {
+  const differentKeys =
+    staged.state === "known"
+      ? WEB_CONFIG_KEYS.filter((key) => !sameConfigValue(running[key], staged.config[key]))
+      : [];
+  const keys = WEB_CONFIG_KEYS.map((key): WebConfigEntry => {
+    const reason = CONFIG_REFUSED_KEYS[key];
+    const access = (CONFIG_EDITABLE_KEYS as readonly string[]).includes(key)
+      ? "editable"
+      : reason === undefined
+        ? "read-only-other"
+        : "refused";
+    const entry: WebConfigEntry = { key, running: running[key], access };
+    if (reason !== undefined) entry.reason = reason;
+    if (staged.state === "known") entry.staged = staged.config[key];
+    return entry;
+  });
+  const stagedState =
+    staged.state === "known" ? (differentKeys.length === 0 ? "in-sync" : "different") : staged.state;
+  return {
+    staged: {
+      state: stagedState,
+      capturedAtMs: staged.state === "unknown" ? null : staged.capturedAtMs,
+      differentKeys,
+      ...(staged.state === "invalid" ? { reason: staged.reason } : {}),
+    },
+    geometry: { refusal: STALE_GEOMETRY_REFUSAL, restartSummary: GEOMETRY_RESTART_SUMMARY },
+    keys,
+  };
+}
 
 /** Actions that require the server-side second confirmation (21.3a). */
 export type ControlAction = "config" | "kill" | "stop" | "restart" | "rotate";
@@ -294,9 +412,13 @@ export interface ControlDeps {
   readRawConfig: () => Record<string, unknown>;
   /** Defaults to config.ts's atomic write (step 31). */
   writeConfig?: (json: string) => void;
+  /** Refreshes the in-memory staged snapshot from the value just written. */
+  onConfigWritten?: (raw: Record<string, unknown>) => void;
   configPath?: string;
   /** The running config, for alert context. */
   config: Pick<GridBotConfig, "symbol" | "useTestnet">;
+  /** Current lifecycle phase. Config writes are safe only while settled. */
+  phase: () => ControlPhase;
   /** Last live midpoint, used to prevent staging a range startup would reject. */
   currentPrice: () => number;
   /** Startup's own range-margin rule, injected to avoid a second copy here. */
@@ -363,6 +485,17 @@ export async function runControlAction(
   if (!limiter.allow(sessionId, now)) {
     deps.store.addEvent("web-control", `action ${action} refused: rate limit`, now);
     return { status: 429, body: { error: "too many actions" } };
+  }
+
+  if (action === "config") {
+    const phase = deps.phase();
+    if (phase !== "running") {
+      deps.store.addEvent("web-control", `config action refused while ${phase}`, now);
+      return {
+        status: 409,
+        body: { error: `config changes are unavailable while the engine is ${phase}` },
+      };
+    }
   }
 
   // Build the summary first: it is both what the operator confirms and the
@@ -441,17 +574,42 @@ export async function runControlAction(
 
   switch (action) {
     case "config": {
-      const merged = { ...deps.readRawConfig(), ...payload };
+      const commitRaw = deps.readRawConfig();
+      const commitResult = validateConfigPatch(commitRaw, payload, {
+        store: deps.store,
+        currentPrice: deps.currentPrice(),
+        rangeMarginViolation: deps.rangeMarginViolation,
+      });
+      let commitFingerprint: string | null = null;
+      try {
+        commitFingerprint = configFingerprint(buildConfig(commitRaw));
+      } catch {
+        // The merged validation below supplies the useful config errors. A
+        // broken base is still a changed base even if this particular patch
+        // would happen to repair it.
+      }
+      if (!commitResult.ok || commitFingerprint !== confirmationFingerprint) {
+        deps.store.addEvent("web-control", "config write refused: file changed while applying", now);
+        return {
+          status: 409,
+          body: {
+            error: "the config changed while applying; no changes were written",
+            ...(!commitResult.ok ? { errors: commitResult.errors } : {}),
+          },
+        };
+      }
+      const merged = { ...commitRaw, ...payload };
       const json = JSON.stringify(merged, null, 2) + "\n";
       // Step 31's atomic write: a crash mid-write must never leave a truncated
       // config that startup would refuse.
       (deps.writeConfig ?? ((c: string) => writeFileAtomic(deps.configPath ?? "gridbot.config.json", c)))(
         json,
       );
-      announce(deps, `config changed — ${summary.join("; ")} (restart required to take effect)`);
+      deps.onConfigWritten?.(merged);
+      announce(deps, `config changed — ${commitResult.changes.join("; ")} (restart required to take effect)`);
       return {
         status: 200,
-        body: { ok: true, changes: summary, restartRequired: true },
+        body: { ok: true, changes: commitResult.changes, restartRequired: true },
       };
     }
     case "kill":

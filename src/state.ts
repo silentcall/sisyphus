@@ -83,9 +83,7 @@ export interface DisposalRow {
   updatedAt: number;
 }
 
-export type AuthorizedOrder =
-  | { kind: "grid"; row: OrderRow }
-  | { kind: "disposal"; row: DisposalRow };
+export type AuthorizedOrder = { kind: "grid"; row: OrderRow } | { kind: "disposal"; row: DisposalRow };
 
 export interface QuarantineRow {
   id: number;
@@ -550,11 +548,15 @@ export class GridStore {
   #migrate(): void {
     const orderCols = this.#db.prepare(`PRAGMA table_info(orders)`).all() as { name: string }[];
     if (!orderCols.some((c) => c.name === "feeUnvalued")) {
-      this.#db.exec(`ALTER TABLE orders ADD COLUMN feeUnvalued INTEGER NOT NULL DEFAULT 0 CHECK (feeUnvalued IN (0,1))`);
+      this.#db.exec(
+        `ALTER TABLE orders ADD COLUMN feeUnvalued INTEGER NOT NULL DEFAULT 0 CHECK (feeUnvalued IN (0,1))`,
+      );
     }
     const fillCols = this.#db.prepare(`PRAGMA table_info(fills)`).all() as { name: string }[];
     if (!fillCols.some((c) => c.name === "feeUnvalued")) {
-      this.#db.exec(`ALTER TABLE fills ADD COLUMN feeUnvalued INTEGER NOT NULL DEFAULT 0 CHECK (feeUnvalued IN (0,1))`);
+      this.#db.exec(
+        `ALTER TABLE fills ADD COLUMN feeUnvalued INTEGER NOT NULL DEFAULT 0 CHECK (feeUnvalued IN (0,1))`,
+      );
     }
     const disposalCols = this.#db.prepare(`PRAGMA table_info(disposal_orders)`).all() as { name: string }[];
     if (!disposalCols.some((c) => c.name === "exchangeOrderId")) {
@@ -578,9 +580,13 @@ export class GridStore {
     if (!pendingPairCols.some((c) => c.name === "replacementClientOrderId")) {
       this.#db.exec(`ALTER TABLE pending_pairs ADD COLUMN replacementClientOrderId TEXT`);
     }
-    this.#db.exec(`UPDATE pending_pairs SET sourceClientOrderId = originClientOrderId WHERE sourceClientOrderId = ''`);
+    this.#db.exec(
+      `UPDATE pending_pairs SET sourceClientOrderId = originClientOrderId WHERE sourceClientOrderId = ''`,
+    );
     const duplicateCycle = this.#db
-      .prepare(`SELECT sellClientOrderId, COUNT(*) AS n FROM cycles GROUP BY sellClientOrderId HAVING n > 1 LIMIT 1`)
+      .prepare(
+        `SELECT sellClientOrderId, COUNT(*) AS n FROM cycles GROUP BY sellClientOrderId HAVING n > 1 LIMIT 1`,
+      )
       .get() as { sellClientOrderId: string; n: number } | undefined;
     if (duplicateCycle) {
       throw new Error(
@@ -598,7 +604,9 @@ export class GridStore {
       );
     }
     this.#db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_cycles_sell ON cycles (sellClientOrderId)`);
-    this.#db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_pending_pairs_source ON pending_pairs (sourceClientOrderId)`);
+    this.#db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_pending_pairs_source ON pending_pairs (sourceClientOrderId)`,
+    );
     this.#db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS uq_pending_pairs_replacement ON pending_pairs (replacementClientOrderId) WHERE replacementClientOrderId IS NOT NULL`,
     );
@@ -610,27 +618,38 @@ export class GridStore {
       this.#db.exec(`ALTER TABLE cycles ADD COLUMN environment TEXT NOT NULL DEFAULT 'unknown'`);
     }
     if (!cycleCols.some((c) => c.name === "unvalued")) {
-      this.#db.exec(`ALTER TABLE cycles ADD COLUMN unvalued INTEGER NOT NULL DEFAULT 0 CHECK (unvalued IN (0,1))`);
+      this.#db.exec(
+        `ALTER TABLE cycles ADD COLUMN unvalued INTEGER NOT NULL DEFAULT 0 CHECK (unvalued IN (0,1))`,
+      );
     }
     const badGap = this.#db
-      .prepare(`SELECT dedupeKey FROM fee_gaps WHERE status NOT IN ('OPEN','RESOLVED') OR severity NOT IN ('fatal','unvalued') LIMIT 1`)
+      .prepare(
+        `SELECT dedupeKey FROM fee_gaps WHERE status NOT IN ('OPEN','RESOLVED') OR severity NOT IN ('fatal','unvalued') LIMIT 1`,
+      )
       .get() as { dedupeKey: string } | undefined;
     if (badGap) throw new Error(`database migration refused: invalid fee gap ${badGap.dedupeKey}`);
     const badDeferral = this.#db
-      .prepare(`SELECT dedupeKey FROM deferred_consequences WHERE status NOT IN ('PENDING','APPLIED') LIMIT 1`)
+      .prepare(
+        `SELECT dedupeKey FROM deferred_consequences WHERE status NOT IN ('PENDING','APPLIED') LIMIT 1`,
+      )
       .get() as { dedupeKey: string } | undefined;
-    if (badDeferral) throw new Error(`database migration refused: invalid deferred consequence ${badDeferral.dedupeKey}`);
+    if (badDeferral)
+      throw new Error(`database migration refused: invalid deferred consequence ${badDeferral.dedupeKey}`);
     const duplicateDeferral = this.#db
-      .prepare(`SELECT clientOrderId, COUNT(*) AS n FROM deferred_consequences WHERE status = 'PENDING' GROUP BY clientOrderId HAVING n > 1 LIMIT 1`)
+      .prepare(
+        `SELECT clientOrderId, COUNT(*) AS n FROM deferred_consequences WHERE status = 'PENDING' GROUP BY clientOrderId HAVING n > 1 LIMIT 1`,
+      )
       .get() as { clientOrderId: string; n: number } | undefined;
     if (duplicateDeferral) {
-      throw new Error(`database migration refused: ${duplicateDeferral.n} pending deferred consequences share order ${duplicateDeferral.clientOrderId}`);
+      throw new Error(
+        `database migration refused: ${duplicateDeferral.n} pending deferred consequences share order ${duplicateDeferral.clientOrderId}`,
+      );
     }
-    this.#db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_deferred_pending_order ON deferred_consequences (clientOrderId) WHERE status = 'PENDING'`);
+    this.#db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_deferred_pending_order ON deferred_consequences (clientOrderId) WHERE status = 'PENDING'`,
+    );
     const collision = this.#db
-      .prepare(
-        `SELECT o.clientOrderId FROM orders o JOIN disposal_orders d USING (clientOrderId) LIMIT 1`,
-      )
+      .prepare(`SELECT o.clientOrderId FROM orders o JOIN disposal_orders d USING (clientOrderId) LIMIT 1`)
       .get() as { clientOrderId: string } | undefined;
     if (collision) {
       throw new Error(
@@ -789,16 +808,23 @@ export class GridStore {
         this.#assertEquivalentCycle(cycle);
         if (pending) {
           this.#assertEquivalentOrSettledPendingPair(pending);
-        } else if (this.#db.prepare(`SELECT 1 FROM pending_pairs WHERE sourceClientOrderId = ?`).get(r.clientOrderId)) {
+        } else if (
+          this.#db.prepare(`SELECT 1 FROM pending_pairs WHERE sourceClientOrderId = ?`).get(r.clientOrderId)
+        ) {
           throw new Error(`non-equivalent inventory obligation already exists for ${r.clientOrderId}`);
         }
         return false;
       }
-      if (!pending && this.#db.prepare(`SELECT 1 FROM pending_pairs WHERE sourceClientOrderId = ?`).get(r.clientOrderId)) {
+      if (
+        !pending &&
+        this.#db.prepare(`SELECT 1 FROM pending_pairs WHERE sourceClientOrderId = ?`).get(r.clientOrderId)
+      ) {
         throw new Error(`non-equivalent inventory obligation already exists for ${r.clientOrderId}`);
       }
       if (pending && !this.addPendingPair(pending)) {
-        throw new Error(`non-equivalent or pre-existing inventory obligation for ${pending.sourceClientOrderId ?? pending.originClientOrderId}`);
+        throw new Error(
+          `non-equivalent or pre-existing inventory obligation for ${pending.sourceClientOrderId ?? pending.originClientOrderId}`,
+        );
       }
       return inserted;
     })();
@@ -895,8 +921,7 @@ export class GridStore {
 
   getDisposal(clientOrderId: string): DisposalRow | undefined {
     return this.#db.prepare(`SELECT * FROM disposal_orders WHERE clientOrderId = ?`).get(clientOrderId) as
-      | DisposalRow
-      | undefined;
+      DisposalRow | undefined;
   }
 
   openDisposals(symbol?: string): DisposalRow[] {
@@ -1081,7 +1106,6 @@ export class GridStore {
     this.#db.prepare(`DELETE FROM pending_pairs WHERE id = ?`).run(id);
   }
 
-
   /** Link a write-ahead order to the obligation before the REST call. */
   setPendingPairReplacement(id: number, clientOrderId: string): void {
     this.#db
@@ -1090,9 +1114,7 @@ export class GridStore {
   }
 
   clearPendingPairReplacement(id: number): void {
-    this.#db
-      .prepare(`UPDATE pending_pairs SET replacementClientOrderId = NULL WHERE id = ?`)
-      .run(id);
+    this.#db.prepare(`UPDATE pending_pairs SET replacementClientOrderId = NULL WHERE id = ?`).run(id);
   }
 
   /** Once linked, the resting SELL owns qty; only irreducible dust remains here. */
@@ -1110,9 +1132,7 @@ export class GridStore {
          WHERE id = ?`,
       )
       .run(id);
-    this.#db
-      .prepare(`DELETE FROM pending_pairs WHERE id = ? AND CAST(dustQty AS REAL) = 0`)
-      .run(id);
+    this.#db.prepare(`DELETE FROM pending_pairs WHERE id = ? AND CAST(dustQty AS REAL) = 0`).run(id);
   }
 
   markPendingPairAlerted(id: number): void {
@@ -1138,10 +1158,20 @@ export class GridStore {
       .prepare(`SELECT * FROM cycles WHERE sellClientOrderId = ?`)
       .get(expected.sellClientOrderId) as CycleRow | undefined;
     const fields: (keyof Omit<CycleRow, "id">)[] = [
-      "symbol", "environment", "generation", "level", "buyClientOrderId",
-      "sellClientOrderId", "buyQuote", "sellQuote", "feeQuote", "pnlQuote",
+      "symbol",
+      "environment",
+      "generation",
+      "level",
+      "buyClientOrderId",
+      "sellClientOrderId",
+      "buyQuote",
+      "sellQuote",
+      "feeQuote",
+      "pnlQuote",
     ];
-    const equivalent = actual !== undefined && decimalsEqual(actual.qty, expected.qty) &&
+    const equivalent =
+      actual !== undefined &&
+      decimalsEqual(actual.qty, expected.qty) &&
       fields.every((key) => actual[key] === expected[key]) &&
       actual.unvalued === (expected.unvalued ?? 0);
     if (!equivalent) {
@@ -1154,10 +1184,12 @@ export class GridStore {
     const actual = this.#db
       .prepare(`SELECT * FROM pending_pairs WHERE sourceClientOrderId = ?`)
       .get(source) as PendingPairRow | undefined;
-    const equivalent = actual !== undefined &&
+    const equivalent =
+      actual !== undefined &&
       actual.sourceClientOrderId === source &&
       actual.originClientOrderId === expected.originClientOrderId &&
-      actual.symbol === expected.symbol && actual.side === expected.side &&
+      actual.symbol === expected.symbol &&
+      actual.side === expected.side &&
       decimalsEqual(actual.qty, expected.qty) &&
       decimalsEqual(actual.dustQty, expected.dustQty ?? "0") &&
       actual.costBasisQuote === expected.costBasisQuote;
@@ -1175,17 +1207,20 @@ export class GridStore {
       const sameIdentity =
         actual.sourceClientOrderId === source &&
         actual.originClientOrderId === expected.originClientOrderId &&
-        actual.symbol === expected.symbol && actual.side === expected.side;
-      const exact = sameIdentity && decimalsEqual(actual.qty, expected.qty) &&
+        actual.symbol === expected.symbol &&
+        actual.side === expected.side;
+      const exact =
+        sameIdentity &&
+        decimalsEqual(actual.qty, expected.qty) &&
         decimalsEqual(actual.dustQty, expected.dustQty ?? "0") &&
         actual.costBasisQuote === expected.costBasisQuote;
       if (exact) return;
 
       const total = Number(expected.qty) + Number(expected.dustQty ?? "0");
-      const settledCost = total > 0
-        ? expected.costBasisQuote * Number(expected.dustQty ?? "0") / total
-        : 0;
-      const settledDust = sameIdentity && decimalsEqual(actual.qty, "0") &&
+      const settledCost = total > 0 ? (expected.costBasisQuote * Number(expected.dustQty ?? "0")) / total : 0;
+      const settledDust =
+        sameIdentity &&
+        decimalsEqual(actual.qty, "0") &&
         decimalsEqual(actual.dustQty, expected.dustQty ?? "0") &&
         actual.replacementClientOrderId === null &&
         Math.abs(actual.costBasisQuote - settledCost) <= Number.EPSILON * Math.max(1, settledCost);
@@ -1197,38 +1232,56 @@ export class GridStore {
   }
 
   #equivalentReplacementFor(expected: PendingPairInput): boolean {
-    const replacements = this.#db.prepare(
-      `SELECT * FROM orders
+    const replacements = this.#db
+      .prepare(
+        `SELECT * FROM orders
        WHERE pairClientOrderId = ?
        ORDER BY createdAt`,
-    ).all(
-      expected.originClientOrderId,
-    ) as OrderRow[];
-    return replacements.some((replacement) =>
-      replacement.pairClientOrderId === expected.originClientOrderId &&
-      decimalsEqual(replacement.origQty, expected.qty));
+      )
+      .all(expected.originClientOrderId) as OrderRow[];
+    return replacements.some(
+      (replacement) =>
+        replacement.pairClientOrderId === expected.originClientOrderId &&
+        decimalsEqual(replacement.origQty, expected.qty),
+    );
   }
 
   // ---- fee-integrity evidence and deferred consequences ------------------
 
   recordFeeGap(g: FeeGapInput): FeeGapRow {
     const now = g.now ?? Date.now();
-    const inserted = this.#db.prepare(
-      `INSERT OR IGNORE INTO fee_gaps
+    const inserted = this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO fee_gaps
        (dedupeKey, symbol, clientOrderId, exchangeOrderId, tradeId, evidenceIdentity, kind,
         severity, status, message, rawPayload, createdAt, updatedAt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?)`,
-    ).run(
-      g.dedupeKey, g.symbol, g.clientOrderId, g.exchangeOrderId, g.tradeId,
-      g.evidenceIdentity, g.kind, g.severity, g.message, g.rawPayload, now, now,
-    );
+      )
+      .run(
+        g.dedupeKey,
+        g.symbol,
+        g.clientOrderId,
+        g.exchangeOrderId,
+        g.tradeId,
+        g.evidenceIdentity,
+        g.kind,
+        g.severity,
+        g.message,
+        g.rawPayload,
+        now,
+        now,
+      );
     const row = this.#db.prepare(`SELECT * FROM fee_gaps WHERE dedupeKey = ?`).get(g.dedupeKey) as FeeGapRow;
-    if (inserted.changes === 0 && (
-      row.symbol !== g.symbol || row.clientOrderId !== g.clientOrderId ||
-      row.exchangeOrderId !== g.exchangeOrderId || row.tradeId !== g.tradeId ||
-      row.evidenceIdentity !== g.evidenceIdentity || row.kind !== g.kind ||
-      row.severity !== g.severity
-    )) {
+    if (
+      inserted.changes === 0 &&
+      (row.symbol !== g.symbol ||
+        row.clientOrderId !== g.clientOrderId ||
+        row.exchangeOrderId !== g.exchangeOrderId ||
+        row.tradeId !== g.tradeId ||
+        row.evidenceIdentity !== g.evidenceIdentity ||
+        row.kind !== g.kind ||
+        row.severity !== g.severity)
+    ) {
       throw new Error(`non-equivalent fee gap already exists for ${g.dedupeKey}`);
     }
     return row;
@@ -1236,8 +1289,8 @@ export class GridStore {
 
   feeGaps(status?: FeeGapStatus): FeeGapRow[] {
     return status === undefined
-      ? this.#db.prepare(`SELECT * FROM fee_gaps ORDER BY id`).all() as FeeGapRow[]
-      : this.#db.prepare(`SELECT * FROM fee_gaps WHERE status = ? ORDER BY id`).all(status) as FeeGapRow[];
+      ? (this.#db.prepare(`SELECT * FROM fee_gaps ORDER BY id`).all() as FeeGapRow[])
+      : (this.#db.prepare(`SELECT * FROM fee_gaps WHERE status = ? ORDER BY id`).all(status) as FeeGapRow[]);
   }
 
   openFeeGapsForOrder(clientOrderId: string): FeeGapRow[] {
@@ -1247,17 +1300,23 @@ export class GridStore {
   }
 
   hasOpenFeeGaps(severity?: FeeGapSeverity): boolean {
-    const row = severity === undefined
-      ? this.#db.prepare(`SELECT 1 FROM fee_gaps WHERE status = 'OPEN' LIMIT 1`).get()
-      : this.#db.prepare(`SELECT 1 FROM fee_gaps WHERE status = 'OPEN' AND severity = ? LIMIT 1`).get(severity);
+    const row =
+      severity === undefined
+        ? this.#db.prepare(`SELECT 1 FROM fee_gaps WHERE status = 'OPEN' LIMIT 1`).get()
+        : this.#db
+            .prepare(`SELECT 1 FROM fee_gaps WHERE status = 'OPEN' AND severity = ? LIMIT 1`)
+            .get(severity);
     return row !== undefined;
   }
 
   /** Open evidence and unapplied consequences both make fee-derived money and
    * inventory totals unsafe. */
   hasFeeIntegrityIssues(): boolean {
-    return this.hasOpenFeeGaps() ||
-      this.#db.prepare(`SELECT 1 FROM deferred_consequences WHERE status = 'PENDING' LIMIT 1`).get() !== undefined;
+    return (
+      this.hasOpenFeeGaps() ||
+      this.#db.prepare(`SELECT 1 FROM deferred_consequences WHERE status = 'PENDING' LIMIT 1`).get() !==
+        undefined
+    );
   }
 
   #resolveFeeGapInTransaction(dedupeKey: string, payload: string, now: number): boolean {
@@ -1282,54 +1341,76 @@ export class GridStore {
         if (!fill) throw new Error(`fee gap ${dedupeKey} names missing trade ${gap.tradeId}`);
         quoteDelta -= fill.feeQuote;
         baseDelta -= fill.feeBase;
-        this.#db.prepare(
-          `UPDATE fills SET feeQuote = ?, feeBase = ?, feeUnvalued = ?
+        this.#db
+          .prepare(
+            `UPDATE fills SET feeQuote = ?, feeBase = ?, feeUnvalued = ?
            WHERE symbol = ? AND tradeId = ?`,
-        ).run(feeQuote, feeBase, values.unvalued ? 1 : 0, gap.symbol, gap.tradeId);
+          )
+          .run(feeQuote, feeBase, values.unvalued ? 1 : 0, gap.symbol, gap.tradeId);
       }
-      this.#db.prepare(
-        `UPDATE orders SET feeQuote = feeQuote + ?, feeBase = feeBase + ?, updatedAt = ?
+      this.#db
+        .prepare(
+          `UPDATE orders SET feeQuote = feeQuote + ?, feeBase = feeBase + ?, updatedAt = ?
          WHERE clientOrderId = ?`,
-      ).run(quoteDelta, baseDelta, now, gap.clientOrderId);
-      const anyUnvaluedFill = this.#db
-        .prepare(`SELECT 1 FROM fills WHERE clientOrderId = ? AND feeUnvalued = 1 LIMIT 1`)
-        .get(gap.clientOrderId) !== undefined;
-      this.#db.prepare(`UPDATE orders SET feeUnvalued = ? WHERE clientOrderId = ?`)
+        )
+        .run(quoteDelta, baseDelta, now, gap.clientOrderId);
+      const anyUnvaluedFill =
+        this.#db
+          .prepare(`SELECT 1 FROM fills WHERE clientOrderId = ? AND feeUnvalued = 1 LIMIT 1`)
+          .get(gap.clientOrderId) !== undefined;
+      this.#db
+        .prepare(`UPDATE orders SET feeUnvalued = ? WHERE clientOrderId = ?`)
         .run(anyUnvaluedFill || values.unvalued ? 1 : 0, gap.clientOrderId);
 
-      this.#db.prepare(
-        `UPDATE cycles SET feeQuote = feeQuote + ?, pnlQuote = pnlQuote - ?
+      this.#db
+        .prepare(
+          `UPDATE cycles SET feeQuote = feeQuote + ?, pnlQuote = pnlQuote - ?
          WHERE sellClientOrderId = ?`,
-      ).run(quoteDelta, quoteDelta, gap.clientOrderId);
+        )
+        .run(quoteDelta, quoteDelta, gap.clientOrderId);
       const order = this.getOrder(gap.clientOrderId);
       if (order?.side === "BUY" && Number(order.executedQty) > 0 && quoteDelta !== 0) {
-        this.#db.prepare(
-          `UPDATE cycles
+        this.#db
+          .prepare(
+            `UPDATE cycles
            SET feeQuote = feeQuote + (? * CAST(qty AS REAL) / ?),
                pnlQuote = pnlQuote - (? * CAST(qty AS REAL) / ?)
            WHERE buyClientOrderId = ?`,
-        ).run(quoteDelta, Number(order.executedQty), quoteDelta, Number(order.executedQty), gap.clientOrderId);
-        this.#db.prepare(
-          `UPDATE pending_pairs
+          )
+          .run(
+            quoteDelta,
+            Number(order.executedQty),
+            quoteDelta,
+            Number(order.executedQty),
+            gap.clientOrderId,
+          );
+        this.#db
+          .prepare(
+            `UPDATE pending_pairs
            SET costBasisQuote = costBasisQuote +
              (? * (CAST(qty AS REAL) + CAST(dustQty AS REAL)) / ?)
            WHERE sourceClientOrderId = ?`,
-        ).run(quoteDelta, Number(order.executedQty), gap.clientOrderId);
+          )
+          .run(quoteDelta, Number(order.executedQty), gap.clientOrderId);
       }
-      this.#db.prepare(
-        `UPDATE cycles
+      this.#db
+        .prepare(
+          `UPDATE cycles
          SET unvalued = CASE WHEN
            COALESCE((SELECT feeUnvalued FROM orders WHERE clientOrderId = cycles.buyClientOrderId), 0) = 1 OR
            COALESCE((SELECT feeUnvalued FROM orders WHERE clientOrderId = cycles.sellClientOrderId), 0) = 1
          THEN 1 ELSE 0 END
          WHERE buyClientOrderId = ? OR sellClientOrderId = ?`,
-      ).run(gap.clientOrderId, gap.clientOrderId);
+        )
+        .run(gap.clientOrderId, gap.clientOrderId);
     }
 
-    this.#db.prepare(
-      `UPDATE fee_gaps SET status = 'RESOLVED', resolutionPayload = ?, updatedAt = ?, resolvedAt = ?
+    this.#db
+      .prepare(
+        `UPDATE fee_gaps SET status = 'RESOLVED', resolutionPayload = ?, updatedAt = ?, resolvedAt = ?
        WHERE dedupeKey = ? AND status = 'OPEN'`,
-    ).run(payload, now, now, dedupeKey);
+      )
+      .run(payload, now, now, dedupeKey);
     return true;
   }
 
@@ -1342,27 +1423,42 @@ export class GridStore {
     if (d.gapKeys.length === 0) throw new Error(`deferred consequence ${d.dedupeKey} has no fee gaps`);
     const now = d.now ?? Date.now();
     const gapKeys = JSON.stringify([...d.gapKeys].sort());
-    const inserted = this.#db.prepare(
-      `INSERT OR IGNORE INTO deferred_consequences
+    const inserted = this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO deferred_consequences
        (dedupeKey, clientOrderId, consequenceKind, terminalState, executedQty,
         cummulativeQuoteQty, buyClientOrderId, buyCostSnapshot, gapKeys,
         consequencePayload, status, createdAt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
-    ).run(
-      d.dedupeKey, d.clientOrderId, d.consequenceKind, d.terminalState, d.executedQty,
-      d.cummulativeQuoteQty, d.buyClientOrderId, d.buyCostSnapshot, gapKeys,
-      d.consequencePayload, now,
-    );
+      )
+      .run(
+        d.dedupeKey,
+        d.clientOrderId,
+        d.consequenceKind,
+        d.terminalState,
+        d.executedQty,
+        d.cummulativeQuoteQty,
+        d.buyClientOrderId,
+        d.buyCostSnapshot,
+        gapKeys,
+        d.consequencePayload,
+        now,
+      );
     const row = this.#db
       .prepare(`SELECT * FROM deferred_consequences WHERE dedupeKey = ?`)
       .get(d.dedupeKey) as DeferredConsequenceRow;
-    if (inserted.changes === 0 && (
-      row.clientOrderId !== d.clientOrderId || row.consequenceKind !== d.consequenceKind ||
-      row.terminalState !== d.terminalState || !decimalsEqual(row.executedQty, d.executedQty) ||
-      !decimalsEqual(row.cummulativeQuoteQty, d.cummulativeQuoteQty) ||
-      row.buyClientOrderId !== d.buyClientOrderId || row.buyCostSnapshot !== d.buyCostSnapshot ||
-      row.gapKeys !== gapKeys || row.consequencePayload !== d.consequencePayload
-    )) {
+    if (
+      inserted.changes === 0 &&
+      (row.clientOrderId !== d.clientOrderId ||
+        row.consequenceKind !== d.consequenceKind ||
+        row.terminalState !== d.terminalState ||
+        !decimalsEqual(row.executedQty, d.executedQty) ||
+        !decimalsEqual(row.cummulativeQuoteQty, d.cummulativeQuoteQty) ||
+        row.buyClientOrderId !== d.buyClientOrderId ||
+        row.buyCostSnapshot !== d.buyCostSnapshot ||
+        row.gapKeys !== gapKeys ||
+        row.consequencePayload !== d.consequencePayload)
+    ) {
       throw new Error(`non-equivalent deferred consequence already exists for ${d.dedupeKey}`);
     }
     return row;
@@ -1370,8 +1466,12 @@ export class GridStore {
 
   deferredConsequences(status?: "PENDING" | "APPLIED"): DeferredConsequenceRow[] {
     return status === undefined
-      ? this.#db.prepare(`SELECT * FROM deferred_consequences ORDER BY id`).all() as DeferredConsequenceRow[]
-      : this.#db.prepare(`SELECT * FROM deferred_consequences WHERE status = ? ORDER BY id`).all(status) as DeferredConsequenceRow[];
+      ? (this.#db
+          .prepare(`SELECT * FROM deferred_consequences ORDER BY id`)
+          .all() as DeferredConsequenceRow[])
+      : (this.#db
+          .prepare(`SELECT * FROM deferred_consequences WHERE status = ? ORDER BY id`)
+          .all(status) as DeferredConsequenceRow[]);
   }
 
   /**
@@ -1402,11 +1502,14 @@ export class GridStore {
         }
         this.#resolveFeeGapInTransaction(resolution.dedupeKey, resolution.payload, now);
       }
-      const stillOpen = this.#db.prepare(
-        `SELECT dedupeKey FROM fee_gaps WHERE dedupeKey IN (${required.map(() => "?").join(",")}) AND status != 'RESOLVED' LIMIT 1`,
-      ).get(...required) as { dedupeKey: string } | undefined;
+      const stillOpen = this.#db
+        .prepare(
+          `SELECT dedupeKey FROM fee_gaps WHERE dedupeKey IN (${required.map(() => "?").join(",")}) AND status != 'RESOLVED' LIMIT 1`,
+        )
+        .get(...required) as { dedupeKey: string } | undefined;
       if (stillOpen) throw new Error(`fee gap ${stillOpen.dedupeKey} remains unresolved`);
-      if (input.state.clientOrderId !== d.clientOrderId) throw new Error(`resolved consequence order mismatch`);
+      if (input.state.clientOrderId !== d.clientOrderId)
+        throw new Error(`resolved consequence order mismatch`);
       const terminal = JSON.parse(d.terminalState) as Parameters<GridStore["applyOrderState"]>[0];
       if (
         input.state.status !== terminal.status ||
@@ -1417,15 +1520,18 @@ export class GridStore {
         throw new Error(`resolved consequence terminal state mismatch for ${d.clientOrderId}`);
       }
       if (d.consequenceKind === "BUY_PAIR") {
-        if (!input.pending || input.cycle) throw new Error(`BUY_PAIR resolution requires exactly one pending pair`);
+        if (!input.pending || input.cycle)
+          throw new Error(`BUY_PAIR resolution requires exactly one pending pair`);
         this.applyOrderStateWithPendingPair(input.state, input.pending);
       } else {
         if (!input.cycle) throw new Error(`SELL_CYCLE resolution requires a cycle`);
         this.applyTerminalSellConsequence(input.state, input.cycle, input.pending);
       }
-      this.#db.prepare(
-        `UPDATE deferred_consequences SET status = 'APPLIED', appliedAt = ? WHERE id = ? AND status = 'PENDING'`,
-      ).run(now, d.id);
+      this.#db
+        .prepare(
+          `UPDATE deferred_consequences SET status = 'APPLIED', appliedAt = ? WHERE id = ? AND status = 'PENDING'`,
+        )
+        .run(now, d.id);
       return true;
     })();
   }
@@ -1536,8 +1642,9 @@ export class GridStore {
   }
 
   unknownExecutionReports(): UnknownExecutionReportRow[] {
-    return this.#db.prepare(`SELECT * FROM unknown_execution_reports ORDER BY id`).all() as
-      UnknownExecutionReportRow[];
+    return this.#db
+      .prepare(`SELECT * FROM unknown_execution_reports ORDER BY id`)
+      .all() as UnknownExecutionReportRow[];
   }
 
   activateQuarantine(symbol: string, reason: string, evidenceKey?: string, now = Date.now()): QuarantineRow {
@@ -1555,11 +1662,13 @@ export class GridStore {
   }
 
   activeQuarantine(symbol?: string): QuarantineRow | undefined {
-    return (symbol === undefined
-      ? this.#db.prepare(`SELECT * FROM quarantines WHERE active = 1 ORDER BY id DESC LIMIT 1`).get()
-      : this.#db.prepare(`SELECT * FROM quarantines WHERE active = 1 AND symbol = ? ORDER BY id DESC LIMIT 1`).get(symbol)) as
-      | QuarantineRow
-      | undefined;
+    return (
+      symbol === undefined
+        ? this.#db.prepare(`SELECT * FROM quarantines WHERE active = 1 ORDER BY id DESC LIMIT 1`).get()
+        : this.#db
+            .prepare(`SELECT * FROM quarantines WHERE active = 1 AND symbol = ? ORDER BY id DESC LIMIT 1`)
+            .get(symbol)
+    ) as QuarantineRow | undefined;
   }
 
   /** Operator recovery only: callers perform import/resolution in this transaction. */
@@ -1592,8 +1701,9 @@ export class GridStore {
          VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .run(input.symbol, input.kind, input.qty, input.costBasisQuote, input.note, input.now ?? Date.now());
-    return this.#db.prepare(`SELECT * FROM inventory_adjustments WHERE id = ?`).get(result.lastInsertRowid) as
-      InventoryAdjustmentRow;
+    return this.#db
+      .prepare(`SELECT * FROM inventory_adjustments WHERE id = ?`)
+      .get(result.lastInsertRowid) as InventoryAdjustmentRow;
   }
 
   inventoryAdjustments(symbol: string): InventoryAdjustmentRow[] {
@@ -1904,6 +2014,35 @@ export class GridStore {
     return this.#db.prepare(`SELECT * FROM events ORDER BY id DESC LIMIT ?`).all(limit) as EventRow[];
   }
 
+  /**
+   * Bounded web history. Older/initial pages are newest first; `afterId`
+   * pages are oldest first so a busy follower consumes every event in cursor
+   * order instead of jumping to the newest page and leaving a silent hole.
+   * The INTEGER PRIMARY KEY covers all kinds and idx_events_kind_id covers a
+   * kind-filtered cursor in either direction.
+   */
+  eventsPage(input: { limit: number; beforeId?: number; afterId?: number; kind?: string }): EventRow[] {
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+    if (input.kind !== undefined) {
+      conditions.push("kind = ?");
+      params.push(input.kind);
+    }
+    if (input.beforeId !== undefined) {
+      conditions.push("id < ?");
+      params.push(input.beforeId);
+    }
+    if (input.afterId !== undefined) {
+      conditions.push("id > ?");
+      params.push(input.afterId);
+    }
+    const where = conditions.length === 0 ? "" : ` WHERE ${conditions.join(" AND ")}`;
+    const direction = input.afterId === undefined ? "DESC" : "ASC";
+    return this.#db
+      .prepare(`SELECT id, ts, kind, message FROM events${where} ORDER BY id ${direction} LIMIT ?`)
+      .all(...params, input.limit) as EventRow[];
+  }
+
   // ---- web control sessions (21.3) ----------------------------------------
   // `hashedId` throughout: callers hash the cookie value before it reaches the
   // store, so a raw session id is never written to disk.
@@ -1913,9 +2052,9 @@ export class GridStore {
       this.#db
         .prepare(`INSERT OR REPLACE INTO web_sessions (id, createdAt, lastSeenAt, ip) VALUES (?, ?, ?, ?)`)
         .run(hashedId, nowMs, nowMs, ip);
-      this.#db.prepare(
-        `INSERT OR IGNORE INTO web_session_ips (sessionId, ip, firstSeenAt) VALUES (?, ?, ?)`,
-      ).run(hashedId, ip, nowMs);
+      this.#db
+        .prepare(`INSERT OR IGNORE INTO web_session_ips (sessionId, ip, firstSeenAt) VALUES (?, ?, ?)`)
+        .run(hashedId, ip, nowMs);
     })();
   }
 
@@ -1936,13 +2075,16 @@ export class GridStore {
   }
 
   hasWebSessionIp(hashedId: string, ip: string): boolean {
-    return this.#db.prepare(`SELECT 1 FROM web_session_ips WHERE sessionId = ? AND ip = ?`).get(hashedId, ip) !== undefined;
+    return (
+      this.#db.prepare(`SELECT 1 FROM web_session_ips WHERE sessionId = ? AND ip = ?`).get(hashedId, ip) !==
+      undefined
+    );
   }
 
   addWebSessionIp(hashedId: string, ip: string, nowMs: number): void {
-    this.#db.prepare(
-      `INSERT OR IGNORE INTO web_session_ips (sessionId, ip, firstSeenAt) VALUES (?, ?, ?)`,
-    ).run(hashedId, ip, nowMs);
+    this.#db
+      .prepare(`INSERT OR IGNORE INTO web_session_ips (sessionId, ip, firstSeenAt) VALUES (?, ?, ?)`)
+      .run(hashedId, ip, nowMs);
   }
 
   deleteWebSession(hashedId: string): void {
@@ -1963,10 +2105,12 @@ export class GridStore {
   /** Drop everything idle past the TTL; returns how many went. */
   pruneWebSessions(cutoffMs: number): number {
     return this.#db.transaction(() => {
-      this.#db.prepare(
-        `DELETE FROM web_session_ips WHERE sessionId IN
+      this.#db
+        .prepare(
+          `DELETE FROM web_session_ips WHERE sessionId IN
            (SELECT id FROM web_sessions WHERE lastSeenAt < ?)`,
-      ).run(cutoffMs);
+        )
+        .run(cutoffMs);
       return this.#db.prepare(`DELETE FROM web_sessions WHERE lastSeenAt < ?`).run(cutoffMs).changes;
     })();
   }

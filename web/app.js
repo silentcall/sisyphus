@@ -17,6 +17,15 @@
 
 const CSRF = { "X-Requested-With": "sisyphus-web", "Content-Type": "application/json" };
 const POLL_MS = 5000;
+const {
+  LOG_PAGE_CAP,
+  configValueState,
+  mergeEvents,
+  olderButtonState,
+  resolveRoute,
+  stagedBanner,
+  stagedBaselineValue,
+} = globalThis.SisyphusUiLogic;
 
 const $ = (id) => document.getElementById(id);
 
@@ -44,6 +53,30 @@ function notice(node, message) {
   }
   node.textContent = message;
   show(node, true);
+}
+
+// The hash is untrusted. Only this closed switch decides which already-known
+// nodes are shown; raw hash text is never a selector, id, class or content.
+const ROUTES = Object.freeze({
+  overview: { panelId: "overview-panel", navId: "nav-overview" },
+  config: { panelId: "config-panel", navId: "nav-config" },
+  logs: { panelId: "logs-panel", navId: "nav-logs" },
+});
+let activeRoute = resolveRoute(location.hash);
+let routeVersion = 0;
+
+function applyRoute() {
+  const next = resolveRoute(location.hash);
+  activeRoute = next;
+  routeVersion += 1;
+  for (const name of ["overview", "config", "logs"]) {
+    const route = ROUTES[name];
+    const selected = name === next;
+    show($(route.panelId), selected);
+    if (selected) $(route.navId).setAttribute("aria-current", "page");
+    else $(route.navId).removeAttribute("aria-current");
+  }
+  if (!$("panel").hidden) requestRefresh();
 }
 
 // ---- transport --------------------------------------------------------------
@@ -280,7 +313,7 @@ function renderVerdict(status) {
  */
 function gateControls(status) {
   const settled = status.phase === undefined || status.phase === "running";
-  for (const id of ["restart", "stop", "config-submit"]) {
+  for (const id of ["restart", "stop", "config-submit", "config-full-submit"]) {
     const el = $(id);
     if (el) el.disabled = !settled;
   }
@@ -382,10 +415,12 @@ function renderStatus(status) {
   renderPrice(status);
   renderVerdict(status);
   gateControls(status);
-  renderLadder(status);
-  renderFigures(status);
-  renderFills(status);
-  fillConfigDefaults(status);
+  if (activeRoute === "overview") {
+    renderLadder(status);
+    renderFigures(status);
+    renderFills(status);
+    fillConfigDefaults(status);
+  }
 }
 
 /** Seed the config inputs from the running config, but never fight the
@@ -471,7 +506,11 @@ async function runPending() {
   };
   notice($("panel-error"), done[action] ?? "Done. Watch the log below.");
   $("panel-error").className = "notice notice-ok";
-  if (action !== "stop" && action !== "restart") await refresh();
+  if (action === "config") {
+    touched.clear();
+    configFullTouched.clear();
+  }
+  if (action !== "stop" && action !== "restart") requestRefresh();
 }
 
 // ---- config form ------------------------------------------------------------
@@ -516,8 +555,7 @@ function fieldError(name, value) {
 
 /** Only fields the operator actually filled in are sent. Everything else is
  *  left alone — a blank box means "don't touch this", not "set it to zero". */
-function configPayload() {
-  const form = $("config-form");
+function configPayload(form = $("config-form"), baseline = null) {
   const payload = {};
   for (const name of NUMERIC_FIELDS) {
     const raw = (form.elements[name]?.value ?? "").trim();
@@ -525,6 +563,7 @@ function configPayload() {
     const value = Number(raw);
     const problem = fieldError(name, value);
     if (problem !== null) return { error: `${name} ${problem}.`, field: name };
+    if (baseline?.has(name) && baseline.get(name) === value) continue;
     payload[name] = value;
   }
   // Checked only when the operator supplied both: staging one half of a range
@@ -535,6 +574,154 @@ function configPayload() {
     }
   }
   return { payload };
+}
+
+const CONFIG_STATE_IDS = Object.freeze({
+  lowerBound: "lowerBound",
+  upperBound: "upperBound",
+  numGrids: "numGrids",
+  quotePerOrder: "quotePerOrder",
+  totalQuoteCapital: "totalQuoteCapital",
+  maxDailyLossQuote: "maxDailyLossQuote",
+  maxUnrealizedLossQuote: "maxUnrealizedLossQuote",
+});
+const REFUSED_IDS = Object.freeze({
+  useTestnet: "refused-useTestnet",
+  shadowMode: "refused-shadowMode",
+  symbol: "refused-symbol",
+  autopilotEnabled: "refused-autopilotEnabled",
+});
+const configFullTouched = new Set();
+const configFullBaseline = new Map();
+
+function renderConfig(payload) {
+  const banner = stagedBanner(payload.staged);
+  notice($("staged-banner"), banner.visible ? banner.text : null);
+  $("staged-banner").className = `notice notice-${banner.tone}`;
+  $("config-snapshot-age").textContent =
+    typeof payload.staged?.capturedAtMs === "number"
+      ? `snapshot ${clock(payload.staged.capturedAtMs)}`
+      : "snapshot unknown";
+
+  const readonly = $("readonly-config");
+  clear(readonly);
+  const form = $("config-full-form");
+  const hasKnownStaged = payload.staged?.state === "in-sync" || payload.staged?.state === "different";
+  if (!hasKnownStaged) configFullBaseline.clear();
+  for (const entry of Array.isArray(payload.keys) ? payload.keys : []) {
+    if (entry.access === "editable" && Object.hasOwn(CONFIG_STATE_IDS, entry.key)) {
+      const input = form.elements[entry.key];
+      const hasStaged = Object.hasOwn(entry, "staged");
+      const shown = hasStaged ? entry.staged : entry.running;
+      if (!configFullTouched.has(entry.key) && document.activeElement !== input) {
+        input.value = shown === undefined || shown === null ? "" : String(shown);
+        const baseline = stagedBaselineValue(payload.staged, entry);
+        if (baseline === undefined) configFullBaseline.delete(entry.key);
+        else configFullBaseline.set(entry.key, baseline);
+      }
+      const state = $(`config-state-${CONFIG_STATE_IDS[entry.key]}`);
+      if (state) state.textContent = configValueState(entry);
+      continue;
+    }
+    if (entry.access === "refused" && Object.hasOwn(REFUSED_IDS, entry.key)) {
+      $(REFUSED_IDS[entry.key]).textContent =
+        `${configValueState(entry)} — ${entry.reason ?? "not remotely editable"}`;
+      continue;
+    }
+    if (entry.access === "read-only-other") {
+      const row = el("div");
+      row.appendChild(el("dt", null, entry.key));
+      row.appendChild(el("dd", null, configValueState(entry)));
+      readonly.appendChild(row);
+    }
+  }
+  $("geometry-refusal").textContent = payload.geometry?.refusal ?? "";
+  $("geometry-restart-summary").textContent = payload.geometry?.restartSummary ?? "";
+}
+
+// ---- bounded event history -------------------------------------------------
+
+let logEvents = [];
+let logsLoaded = false;
+let olderRequested = false;
+let logsEndReached = false;
+
+function eventMatchesSearch(event) {
+  const needle = $("logs-search").value.trim().toLocaleLowerCase();
+  if (needle === "") return true;
+  return `${event.kind} ${event.message}`.toLocaleLowerCase().includes(needle);
+}
+
+function eventRow(event) {
+  const row = el("li", "row");
+  row.dataset.eventId = String(event.id);
+  row.appendChild(el("span", "row-time", clock(event.ts)));
+  row.appendChild(el("span", "row-side", event.kind));
+  row.appendChild(el("span", "row-body", event.message));
+  return row;
+}
+
+function updateLogMeta() {
+  const shown = logEvents.filter(eventMatchesSearch).length;
+  $("logs-count").textContent = `${shown} shown · ${logEvents.length} loaded`;
+  show($("logs-empty"), shown === 0);
+  const olderState = olderButtonState(logEvents.length, logsEndReached);
+  $("logs-older").disabled = olderState.disabled;
+  $("logs-older").textContent = olderState.text;
+}
+
+function renderLogWindow() {
+  const list = $("logs-events");
+  clear(list);
+  for (const event of logEvents) {
+    if (eventMatchesSearch(event)) list.appendChild(eventRow(event));
+  }
+  updateLogMeta();
+}
+
+function mergeLogPage(incoming, older) {
+  const known = new Set(logEvents.map((event) => event.id));
+  const next = mergeEvents(logEvents, incoming, LOG_PAGE_CAP);
+  const retained = new Set(next.map((event) => event.id));
+  const additions = incoming.filter((event) => !known.has(event.id) && retained.has(event.id));
+  const list = $("logs-events");
+  if (!logsLoaded) {
+    logEvents = next;
+    logsLoaded = true;
+    renderLogWindow();
+    return;
+  }
+
+  logEvents = next;
+  if (older) {
+    for (const event of additions) {
+      if (eventMatchesSearch(event)) list.appendChild(eventRow(event));
+    }
+  } else {
+    for (const event of additions.slice().sort((left, right) => left.id - right.id)) {
+      if (eventMatchesSearch(event)) list.prepend(eventRow(event));
+    }
+  }
+  for (const child of [...list.children]) {
+    if (!retained.has(Number(child.dataset.eventId))) child.remove();
+  }
+  updateLogMeta();
+}
+
+async function fetchLogPage(older, seq, version) {
+  const oldest = logEvents.at(-1)?.id;
+  const newest = logEvents.at(0)?.id;
+  if (older && oldest === undefined) return;
+  const query = new URLSearchParams({ limit: "100" });
+  if (older) query.set("beforeId", String(oldest));
+  else if (newest !== undefined) query.set("afterId", String(newest));
+  const result = await api(`/api/events?${query.toString()}`);
+  if (seq !== pollSeq || version !== routeVersion || activeRoute !== "logs") return;
+  if (result.status === 200) {
+    const incoming = Array.isArray(result.body.events) ? result.body.events : [];
+    if ((older || !logsLoaded) && incoming.length < 100) logsEndReached = true;
+    mergeLogPage(incoming, older);
+  }
 }
 
 // ---- polling ----------------------------------------------------------------
@@ -554,6 +741,11 @@ let timer = null;
 let polling = false;
 let pollSeq = 0;
 
+function requestRefresh() {
+  if (polling) return;
+  void refresh();
+}
+
 async function refresh() {
   if (polling) return; // a poll is already in flight; the next tick will do
   polling = true;
@@ -572,14 +764,30 @@ async function refresh() {
     }
     renderStatus(status.body);
     beat();
-    const events = await api("/api/events?limit=20");
-    if (seq !== pollSeq) return;
-    if (events.status === 200) renderEvents(events.body.events ?? []);
-    const candidates = await api("/api/candidates");
-    if (seq !== pollSeq) return;
-    if (candidates.status === 200) renderCandidates(candidates.body);
+    const route = activeRoute;
+    const version = routeVersion;
+    if (route === "overview") {
+      const events = await api("/api/events?limit=20");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
+      if (events.status === 200) renderEvents(events.body.events ?? []);
+      const candidates = await api("/api/candidates");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
+      if (candidates.status === 200) renderCandidates(candidates.body);
+    } else if (route === "config") {
+      const config = await api("/api/config");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "config") return;
+      if (config.status === 200) renderConfig(config.body);
+    } else if (route === "logs") {
+      const older = olderRequested;
+      olderRequested = false;
+      if (older || !logsLoaded || $("logs-follow").checked) {
+        await fetchLogPage(older, seq, version);
+      }
+    }
   } finally {
     polling = false;
+    // A slow response may span one or more interval ticks. Only a later
+    // scheduled tick can re-arm polling after this request completes.
   }
 }
 
@@ -590,11 +798,11 @@ function toPanel() {
   show($("panel"), true);
   if (timer) clearInterval(timer);
   timer = setInterval(() => {
-    void refresh();
+    requestRefresh();
   }, POLL_MS);
   if (staleTimer) clearInterval(staleTimer);
   staleTimer = setInterval(checkStale, 1000);
-  void refresh();
+  applyRoute();
 }
 
 function toGate(message) {
@@ -603,6 +811,7 @@ function toGate(message) {
   if (staleTimer) clearInterval(staleTimer);
   staleTimer = null;
   lastBeatAt = 0;
+  pollSeq += 1;
   closeConfirm();
   show($("panel"), false);
   show($("gate"), true);
@@ -682,6 +891,8 @@ $("sign-out").addEventListener("click", async () => {
   toGate(null);
 });
 
+window.addEventListener("hashchange", applyRoute);
+
 $("config-form").addEventListener("input", (e) => {
   if (e.target && e.target.name) touched.add(e.target.name);
 });
@@ -700,6 +911,37 @@ $("config-form").addEventListener("submit", async (e) => {
     notice($("panel-error"), result.message);
     $("panel-error").className = "notice notice-alarm";
   }
+});
+
+$("config-full-form").addEventListener("input", (e) => {
+  if (e.target && e.target.name) configFullTouched.add(e.target.name);
+});
+
+$("config-full-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  notice($("panel-error"), null);
+  const { payload, error } = configPayload($("config-full-form"), configFullBaseline);
+  if (error) {
+    notice($("panel-error"), error);
+    $("panel-error").className = "notice notice-alarm";
+    return;
+  }
+  const result = await control("config", payload);
+  if (result && !result.ok) {
+    notice($("panel-error"), result.message);
+    $("panel-error").className = "notice notice-alarm";
+  }
+});
+
+$("logs-search").addEventListener("input", renderLogWindow);
+
+$("logs-older").addEventListener("click", () => {
+  olderRequested = true;
+  requestRefresh();
+});
+
+$("logs-follow").addEventListener("change", () => {
+  if ($("logs-follow").checked) requestRefresh();
 });
 
 $("stop").addEventListener("click", () => {
@@ -761,6 +1003,7 @@ document.addEventListener("keydown", (e) => {
 // A session cookie may already be valid from a previous visit; ask before
 // showing the sign-in form, so a returning operator lands straight on status.
 void (async () => {
+  applyRoute();
   const probe = await api("/api/status");
   if (probe.status === 200) toPanel();
 })();

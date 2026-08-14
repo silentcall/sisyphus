@@ -239,6 +239,33 @@ body {
   gap: 1.25rem;
 }
 
+.primary-nav {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.nav-item {
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  text-decoration: none;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 2px solid transparent;
+}
+
+.nav-item:hover,
+.nav-item[aria-current="page"] {
+  color: var(--text);
+  border-bottom-color: var(--buy);
+}
+
+.route-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
 /* LIVE is a global operating context, not merely a chip. A fixed cyan rail
    remains visible while the operator moves through the page. */
 .panel-live::before {
@@ -800,6 +827,75 @@ body {
   max-width: 44rem;
 }
 
+.config-value-state {
+  min-height: 1.2em;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  overflow-wrap: anywhere;
+}
+
+.config-read-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0.75rem 0 0;
+}
+
+.config-read-list > div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.4fr) minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.config-read-list > div:last-child {
+  border-bottom: 0;
+}
+
+.config-read-list dt,
+.config-read-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.config-read-list dt {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+
+.config-read-list dd {
+  color: var(--text-dim);
+  font-size: 0.82rem;
+}
+
+.logs-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+}
+
+.logs-search {
+  flex: 1 1 16rem;
+}
+
+.check-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.8rem;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+.logs-rows {
+  max-height: 38rem;
+  overflow-y: auto;
+}
+
 /* ---- notices ------------------------------------------------------------- */
 
 .notice {
@@ -932,6 +1028,10 @@ body {
     gap: 1.5rem;
   }
 
+  .route-panel {
+    gap: 1.5rem;
+  }
+
   .card {
     padding: 1.35rem 1.5rem;
   }
@@ -962,20 +1062,14 @@ body {
    zoomed viewport retains the mobile source-order flow instead of squeezing
    operational panes into a dashboard-shaped keyhole. */
 @media (min-width: 64rem) and (min-height: 42rem) {
-  .panel {
+  .overview-panel {
     display: grid;
     grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 0.65fr);
     grid-template-areas:
-      "masthead masthead"
       "ladder figures"
       "ladder streams"
-      "controls controls"
-      "notice notice";
+      "controls controls";
     align-items: start;
-  }
-
-  .masthead {
-    grid-area: masthead;
   }
 
   .ladder-panel {
@@ -993,10 +1087,6 @@ body {
 
   .controls {
     grid-area: controls;
-  }
-
-  #panel-error {
-    grid-area: notice;
   }
 
   .rows {
