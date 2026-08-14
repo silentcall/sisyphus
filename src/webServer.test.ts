@@ -39,6 +39,7 @@ import { rangeMarginViolation, synchronizeControlTokenAtStartup } from "./index.
 import { FileLogger } from "./logger.js";
 import { buildConfig, type GridBotConfig } from "./config.js";
 import { CONFIG_REFUSED_KEYS, type StagedConfigSnapshot } from "./webControl.js";
+import { CredentialRestrictionVerifier } from "./credentials.js";
 
 const TOKEN = "a".repeat(64);
 const ROTATED_TOKEN = "0123456789abcdef".repeat(4);
@@ -1078,6 +1079,40 @@ test("the candidates panel is session-gated, read-only, and serves the persisted
   }
 });
 
+test("acceptance 1: requesting /api/credentials makes no outbound exchange call", async () => {
+  const d = deps();
+  let outboundCalls = 0;
+  const verifier = new CredentialRestrictionVerifier({
+    store: d.store,
+    useTestnet: true,
+    rest: {
+      signed: async () => {
+        outboundCalls += 1;
+        throw new Error("a browser request reached the exchange");
+      },
+    },
+    onEvent: () => {},
+    now: () => 1_000,
+  });
+  d.credentials = verifier;
+  try {
+    const response = await handleRequest(d, directGet("/api/credentials", await directCookie(d)));
+    assert.equal(response.status, 200);
+    assert.equal(outboundCalls, 0, "snapshot serving must not invoke signed REST");
+  } finally {
+    d.store.close();
+  }
+});
+
+test("acceptance 7: /api/credentials is behind the session gate", async () => {
+  const d = deps({ credentials: { snapshot: () => ({}) as never } });
+  try {
+    assert.equal((await handleRequest(d, directGet("/api/credentials", ""))).status, 401);
+  } finally {
+    d.store.close();
+  }
+});
+
 test("regression: the report route serves only a prebuilt snapshot and performs no request-time builder work", async () => {
   // Omitted dep = 404 rather than a half-wired route that throws.
   const bare = deps();
@@ -1098,11 +1133,7 @@ test("regression: the report route serves only a prebuilt snapshot and performs 
     reportSnapshot,
   });
   try {
-    assert.equal(
-      (await handleRequest(d, directGet("/api/report", ""))).status,
-      401,
-      "a session is required",
-    );
+    assert.equal((await handleRequest(d, directGet("/api/report", ""))).status, 401, "a session is required");
 
     const cookie = await directCookie(d);
     const post = directGet("/api/report", cookie);

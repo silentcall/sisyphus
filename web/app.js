@@ -20,6 +20,8 @@ const POLL_MS = 5000;
 const {
   LOG_PAGE_CAP,
   configValueState,
+  credentialRowPresentation,
+  duration,
   mergeEvents,
   olderButtonState,
   resolveRoute,
@@ -60,6 +62,7 @@ function notice(node, message) {
 const ROUTES = Object.freeze({
   overview: { panelId: "overview-panel", navId: "nav-overview" },
   config: { panelId: "config-panel", navId: "nav-config" },
+  credentials: { panelId: "credentials-panel", navId: "nav-credentials" },
   logs: { panelId: "logs-panel", navId: "nav-logs" },
 });
 let activeRoute = resolveRoute(location.hash);
@@ -69,7 +72,7 @@ function applyRoute() {
   const next = resolveRoute(location.hash);
   activeRoute = next;
   routeVersion += 1;
-  for (const name of ["overview", "config", "logs"]) {
+  for (const name of ["overview", "config", "credentials", "logs"]) {
     const route = ROUTES[name];
     const selected = name === next;
     show($(route.panelId), selected);
@@ -639,6 +642,24 @@ function renderConfig(payload) {
   $("geometry-restart-summary").textContent = payload.geometry?.restartSummary ?? "";
 }
 
+function renderCredentials(payload) {
+  const source = payload.source ?? {};
+  $("credentials-source").textContent = `${source.envFile ?? ".env"} · ${source.mode ?? "mode unknown"}`;
+  $("credentials-age").textContent =
+    typeof payload.ageMs === "number" ? `checked ${duration(payload.ageMs)}` : "snapshot unknown";
+  const properties = payload.properties ?? {};
+  for (const [id, key] of [
+    ["withdrawals", "withdrawalsDisabled"],
+    ["spot", "spotOnly"],
+    ["ip", "ipRestricted"],
+  ]) {
+    const shown = credentialRowPresentation(properties[key], payload.ageMs);
+    const node = $(`credential-${id}`);
+    node.textContent = shown.text;
+    node.className = `credential-state credential-state-${shown.tone}`;
+  }
+}
+
 // ---- bounded event history -------------------------------------------------
 
 let logEvents = [];
@@ -777,6 +798,10 @@ async function refresh() {
       const config = await api("/api/config");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "config") return;
       if (config.status === 200) renderConfig(config.body);
+    } else if (route === "credentials") {
+      const credentials = await api("/api/credentials");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "credentials") return;
+      if (credentials.status === 200) renderCredentials(credentials.body);
     } else if (route === "logs") {
       const older = olderRequested;
       olderRequested = false;

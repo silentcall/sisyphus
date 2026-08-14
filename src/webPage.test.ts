@@ -80,7 +80,7 @@ test("every asset the page references is local and servable", () => {
 });
 
 interface UiLogic {
-  resolveRoute: (hash: string) => "overview" | "config" | "logs";
+  resolveRoute: (hash: string) => "overview" | "config" | "credentials" | "logs";
   mergeEvents: (
     current: Array<{ id: number; ts: number; kind: string; message: string }>,
     incoming: Array<{ id: number; ts: number; kind: string; message: string }>,
@@ -101,6 +101,11 @@ interface UiLogic {
     disabled: boolean;
     text: string;
   };
+  credentialRowPresentation: (
+    property: { state: string; compliant: boolean | null },
+    ageMs: number | null,
+  ) => { tone: string; text: string };
+  duration: (ageMs: number | null) => string;
 }
 
 function browserLogic(): UiLogic {
@@ -185,14 +190,65 @@ test("load older exposes and disables a no-older-events terminal state", () => {
 test("acceptance 9: navigation is keyboard-operable and hidden panels leave the tab order", () => {
   const overview = html.indexOf('id="nav-overview"');
   const config = html.indexOf('id="nav-config"');
+  const credentials = html.indexOf('id="nav-credentials"');
   const logs = html.indexOf('id="nav-logs"');
-  assert.ok(overview >= 0 && overview < config && config < logs, "links are in DOM navigation order");
+  assert.ok(
+    overview >= 0 && overview < config && config < credentials && credentials < logs,
+    "links are in DOM navigation order",
+  );
   assert.match(html, /<a id="nav-overview"[^>]*href="#\/overview"/);
   assert.match(html, /id="config-panel"[^>]*hidden/);
+  assert.match(html, /id="credentials-panel"[^>]*hidden/);
   assert.match(html, /id="logs-panel"[^>]*hidden/);
   assert.match(jsCode, /setAttribute\("aria-current", "page"\)/);
   assert.match(css, /:focus-visible/);
   assert.match(css, /\[hidden\][\s\S]*?display: none !important/);
+});
+
+test("credentials route is closed-set and is fetched only while that panel is visible", () => {
+  assert.equal(browserLogic().resolveRoute("#/credentials"), "credentials");
+  assert.match(html, /id="nav-credentials"[^>]*href="#\/credentials"/);
+  assert.match(jsCode, /route === "credentials"[\s\S]*?api\("\/api\/credentials"\)/);
+  assert.ok(!jsCode.includes('api("/api/credentials")') || jsCode.includes('route === "credentials"'));
+});
+
+test("acceptance 2 UI: unsupported is distinct and is never rendered as verified or safe", () => {
+  const shown = browserLogic().credentialRowPresentation({ state: "unsupported", compliant: null }, 1_000);
+  assert.equal(shown.tone, "unsupported");
+  assert.match(shown.text, /^Unsupported/);
+  assert.doesNotMatch(shown.text, /^Verified|safe/i);
+  assert.match(css, /\.credential-state-unsupported/);
+});
+
+test("acceptance 3 UI: a verified noncompliant withdrawal is a warning without flattening other rows", () => {
+  const present = browserLogic().credentialRowPresentation;
+  assert.equal(present({ state: "verified", compliant: false }, 0).tone, "warning");
+  assert.equal(present({ state: "verified", compliant: true }, 0).tone, "verified");
+  assert.match(jsCode, /withdrawalsDisabled/);
+  assert.match(jsCode, /spotOnly/);
+  assert.match(jsCode, /ipRestricted/);
+});
+
+test("acceptance 5 UI: stale is visually distinct and includes the snapshot age", () => {
+  const shown = browserLogic().credentialRowPresentation({ state: "stale", compliant: null }, 14 * 3_600_000);
+  assert.equal(shown.tone, "stale");
+  assert.match(shown.text, /^Stale/);
+  assert.match(shown.text, /14h ago/);
+  assert.match(css, /\.credential-state-stale/);
+});
+
+test("the credentials panel is read-only and contains no key-material input", () => {
+  const start = html.indexOf('id="credentials-panel"');
+  const end = html.indexOf('id="logs-panel"');
+  const panel = html.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.ok(!/<input\b/i.test(panel));
+  assert.ok(!/<form\b/i.test(panel));
+  assert.ok(!/<button\b/i.test(panel));
+  assert.doesNotMatch(panel, /api key|secret|prefix|suffix|masked fragment/i);
+  assert.match(panel, /\.env/);
+  assert.match(panel, /key this process last checked/i);
+  assert.match(panel, /same-mode key rotation/i);
 });
 
 test("no remote font or asset is pulled in from the stylesheet", () => {

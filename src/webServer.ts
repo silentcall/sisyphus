@@ -33,6 +33,7 @@ import {
 import type { GridBotConfig } from "./config.js";
 import { candidatesPayload } from "./candidates.js";
 import type { ControlPhase } from "./sessionTransition.js";
+import type { CredentialRestrictionVerifier } from "./credentials.js";
 
 /** The write surface, enumerated. A path not in this map is not an action. */
 const CONTROL_ROUTES: Readonly<Record<string, ControlAction>> = Object.freeze({
@@ -244,6 +245,9 @@ export interface WebServerDeps {
    * reads this prebuilt value and therefore cannot trigger SQLite history
    * scans. Omitted = the route 404s rather than existing half-wired. */
   reportSnapshot?: { current: { text: string; capturedAtMs: number } };
+  /** Prebuilt persisted credential snapshot. snapshot() is pure projection;
+   * only the verifier's background tick owns its signed REST method. */
+  credentials?: Pick<CredentialRestrictionVerifier, "snapshot">;
   /** Pure sizing calculator (20.2). Balance is an INPUT the operator supplies,
    *  exactly as `--balance` is on the CLI — nothing here reads an account. */
   advise?: (input: { balanceQuote: number; riskPct: number; numGrids: number }) => unknown;
@@ -440,6 +444,12 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     if (method !== "GET") return errorResponse(405, "method not allowed");
     if (deps.reportSnapshot === undefined) return errorResponse(404, "not found");
     return json(200, deps.reportSnapshot.current);
+  }
+
+  if (path === "/api/credentials") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.credentials === undefined) return errorResponse(404, "not found");
+    return json(200, deps.credentials.snapshot());
   }
 
   // Sizing advice. Pure arithmetic over exchange filters already in memory:

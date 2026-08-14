@@ -274,6 +274,24 @@ export interface WebSessionRow {
   ip: string;
 }
 
+export type CredentialRestrictionStoredState = "verified" | "failed" | "unsupported";
+export type CredentialRestrictionMode = "testnet" | "live";
+
+/** One derived credential-restriction snapshot. Raw exchange payloads and key
+ * material must never cross this persistence boundary. Because no key
+ * identifier is persisted, a same-mode key rotation is indistinguishable:
+ * this row describes the key this process last checked. */
+export interface CredentialRestrictionRow {
+  mode: CredentialRestrictionMode;
+  checkedAt: number;
+  withdrawalsState: CredentialRestrictionStoredState;
+  withdrawalsCompliant: boolean | null;
+  spotOnlyState: CredentialRestrictionStoredState;
+  spotOnlyCompliant: boolean | null;
+  ipRestrictedState: CredentialRestrictionStoredState;
+  ipRestrictedCompliant: boolean | null;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS orders (
   clientOrderId       TEXT PRIMARY KEY,
@@ -517,6 +535,20 @@ CREATE TABLE IF NOT EXISTS web_session_ips (
   PRIMARY KEY (sessionId, ip)
 );
 CREATE INDEX IF NOT EXISTS idx_web_session_ips_session ON web_session_ips (sessionId);
+
+-- Amendment 2026-08-14: exactly one derived credential-restriction snapshot.
+-- Never persist the API response, a key identifier, or credential material.
+CREATE TABLE IF NOT EXISTS credential_restrictions (
+  id                       INTEGER PRIMARY KEY CHECK (id = 1),
+  mode                     TEXT NOT NULL CHECK (mode IN ('testnet','live')),
+  checkedAt                INTEGER NOT NULL,
+  withdrawalsState         TEXT NOT NULL CHECK (withdrawalsState IN ('verified','failed','unsupported')),
+  withdrawalsCompliant     INTEGER CHECK (withdrawalsCompliant IN (0,1)),
+  spotOnlyState            TEXT NOT NULL CHECK (spotOnlyState IN ('verified','failed','unsupported')),
+  spotOnlyCompliant        INTEGER CHECK (spotOnlyCompliant IN (0,1)),
+  ipRestrictedState        TEXT NOT NULL CHECK (ipRestrictedState IN ('verified','failed','unsupported')),
+  ipRestrictedCompliant    INTEGER CHECK (ipRestrictedCompliant IN (0,1))
+);
 `;
 
 /**
@@ -527,7 +559,7 @@ CREATE INDEX IF NOT EXISTS idx_web_session_ips_session ON web_session_ips (sessi
  * that actually expires means something is wedged, not merely busy.
  */
 export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
-export const REQUIRED_SCHEMA_VERSION = 12;
+export const REQUIRED_SCHEMA_VERSION = 13;
 
 export class GridStore {
   readonly #db: Database.Database;
@@ -546,6 +578,29 @@ export class GridStore {
   /** Additive, idempotent column migrations for DBs created before a schema
    *  addition (CREATE TABLE IF NOT EXISTS never alters an existing table). */
   #migrate(): void {
+    const credentialCols = this.#db.prepare(`PRAGMA table_info(credential_restrictions)`).all() as {
+      name: string;
+    }[];
+    if (!credentialCols.some((c) => c.name === "mode")) {
+      // An existing row cannot be assigned a mode safely. Discard it so the
+      // verifier reports unknown until it checks the running configuration.
+      this.#db.transaction(() => {
+        this.#db.exec(`DROP TABLE credential_restrictions`);
+        this.#db.exec(`
+          CREATE TABLE credential_restrictions (
+            id                       INTEGER PRIMARY KEY CHECK (id = 1),
+            mode                     TEXT NOT NULL CHECK (mode IN ('testnet','live')),
+            checkedAt                INTEGER NOT NULL,
+            withdrawalsState         TEXT NOT NULL CHECK (withdrawalsState IN ('verified','failed','unsupported')),
+            withdrawalsCompliant     INTEGER CHECK (withdrawalsCompliant IN (0,1)),
+            spotOnlyState            TEXT NOT NULL CHECK (spotOnlyState IN ('verified','failed','unsupported')),
+            spotOnlyCompliant        INTEGER CHECK (spotOnlyCompliant IN (0,1)),
+            ipRestrictedState        TEXT NOT NULL CHECK (ipRestrictedState IN ('verified','failed','unsupported')),
+            ipRestrictedCompliant    INTEGER CHECK (ipRestrictedCompliant IN (0,1))
+          )
+        `);
+      })();
+    }
     const orderCols = this.#db.prepare(`PRAGMA table_info(orders)`).all() as { name: string }[];
     if (!orderCols.some((c) => c.name === "feeUnvalued")) {
       this.#db.exec(
@@ -1834,6 +1889,75 @@ export class GridStore {
 
   deleteMeta(key: string): void {
     this.#db.prepare(`DELETE FROM meta WHERE key = ?`).run(key);
+  }
+
+  // ---- credential restriction verification (2026-08-14 amendment) -------
+
+  setCredentialRestriction(row: CredentialRestrictionRow): void {
+    const flag = (value: boolean | null): number | null => (value === null ? null : value ? 1 : 0);
+    this.#db
+      .prepare(
+        `INSERT INTO credential_restrictions (
+           id, mode, checkedAt,
+           withdrawalsState, withdrawalsCompliant,
+           spotOnlyState, spotOnlyCompliant,
+           ipRestrictedState, ipRestrictedCompliant
+         ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           mode = excluded.mode,
+           checkedAt = excluded.checkedAt,
+           withdrawalsState = excluded.withdrawalsState,
+           withdrawalsCompliant = excluded.withdrawalsCompliant,
+           spotOnlyState = excluded.spotOnlyState,
+           spotOnlyCompliant = excluded.spotOnlyCompliant,
+           ipRestrictedState = excluded.ipRestrictedState,
+           ipRestrictedCompliant = excluded.ipRestrictedCompliant`,
+      )
+      .run(
+        row.mode,
+        row.checkedAt,
+        row.withdrawalsState,
+        flag(row.withdrawalsCompliant),
+        row.spotOnlyState,
+        flag(row.spotOnlyCompliant),
+        row.ipRestrictedState,
+        flag(row.ipRestrictedCompliant),
+      );
+  }
+
+  getCredentialRestriction(): CredentialRestrictionRow | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT mode, checkedAt,
+                withdrawalsState, withdrawalsCompliant,
+                spotOnlyState, spotOnlyCompliant,
+                ipRestrictedState, ipRestrictedCompliant
+         FROM credential_restrictions WHERE id = 1`,
+      )
+      .get() as
+      | {
+          mode: CredentialRestrictionMode;
+          checkedAt: number;
+          withdrawalsState: CredentialRestrictionStoredState;
+          withdrawalsCompliant: number | null;
+          spotOnlyState: CredentialRestrictionStoredState;
+          spotOnlyCompliant: number | null;
+          ipRestrictedState: CredentialRestrictionStoredState;
+          ipRestrictedCompliant: number | null;
+        }
+      | undefined;
+    if (row === undefined) return undefined;
+    const flag = (value: number | null): boolean | null => (value === null ? null : value === 1);
+    return {
+      mode: row.mode,
+      checkedAt: row.checkedAt,
+      withdrawalsState: row.withdrawalsState,
+      withdrawalsCompliant: flag(row.withdrawalsCompliant),
+      spotOnlyState: row.spotOnlyState,
+      spotOnlyCompliant: flag(row.spotOnlyCompliant),
+      ipRestrictedState: row.ipRestrictedState,
+      ipRestrictedCompliant: flag(row.ipRestrictedCompliant),
+    };
   }
 
   // ---- profit banking ledger (BUILD_SPEC.md Section 11.8) ----

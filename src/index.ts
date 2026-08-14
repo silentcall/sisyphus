@@ -53,6 +53,7 @@ import {
   type RotationRequestResult,
 } from "./webControl.js";
 import { createControlServer, parseDefaultGateway } from "./webServer.js";
+import { CredentialRestrictionVerifier } from "./credentials.js";
 import { buildWebReportText } from "./report.js";
 import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
@@ -866,11 +867,13 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   let refreshStagedConfigSnapshot: (() => void) | null = null;
   let refreshReportSnapshot: (() => void) | null = null;
   let autopilot: AutopilotScheduler | null = null;
+  let credentialVerifier: CredentialRestrictionVerifier | null = null;
   let controlServer: Server | null = null;
 
   /** Stop everything that drives the engine; leaves the store open. */
   const stopAll = (): void => {
     autopilot?.stop();
+    credentialVerifier?.stop();
     if (statusTimer) clearInterval(statusTimer);
     statusTimer = null;
     refreshStagedConfigSnapshot = null;
@@ -1033,6 +1036,17 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     transitions.markHalting(cleanup);
   };
 
+  // Amendment 2026-08-14: one background signed permission read. It uses the
+  // engine's shared BinanceRest instance and reports only; no result gates the
+  // engine. start() performs one guarded tick now, then waits hours.
+  credentialVerifier = new CredentialRestrictionVerifier({
+    rest,
+    store,
+    useTestnet: config.useTestnet,
+    onEvent,
+  });
+  credentialVerifier.start();
+
   // ---- Optional web control (Section 21 wiring) ----
   if (controlToken !== null) {
     const bindAddress = resolveWebControlBindAddress();
@@ -1090,6 +1104,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       staticDir: resolve(import.meta.dirname, "..", "web"),
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
       reportSnapshot,
+      credentials: credentialVerifier,
       advise: (input) => adviseSizing({ ...input, filters }),
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),
       log: (message) => logger.line("web", redactControlToken(message, controlToken)),

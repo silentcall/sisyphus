@@ -66,6 +66,7 @@
       <nav class="primary-nav" aria-label="Control plane">
         <a id="nav-overview" class="nav-item" href="#/overview">Overview</a>
         <a id="nav-config" class="nav-item" href="#/config">Config</a>
+        <a id="nav-credentials" class="nav-item" href="#/credentials">Credentials</a>
         <a id="nav-logs" class="nav-item" href="#/logs">Logs</a>
       </nav>
 
@@ -360,6 +361,41 @@
         <section class="card" aria-labelledby="readonly-title">
           <h2 id="readonly-title" class="section-title">Read-only settings</h2>
           <dl id="readonly-config" class="config-read-list"></dl>
+        </section>
+      </section>
+
+      <section id="credentials-panel" class="route-panel" aria-labelledby="credentials-title" hidden>
+        <section class="card" aria-describedby="credentials-note">
+          <div class="section-head">
+            <h1 id="credentials-title" class="section-title">Credentials</h1>
+            <p id="credentials-age" class="section-meta">snapshot unknown</p>
+          </div>
+          <p id="credentials-source" class="credential-source">.env · mode unknown</p>
+          <dl class="credential-list">
+            <div>
+              <dt>Withdrawals disabled</dt>
+              <dd id="credential-withdrawals" class="credential-state credential-state-unknown">
+                Unknown — no persisted snapshot
+              </dd>
+            </div>
+            <div>
+              <dt>Spot only</dt>
+              <dd id="credential-spot" class="credential-state credential-state-unknown">
+                Unknown — no persisted snapshot
+              </dd>
+            </div>
+            <div>
+              <dt>IP restricted</dt>
+              <dd id="credential-ip" class="credential-state credential-state-unknown">
+                Unknown — no persisted snapshot
+              </dd>
+            </div>
+          </dl>
+          <p id="credentials-note" class="control-note">
+            These results describe the key this process last checked in the displayed mode; the panel cannot
+            detect a same-mode key rotation before the next exchange check. It never receives a key, tests a
+            supplied key, or changes exchange permissions. Unsupported and stale results are not safe results.
+          </p>
         </section>
       </section>
 

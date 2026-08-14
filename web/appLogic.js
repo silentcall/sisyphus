@@ -10,6 +10,8 @@
     switch (hash) {
       case "#/config":
         return "config";
+      case "#/credentials":
+        return "credentials";
       case "#/logs":
         return "logs";
       case "#/overview":
@@ -73,9 +75,40 @@
     };
   }
 
+  function duration(ageMs) {
+    if (!Number.isFinite(ageMs) || ageMs < 0) return "age unknown";
+    const minutes = Math.floor(ageMs / 60_000);
+    if (minutes < 1) return "less than a minute ago";
+    if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 48) return `${hours}h ago`;
+    return `${Math.floor(hours / 24)}d ago`;
+  }
+
+  function credentialRowPresentation(property, ageMs) {
+    if (property?.state === "verified" && property.compliant === true) {
+      return { tone: "verified", text: "Verified — restriction is satisfied" };
+    }
+    if (property?.state === "verified" && property.compliant === false) {
+      return { tone: "warning", text: "Warning — restriction is not satisfied" };
+    }
+    if (property?.state === "unsupported") {
+      return { tone: "unsupported", text: "Unsupported — cannot be verified on this venue" };
+    }
+    if (property?.state === "stale") {
+      return { tone: "stale", text: `Stale — last checked ${duration(ageMs)}` };
+    }
+    if (property?.state === "failed") {
+      return { tone: "failed", text: "Failed — exchange check did not succeed" };
+    }
+    return { tone: "unknown", text: "Unknown — no persisted snapshot" };
+  }
+
   root.SisyphusUiLogic = Object.freeze({
     LOG_PAGE_CAP,
     configValueState,
+    credentialRowPresentation,
+    duration,
     mergeEvents,
     olderButtonState,
     resolveRoute,
