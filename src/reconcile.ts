@@ -154,14 +154,30 @@ export async function reconcile(
   };
   const backfillTrades = async (order: ExchangeOrder, clientOrderId: string): Promise<BackfillResult> => {
     const gapsBefore = store.openFeeGapsForOrder(clientOrderId);
+    const totals = (trades: readonly ExchangeTrade[]): { qty: string; quoteQty: string } => ({
+      qty: trades.reduce((sum, trade) => addBaseQuantities(sum, trade.qty), "0"),
+      quoteQty: trades.reduce((sum, trade) => addBaseQuantities(sum, trade.quoteQty), "0"),
+    });
+    const complete = (trades: readonly ExchangeTrade[]): boolean => {
+      const summed = totals(trades);
+      return (
+        decimalsEqual(summed.qty, order.executedQty) &&
+        decimalsEqual(summed.quoteQty, order.cummulativeQuoteQty)
+      );
+    };
     let trades = await exchange.tradesForOrder(order.symbol, order.orderId);
     for (const delay of retryDelays) {
-      if (trades.length > 0) break;
+      if (complete(trades)) break;
       await sleep(delay);
       trades = await exchange.tradesForOrder(order.symbol, order.orderId);
     }
-    if (trades.length === 0) {
-      const message = `${clientOrderId}: executed quantity increased to ${order.executedQty}, but myTrades returned no identified trades (fee amount unknown)`;
+    if (!complete(trades)) {
+      const summed = totals(trades);
+      const visibility = trades.length === 0 ? "no identified trades" : `${trades.length} partial trade(s)`;
+      const message =
+        `${clientOrderId}: executed totals are ${order.executedQty} base / ${order.cummulativeQuoteQty} quote, ` +
+        `but myTrades returned ${visibility} summing to ${summed.qty} base / ${summed.quoteQty} quote ` +
+        "(trade/commission backfill incomplete)";
       persistGap({
         dedupeKey: `rest:${order.symbol}:${clientOrderId}:${order.orderId}:missing:${order.executedQty}:${order.cummulativeQuoteQty}`,
         symbol: order.symbol,

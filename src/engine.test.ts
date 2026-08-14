@@ -47,10 +47,12 @@ class TestGateway implements OrderGateway {
   rejectWouldMatch: (p: PlacedOrder, attempt: number) => boolean = () => false;
   #attempts = 0;
   #nextId = 1000;
+  beforePlace: ((p: PlacedOrder) => Promise<void>) | null = null;
 
   async placeLimitMaker(p: PlacedOrder): Promise<{ orderId: number }> {
     this.#attempts++;
     if (this.rejectWouldMatch(p, this.#attempts)) throw new WouldMatchRejection();
+    await this.beforePlace?.(p);
     this.placed.push(p);
     return { orderId: this.#nextId++ };
   }
@@ -1332,6 +1334,84 @@ test("no placeable level -> PENDING_PAIR, placed later from a tick", async () =>
   store.close();
 });
 
+test("regression: quarantine at the REST boundary leaves a pending protective SELL obligation retryable", async () => {
+  const { engine, store, gateway, gate, events, alerts } = build();
+  const originClientOrderId = "g1_B_L5_pending_sell_origin";
+  store.recordPendingNew({
+    clientOrderId: originClientOrderId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 5,
+    price: "55000.00",
+    origQty: "0.00018",
+  });
+  store.applyOrderState({
+    clientOrderId: originClientOrderId,
+    status: "FILLED",
+    executedQty: "0.00018",
+    cummulativeQuoteQty: "9.90",
+  });
+  store.addPendingPair({
+    originClientOrderId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 6,
+    generation: 1,
+    qty: "0.00018",
+    costBasisQuote: 9.9,
+    createdAt: Date.now(),
+  });
+
+  const recordPendingNew = store.recordPendingNew.bind(store);
+  let latched = false;
+  store.recordPendingNew = (order) => {
+    recordPendingNew(order);
+    if (order.side === "SELL" && !latched) {
+      latched = true;
+      void engine.quarantineNow("test quarantine latched after protective SELL write-ahead");
+    }
+  };
+
+  await engine.start(55499, 55501);
+  await engine.onBookTicker(55499, 55501);
+  await engine.quarantineNow(engine.quarantineReason!);
+
+  const obligation = store.pendingPairs("BTCUSDT")[0]!;
+  assert.equal(latched, true, "the test must latch after the SELL write-ahead row");
+  assert.equal(engine.quarantined, true);
+  assert.equal(obligation.originClientOrderId, originClientOrderId);
+  assert.equal(obligation.side, "SELL");
+  assert.equal(obligation.qty, "0.00018");
+  assert.equal(obligation.level, 6);
+  assert.equal(obligation.replacementClientOrderId, null);
+  assert.ok(
+    store.ordersByStatus("REJECTED").some((order) => order.side === "SELL"),
+    "the unsubmitted write-ahead order is durably closed",
+  );
+  assert.ok(!gateway.placed.some((order) => order.side === "SELL"));
+
+  store.recordPendingNew = recordPendingNew;
+  store.clearQuarantineWith("BTCUSDT", () => undefined);
+  const resumed = new Engine({
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate,
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
+    alert: (text) => alerts.push(text),
+    onEvent: (kind, message) => events.push(`${kind}: ${message}`),
+  });
+  await resumed.start(55499, 55501);
+  await resumed.onBookTicker(55499, 55501);
+
+  const retriedSell = gateway.placed.find((order) => order.side === "SELL" && order.qty === "0.00018");
+  assert.ok(retriedSell, "a later pending-pair retry places the protective SELL");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0);
+  store.close();
+});
+
 test("daily-loss breach on candle close: halt latches, cancel-all fires, placements stop", async () => {
   const { engine, store, gateway, alerts } = build();
   await engine.start(55499, 55501);
@@ -1401,6 +1481,7 @@ test("bug fix: pauseForStreamGap blocks new BUY placements; resumeAfterStreamGap
   const placedBefore = gateway.placed.length;
 
   await engine.pauseForStreamGap("user data stream disconnected");
+  const epoch = engine.userStreamGapEpoch!;
   assert.equal(engine.userStreamGap, true);
   // A tick that would normally re-arm (e.g. a fresh bookTicker after a cancel
   // freed capacity) must place NOTHING while the stream gap is open.
@@ -1408,24 +1489,57 @@ test("bug fix: pauseForStreamGap blocks new BUY placements; resumeAfterStreamGap
   assert.equal(gateway.placed.length, placedBefore, "no new orders while blind to fills");
   assert.ok(events.some((e) => e.includes("stream") && e.includes("pausing new orders")));
 
-  await engine.resumeAfterStreamGap();
+  await engine.resumeAfterStreamGap(epoch);
   assert.equal(engine.userStreamGap, false);
   assert.ok(events.some((e) => e.includes("stream") && e.includes("resuming")));
   store.close();
 });
 
-test("bug fix: pause/resume are idempotent — a second pause or an unpaused resume is a silent no-op", async () => {
+test("regression: a stale reconciliation epoch cannot clear a newer user-stream gap", async () => {
   const { engine, store, events } = build();
   await engine.start(55499, 55501);
   await engine.pauseForStreamGap("first");
-  const afterFirst = events.length;
-  await engine.pauseForStreamGap("second"); // already paused: must not re-log or reset anything
-  assert.equal(events.length, afterFirst, "a redundant pause logs nothing new");
+  const firstEpoch = engine.userStreamGapEpoch!;
+  await engine.pauseForStreamGap("second connection dropped before first reconcile finished");
+  const secondEpoch = engine.userStreamGapEpoch!;
+  assert.ok(secondEpoch > firstEpoch);
 
-  await engine.resumeAfterStreamGap();
-  const afterResume = events.length;
-  await engine.resumeAfterStreamGap(); // already resumed: no-op
-  assert.equal(events.length, afterResume, "a redundant resume logs nothing new");
+  await engine.resumeAfterStreamGap(firstEpoch);
+  assert.equal(engine.userStreamGap, true, "R1 must not clear connection B's unreconciled gap");
+  assert.equal(engine.userStreamGapEpoch, secondEpoch);
+  assert.ok(events.some((event) => event.includes(`stale stream epoch ${firstEpoch}`)));
+
+  // A failed R2 makes no resume call, so the actual latch remains set.
+  assert.equal(engine.userStreamGap, true);
+  await engine.resumeAfterStreamGap(secondEpoch);
+  assert.equal(engine.userStreamGap, false);
+  store.close();
+});
+
+test("regression: disconnect latches synchronously and stops an armGrid already between BUY placements", async () => {
+  const { engine, store, gateway } = build();
+  let releaseFirst!: () => void;
+  let markEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markEntered = resolve;
+  });
+  const release = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  gateway.beforePlace = async () => {
+    gateway.beforePlace = null;
+    markEntered();
+    await release;
+  };
+
+  const starting = engine.start(55499, 55501);
+  await entered;
+  const pausing = engine.pauseForStreamGap("disconnect during initial arm");
+  assert.equal(engine.userStreamGap, true, "the disconnect callback must close BUY admission immediately");
+  releaseFirst();
+  await Promise.all([starting, pausing]);
+
+  assert.equal(gateway.placed.length, 1, "the in-flight request may finish, but no later BUY may be sent");
   store.close();
 });
 
@@ -1538,6 +1652,107 @@ test("duplicate FILLED reports never double-pair or double-count a cycle", async
   await engine.onExecutionReport(sellFill);
   await engine.onExecutionReport(sellFill);
   assert.equal(store.realizedSince(0).cycles, 1);
+  store.close();
+});
+
+test("regression: a delayed partial execution report cannot regress a reconciled terminal BUY", async () => {
+  const { engine, store, gateway, events } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((placed) => placed.price === "55000.00")!;
+  const filled = report({
+    clientOrderId: buy.clientOrderId,
+    orderId: 1000 + gateway.placed.indexOf(buy),
+    status: "FILLED",
+    executedQty: "0.00018",
+    cummulativeQuoteQty: "9.90",
+    lastExecutedQty: "0.00018",
+    lastExecutedPrice: "55000.00",
+  });
+  await engine.onExecutionReport(filled);
+  const protectiveSells = gateway.placed.filter(
+    (placed) => placed.side === "SELL" && placed.clientOrderId !== buy.clientOrderId,
+  );
+  assert.equal(protectiveSells.length, 1);
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId: filled.orderId,
+      status: "PARTIALLY_FILLED",
+      executedQty: "0.00009",
+      cummulativeQuoteQty: "4.95",
+      lastExecutedQty: "0",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+
+  const row = store.getOrder(buy.clientOrderId)!;
+  assert.equal(row.status, "FILLED");
+  assert.equal(row.executedQty, "0.00018");
+  assert.equal(
+    gateway.placed.filter((placed) => placed.side === "SELL").length,
+    1,
+    "inventory must remain represented once by the existing protective SELL",
+  );
+  assert.ok(events.some((event) => event.includes("ignored non-monotonic executionReport")));
+  store.close();
+});
+
+test("regression: a discarded terminal execution report with more executed quantity quarantines without canceling protective SELLs", async () => {
+  const { engine, store, gateway, events, alerts } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((placed) => placed.price === "55000.00")!;
+  const orderId = 1000 + gateway.placed.indexOf(buy);
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedQty: "0.00018",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  const protectiveSell = gateway.placed.find((placed) => placed.side === "SELL")!;
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId,
+      executionType: "CANCELED",
+      status: "CANCELED",
+      executedQty: "0.00019",
+      cummulativeQuoteQty: "10.45",
+      lastExecutedQty: "0",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  await engine.quarantineNow(engine.quarantineReason!);
+
+  const discrepancy =
+    "exchange reported more executed quantity than the ledger holds for order " +
+    `${buy.clientOrderId}: executed base exchange=0.00019, ledger=0.00018; ` +
+    "cumulative quote exchange=10.45, ledger=9.90";
+  assert.equal(engine.quarantined, true);
+  assert.equal(engine.halted, false);
+  assert.ok(events.some((event) => event.includes(discrepancy)));
+  assert.ok(alerts.some((alert) => alert.includes(discrepancy)));
+  assert.ok(
+    store
+      .unknownExecutionReports()
+      .some(
+        (evidence) =>
+          evidence.clientOrderId === buy.clientOrderId &&
+          evidence.rawPayload.includes('"executedQty":"0.00019"'),
+      ),
+    "the discrepant report is persisted as evidence",
+  );
+  assert.equal(gateway.cancelAllCalls, 0);
+  assert.ok(
+    !gateway.canceled.includes(protectiveSell.clientOrderId),
+    "the resting protective SELL must survive quarantine cleanup",
+  );
   store.close();
 });
 

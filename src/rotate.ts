@@ -18,8 +18,14 @@ import { createInterface } from "node:readline/promises";
 
 import { loadConfigFile, loadCredentials, writeFileAtomic, type GridBotConfig } from "./config.js";
 import { BinanceRest, BinanceApiError, isWouldMatchError } from "./binanceRest.js";
-import { floorToStep, parseSymbolFilters, subtractBaseQuantities, type SymbolFilters } from "./exchangeFilters.js";
-import { GridStore, ledgerEnvironment, type LedgerEnvironment, type OrderRow } from "./state.js";
+import {
+  decimalsEqual,
+  floorToStep,
+  parseSymbolFilters,
+  subtractBaseQuantities,
+  type SymbolFilters,
+} from "./exchangeFilters.js";
+import { GridStore, isOpenStatus, ledgerEnvironment, type LedgerEnvironment, type OrderRow } from "./state.js";
 import { reconcile, formatReconcileReport, type ExchangeOrder, type ReconcileReport } from "./reconcile.js";
 import { runFlatten } from "./flatten.js";
 import { RiskMonitor } from "./risk.js";
@@ -115,7 +121,7 @@ export interface RotateDeps {
   inventoryBeforeFlatten: () => { openSellQty: number; costQuote: number };
   maxRotateInventoryQuote: number;
   /** Current exchange snapshot used only for authorized-ledger ownership. */
-  openOrdersForOwnership: (symbol: string) => Promise<readonly { clientOrderId: string }[]>;
+  openOrdersForOwnership: (symbol: string) => Promise<readonly RotationOpenOrder[]>;
   cancelAllOpen: (symbol: string) => Promise<number>;
   reconcileOldSymbol: (symbol: string) => Promise<ReconcileReport>;
   /** Maker-only disposal; resolves when sold, throws on timeout. Never MARKET. */
@@ -125,19 +131,44 @@ export interface RotateDeps {
   nowFn?: () => number;
 }
 
+export type RotationOpenOrder = Pick<
+  ExchangeOrder,
+  "clientOrderId" | "orderId" | "symbol" | "side" | "price" | "origQty" | "status"
+>;
+
 /** IDs, naming grammar and prefixes prove nothing; only an authorized ledger
  *  row explains an exchange order. Disposal rows are first-class ownership. */
 export function unexplainedOpenOrderIds(
   store: GridStore,
   symbol: string,
-  open: readonly { clientOrderId: string }[],
+  open: readonly RotationOpenOrder[],
 ): string[] {
   const unexplained: string[] = [];
   for (const order of open) {
     const authorized = store.getAuthorizedOrder(order.clientOrderId);
-    if (authorized === undefined || authorized.row.symbol !== symbol) {
-      unexplained.push(order.clientOrderId);
+    if (authorized === undefined) {
+      unexplained.push(`${order.clientOrderId} (no authorized local row)`);
+      continue;
     }
+    const local = authorized.row;
+    const reasons: string[] = [];
+    if (local.symbol !== symbol || order.symbol !== symbol) {
+      reasons.push(`symbol local=${local.symbol} exchange=${order.symbol} expected=${symbol}`);
+    }
+    if (!isOpenStatus(local.status)) reasons.push(`local row is terminal (${local.status})`);
+    const localSide = authorized.kind === "disposal" ? "SELL" : authorized.row.side;
+    if (localSide !== order.side) reasons.push(`side local=${localSide} exchange=${order.side}`);
+    const localQty = authorized.kind === "disposal" ? authorized.row.qty : authorized.row.origQty;
+    if (!decimalsEqual(localQty, order.origQty)) {
+      reasons.push(`quantity local=${localQty} exchange=${order.origQty}`);
+    }
+    if (!decimalsEqual(local.price, order.price)) {
+      reasons.push(`price local=${local.price} exchange=${order.price}`);
+    }
+    if (local.exchangeOrderId !== null && local.exchangeOrderId !== order.orderId) {
+      reasons.push(`orderId local=${local.exchangeOrderId} exchange=${order.orderId}`);
+    }
+    if (reasons.length > 0) unexplained.push(`${order.clientOrderId} (${reasons.join("; ")})`);
   }
   return unexplained;
 }
@@ -443,6 +474,10 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
           "rotation refused before cancel-all; import or remove them, then resume",
       );
     }
+    // This refusal covers only the snapshot above. Binance has no atomic
+    // "verify ownership then cancel all" operation, so an order placed after
+    // openOrders returns but before cancelOpenOrders is not checked here.
+    // Do not describe this guard as total ownership proof.
   }
 
   if (!done("FLATTENED")) {

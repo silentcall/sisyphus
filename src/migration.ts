@@ -6,12 +6,13 @@
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { sqliteSnapshot, verifySnapshot } from "./backup.js";
 import { BinanceApiError, BinanceRest } from "./binanceRest.js";
-import { loadConfigFile, loadCredentials } from "./config.js";
+import { configFingerprint, loadConfigFile, loadCredentials } from "./config.js";
 import { acquireDatabaseLock, type DatabaseLock } from "./exclusiveLock.js";
 import { computeGridLevels } from "./grid.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
@@ -26,15 +27,25 @@ import {
 import { GridStore, ledgerEnvironment, type LedgerEnvironment } from "./state.js";
 
 const TRANSFER_META = "migrationTransfer";
-const TRANSFER_VERSION = 1;
+const TRANSFER_VERSION = 2;
+
+export interface MigrationGeometry {
+  lowerBound: number;
+  upperBound: number;
+  numGrids: number;
+}
 
 export interface MigrationTransfer {
-  version: 1;
+  version: 2;
   transferId: string;
   symbol: string;
-  state: "exported" | "restored";
+  state: "exported" | "claimed" | "restored";
   exportedAt: number;
   lastPlacementAt: number | null;
+  configFingerprint: string;
+  geometry: MigrationGeometry;
+  claimedBy?: string;
+  claimedAt?: number;
   restoredAt?: number;
 }
 
@@ -65,11 +76,24 @@ function parseTransfer(raw: string | undefined): MigrationTransfer | null {
     row.transferId === "" ||
     typeof row.symbol !== "string" ||
     row.symbol === "" ||
-    (row.state !== "exported" && row.state !== "restored") ||
+    (row.state !== "exported" && row.state !== "claimed" && row.state !== "restored") ||
     typeof row.exportedAt !== "number" ||
     !Number.isSafeInteger(row.exportedAt) ||
     (row.lastPlacementAt !== null &&
-      (typeof row.lastPlacementAt !== "number" || !Number.isSafeInteger(row.lastPlacementAt)))
+      (typeof row.lastPlacementAt !== "number" || !Number.isSafeInteger(row.lastPlacementAt))) ||
+    typeof row.configFingerprint !== "string" ||
+    row.configFingerprint === "" ||
+    typeof row.geometry !== "object" ||
+    row.geometry === null ||
+    typeof row.geometry.lowerBound !== "number" ||
+    typeof row.geometry.upperBound !== "number" ||
+    typeof row.geometry.numGrids !== "number" ||
+    !Number.isInteger(row.geometry.numGrids) ||
+    ((row.state === "claimed" || row.state === "restored") &&
+      (typeof row.claimedBy !== "string" ||
+        row.claimedBy === "" ||
+        typeof row.claimedAt !== "number" ||
+        !Number.isSafeInteger(row.claimedAt)))
   ) {
     throw new Error("invalid migration transfer seal");
   }
@@ -94,12 +118,19 @@ export function assertMigrationStartupReady(store: GridStore, symbol: string): v
       `database was exported as transfer ${transfer.transferId}; refusing to restart the retired source`,
     );
   }
+  if (transfer.state === "claimed") {
+    throw new Error(
+      `database is the claimed snapshot for transfer ${transfer.transferId}; refusing to start an unpromoted migration snapshot`,
+    );
+  }
 }
 
 export interface MigrationExportOptions {
   dbPath: string;
   snapshotPath: string;
   symbol: string;
+  configFingerprint: string;
+  geometry: MigrationGeometry;
   now?: () => number;
   transferId?: string;
   acquireLock?: (dbPath: string) => DatabaseLock;
@@ -143,6 +174,8 @@ export async function runMigrationExport(opts: MigrationExportOptions): Promise<
       state: "exported",
       exportedAt,
       lastPlacementAt: sourceStore.latestPlacementAt(opts.symbol),
+      configFingerprint: opts.configFingerprint,
+      geometry: opts.geometry,
     };
     if (transfer.lastPlacementAt !== null && transfer.lastPlacementAt > exportedAt) {
       throw new Error("latest durable placement is newer than the requested export time");
@@ -181,6 +214,15 @@ export async function runMigrationExport(opts: MigrationExportOptions): Promise<
   }
 }
 
+function claimedSnapshotRefusal(transfer: MigrationTransfer): Error {
+  const claimedAt = new Date(transfer.claimedAt!).toISOString();
+  return new Error(
+    `migration snapshot ${transfer.transferId} was already claimed by ${transfer.claimedBy} at ${claimedAt}; ` +
+      "refusing single-use snapshot reuse. This proves only that this snapshot file was claimed; " +
+      "a copy made before the claim cannot be detected, and this destination cannot prove another host is not running",
+  );
+}
+
 function inspectStoppedExport(path: string, symbol: string): MigrationTransfer {
   const db = new Database(path, { readonly: true, fileMustExist: true });
   try {
@@ -194,6 +236,9 @@ function inspectStoppedExport(path: string, symbol: string): MigrationTransfer {
       );
     }
     const transfer = parseTransfer(meta.find((row) => row.key === TRANSFER_META)?.value);
+    if (transfer?.state === "claimed" || transfer?.state === "restored") {
+      throw claimedSnapshotRefusal(transfer);
+    }
     if (transfer === null || transfer.state !== "exported") {
       throw new Error("restore requires a stopped export seal created by npm run migrate -- export");
     }
@@ -209,6 +254,53 @@ function inspectStoppedExport(path: string, symbol: string): MigrationTransfer {
   }
 }
 
+/** Atomically consume the source snapshot before any asynchronous exchange
+ * validation. This prevents two restores that point at this same file. It
+ * cannot detect a byte-for-byte copy made before this claim, and therefore is
+ * explicitly not proof that another destination or old host is absent. */
+function claimStoppedExport(
+  path: string,
+  symbol: string,
+  claimedBy: string,
+  claimedAt: number,
+): MigrationTransfer {
+  const db = new Database(path, { fileMustExist: true });
+  try {
+    return db.transaction(() => {
+      const meta = db
+        .prepare("SELECT key, value FROM meta WHERE key IN (?, ?)")
+        .all(TRANSFER_META, "enginePid") as { key: string; value: string }[];
+      const enginePid = meta.find((row) => row.key === "enginePid")?.value;
+      if (enginePid !== undefined) {
+        throw new Error(
+          `restore refused a live database copy carrying enginePid ${enginePid}; a stale heartbeat is not proof the old engine stopped`,
+        );
+      }
+      const current = parseTransfer(meta.find((row) => row.key === TRANSFER_META)?.value);
+      if (current?.state === "claimed" || current?.state === "restored") {
+        throw claimedSnapshotRefusal(current);
+      }
+      if (current === null || current.state !== "exported" || current.symbol !== symbol) {
+        throw new Error("restore requires a matching stopped export seal created by npm run migrate -- export");
+      }
+      const claimed: MigrationTransfer = {
+        ...current,
+        state: "claimed",
+        claimedBy,
+        claimedAt,
+      };
+      db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(JSON.stringify(claimed), TRANSFER_META);
+      return claimed;
+    }).immediate();
+  } finally {
+    db.close();
+  }
+}
+
+function geometryName(geometry: MigrationGeometry): string {
+  return `[${geometry.lowerBound}, ${geometry.upperBound}] x ${geometry.numGrids}`;
+}
+
 export interface MigrationRestoreOptions {
   snapshotPath: string;
   dbPath: string;
@@ -216,10 +308,13 @@ export interface MigrationRestoreOptions {
   exchange: MigrationExchange;
   filters: SymbolFilters;
   gridLevels: readonly string[];
+  configFingerprint: string;
+  geometry: MigrationGeometry;
   environment: LedgerEnvironment;
   now?: () => number;
   acquireLock?: (dbPath: string) => DatabaseLock;
   verify?: (path: string) => void;
+  claimantId?: string;
 }
 
 export interface MigrationRestoreResult {
@@ -257,7 +352,25 @@ export async function runMigrationRestore(opts: MigrationRestoreOptions): Promis
     // Close the exists-check/lock race for every cooperating process.
     assertEmptyDestination();
     (opts.verify ?? verifySnapshot)(snapshotPath);
-    const transfer = inspectStoppedExport(snapshotPath, opts.symbol);
+    const exported = inspectStoppedExport(snapshotPath, opts.symbol);
+    const geometryMatches =
+      exported.geometry.lowerBound === opts.geometry.lowerBound &&
+      exported.geometry.upperBound === opts.geometry.upperBound &&
+      exported.geometry.numGrids === opts.geometry.numGrids;
+    if (!geometryMatches || exported.configFingerprint !== opts.configFingerprint) {
+      throw new Error(
+        `migration config mismatch: exported ${exported.configFingerprint} ${geometryName(exported.geometry)}; ` +
+          `destination ${opts.configFingerprint} ${geometryName(opts.geometry)}. ` +
+          "Migration moves an unchanged grid; use the re-range workflow to change geometry",
+      );
+    }
+    const claimTime = (opts.now ?? Date.now)();
+    const transfer = claimStoppedExport(
+      snapshotPath,
+      opts.symbol,
+      opts.claimantId ?? hostname(),
+      claimTime,
+    );
     const assertNoLaterPlacement = async (): Promise<void> => {
       const later = (await opts.exchange.placementActivitySince(opts.symbol, transfer.exportedAt))
         .filter((activity) => activity.time > transfer.exportedAt)
@@ -402,6 +515,12 @@ async function main(): Promise<void> {
       dbPath,
       snapshotPath,
       symbol: config.symbol,
+      configFingerprint: configFingerprint(config),
+      geometry: {
+        lowerBound: config.lowerBound,
+        upperBound: config.upperBound,
+        numGrids: config.numGrids,
+      },
     });
     console.log(`migration export ready: ${result.snapshotPath}`);
     console.log(`transfer: ${result.transfer.transferId}; source is sealed and must remain stopped`);
@@ -425,6 +544,12 @@ async function main(): Promise<void> {
     exchange: exchangeFromRest(rest, config.symbol),
     filters,
     gridLevels: computeGridLevels(config.lowerBound, config.upperBound, config.numGrids, filters),
+    configFingerprint: configFingerprint(config),
+    geometry: {
+      lowerBound: config.lowerBound,
+      upperBound: config.upperBound,
+      numGrids: config.numGrids,
+    },
     environment: ledgerEnvironment(config),
   });
   console.log(formatReconcileReport(result.report));

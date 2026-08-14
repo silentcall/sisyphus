@@ -20,7 +20,7 @@ import {
   type DisposalOps,
 } from "./rotate.js";
 import { GridStore, type OrderRow } from "./state.js";
-import type { ReconcileReport } from "./reconcile.js";
+import type { ExchangeOrder, ReconcileReport } from "./reconcile.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 
 const HOUR = 3_600_000;
@@ -77,6 +77,21 @@ function plan(over: Partial<RotationPlan> = {}): RotationPlan {
     scanTs: 1000,
     createdAt: 2000,
     ...over,
+  };
+}
+
+function ownershipOrder(over: Partial<ExchangeOrder> & { clientOrderId: string }): ExchangeOrder {
+  return {
+    orderId: 900,
+    symbol: "AVAXUSDT",
+    side: "BUY",
+    price: "35",
+    origQty: "1",
+    executedQty: "0",
+    cummulativeQuoteQty: "0",
+    status: "NEW",
+    ...over,
+    clientOrderId: over.clientOrderId,
   };
 }
 
@@ -185,7 +200,7 @@ test("fresh heartbeat stops the machine resumably before any mutation", async ()
 test("rotation refuses a foreign open order before cancel-all", async () => {
   const store = freshStore();
   const d = fakeDeps(store, {
-    openOrdersForOwnership: async () => [{ clientOrderId: "g99_B_L2_looks-owned" }],
+    openOrdersForOwnership: async () => [ownershipOrder({ clientOrderId: "g99_B_L2_looks-owned" })],
   });
 
   await assert.rejects(
@@ -209,12 +224,48 @@ test("an authorized live rotation disposal does not trip the foreign-order refus
     price: "35",
   });
   const d = fakeDeps(store, {
-    openOrdersForOwnership: async () => [{ clientOrderId: "arbitrary-live-disposal-id" }],
+    openOrdersForOwnership: async () => [ownershipOrder({
+      clientOrderId: "arbitrary-live-disposal-id",
+      side: "SELL",
+    })],
   });
 
   await executeRotation(d, plan());
   assert.equal(store.getAuthorizedOrder("arbitrary-live-disposal-id")?.kind, "disposal");
   assert.deepEqual(d.calls.slice(0, 2), ["cancel:AVAXUSDT", "reconcile:AVAXUSDT"]);
+  store.close();
+});
+
+test("regression: a reused clientOrderId from a settled local order is unexplained before rotate cancel-all", async () => {
+  const store = freshStore();
+  persistOrder(store, {
+    clientOrderId: "g1_B_L2_reusable",
+    exchangeOrderId: 44,
+    symbol: "AVAXUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 2,
+    price: "35",
+    origQty: "1",
+    executedQty: "1",
+    cummulativeQuoteQty: "35",
+    status: "FILLED",
+    pairClientOrderId: "g1_S_L3_settled",
+  });
+  const d = fakeDeps(store, {
+    openOrdersForOwnership: async () => [ownershipOrder({
+      clientOrderId: "g1_B_L2_reusable",
+      orderId: 99,
+    })],
+  });
+
+  await assert.rejects(
+    executeRotation(d, plan()),
+    (error: unknown) =>
+      error instanceof RotationStop &&
+      /g1_B_L2_reusable.*terminal.*orderId local=44 exchange=99/i.test(error.message),
+  );
+  assert.deepEqual(d.calls, [], "the symbol-wide cancel must not run for a reused historical id");
   store.close();
 });
 

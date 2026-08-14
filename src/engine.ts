@@ -116,12 +116,12 @@ export class Engine {
   #quarantined = false;
   #quarantineReason: string | null = null;
   readonly #buyPauseReasons = new Map<string, string>();
-  /** True while the user-data stream is disconnected: a fill during this gap
-   *  would be invisible, so no NEW risk-adding order may be placed until a
-   *  reconciliation barrier confirms nothing was missed (correctness review,
-   *  2026-07-18, finding #3). Paired SELLs still process normally on
-   *  reconnect-driven catch-up — this only blocks fresh #armGrid buys. */
-  #userStreamGap = false;
+  /** The newest disconnected user-stream generation awaiting reconciliation.
+   *  A generation, rather than a boolean, prevents an older successful
+   *  reconciliation from clearing a newer gap. Paired SELLs still process
+   *  normally; this blocks only fresh risk-adding BUYs. */
+  #userStreamGapEpoch: number | null = null;
+  #userStreamEpoch = 0;
   #lastBid = 0;
   #lastAsk = 0;
   #lastGateGreen: boolean | null = null;
@@ -192,7 +192,11 @@ export class Engine {
   }
 
   get userStreamGap(): boolean {
-    return this.#userStreamGap;
+    return this.#userStreamGapEpoch !== null;
+  }
+
+  get userStreamGapEpoch(): number | null {
+    return this.#userStreamGapEpoch;
   }
 
   get currentPrice(): number {
@@ -428,21 +432,30 @@ export class Engine {
   /** Host calls this the moment the user-data stream disconnects: any fill
    *  between now and a confirmed reconnect+reconcile would be invisible. */
   pauseForStreamGap(reason: string): Promise<void> {
+    // Like quarantineNow, admission closes synchronously. The queued callback
+    // is bookkeeping only: work already ahead of it observes the latch at
+    // every BUY REST boundary and before continuing an armGrid loop.
+    const epoch = ++this.#userStreamEpoch;
+    this.#userStreamGapEpoch = epoch;
     return this.#enqueue(async () => {
-      if (this.#userStreamGap) return;
-      this.#userStreamGap = true;
-      this.#d.onEvent("stream", `user-data stream gap: pausing new orders — ${reason}`);
+      this.#d.onEvent("stream", `user-data stream gap epoch ${epoch}: pausing new orders — ${reason}`);
     });
   }
 
   /** Host calls this only after reconciling past the gap (missed fills
    *  replayed) — never on the subscribe response alone, which proves the
    *  stream is back but nothing about what was missed while it was down. */
-  resumeAfterStreamGap(): Promise<void> {
+  resumeAfterStreamGap(epoch: number): Promise<void> {
     return this.#enqueue(async () => {
-      if (!this.#userStreamGap) return;
-      this.#userStreamGap = false;
-      this.#d.onEvent("stream", "user-data stream reconciled — resuming");
+      if (this.#userStreamGapEpoch !== epoch) {
+        this.#d.onEvent(
+          "stream",
+          `reconciliation for stale stream epoch ${epoch} cannot resume current epoch ${this.#userStreamGapEpoch ?? "none"}`,
+        );
+        return;
+      }
+      this.#userStreamGapEpoch = null;
+      this.#d.onEvent("stream", `user-data stream epoch ${epoch} reconciled — resuming`);
       if (this.#gateGreen()) await this.#armGrid();
       await this.#retryPendingPairs();
     });
@@ -673,6 +686,40 @@ export class Engine {
       };
       const terminal = r.status === "FILLED" || r.status === "CANCELED" || r.status === "EXPIRED";
       const current = this.#d.store.getOrder(r.clientOrderId)!;
+      const statusRank: Record<OrderRow["status"], number> = {
+        PENDING_NEW: 0,
+        NEW: 1,
+        PARTIALLY_FILLED: 2,
+        FILLED: 3,
+        CANCELED: 3,
+        REJECTED: 3,
+        EXPIRED: 3,
+      };
+      const currentTerminal = statusRank[current.status] === 3;
+      const stateRegressed =
+        (currentTerminal && r.status !== current.status) ||
+        statusRank[r.status as OrderRow["status"]] < statusRank[current.status] ||
+        Number(r.executedQty) < Number(current.executedQty) ||
+        Number(r.cummulativeQuoteQty) < Number(current.cummulativeQuoteQty);
+      if (stateRegressed) {
+        const carriesMoreExecution =
+          Number(r.executedQty) > Number(current.executedQty) ||
+          Number(r.cummulativeQuoteQty) > Number(current.cummulativeQuoteQty);
+        if (carriesMoreExecution) {
+          void this.quarantineNow(
+            `exchange reported more executed quantity than the ledger holds for order ${r.clientOrderId}: ` +
+              `executed base exchange=${r.executedQty}, ledger=${current.executedQty}; ` +
+              `cumulative quote exchange=${r.cummulativeQuoteQty}, ledger=${current.cummulativeQuoteQty}`,
+            r,
+          );
+          return;
+        }
+        this.#d.onEvent(
+          "replay",
+          `ignored non-monotonic executionReport for ${r.clientOrderId}: local ${current.status} ${current.executedQty}/${current.cummulativeQuoteQty}, report ${r.status} ${r.executedQty}/${r.cummulativeQuoteQty}`,
+        );
+        return;
+      }
       const fatalGaps = this.#d.store
         .openFeeGapsForOrder(r.clientOrderId)
         .filter((gap) => gap.severity === "fatal");
@@ -1145,7 +1192,11 @@ export class Engine {
     try {
       // Quarantine may have latched while this work was preparing its durable
       // write-ahead row. The REST boundary is the final admission check.
-      if (this.#quarantined) return "halted";
+      if (this.#quarantined || (side === "BUY" && this.#userStreamGapEpoch !== null)) {
+        this.#d.store.closeOrder(clientOrderId, "REJECTED", this.#d.nowFn());
+        if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
+        return "halted";
+      }
       const res = await this.#d.gateway.placeLimitMaker({
         symbol: this.#d.config.symbol,
         side,
@@ -1182,7 +1233,7 @@ export class Engine {
       !this.#started ||
       this.#halted ||
       this.buysPaused !== null ||
-      this.#userStreamGap ||
+      this.#userStreamGapEpoch !== null ||
       !this.#gateGreen()
     )
       return;
@@ -1190,6 +1241,7 @@ export class Engine {
     if (!(bid > 0)) return;
 
     for (let level = this.levels.length - 1; level >= 0; level--) {
+      if (this.#userStreamGapEpoch !== null) return;
       const price = Number(this.levels[level]);
       if (price >= bid) continue;
       if (this.#levelOccupied(level) || this.#levelOccupied(level + 1, "SELL")) continue;

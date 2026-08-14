@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { buildConfig } from "./config.js";
+import { buildConfig, configFingerprint } from "./config.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { parseSymbolFilters } from "./exchangeFilters.js";
 import {
@@ -18,6 +18,14 @@ import { GridStore, ledgerEnvironment } from "./state.js";
 
 const T0 = Date.UTC(2026, 7, 14, 3, 0, 0);
 const CONFIG = buildConfig({ lowerBound: 50_000, upperBound: 60_000 });
+const MIGRATION_CONFIG = {
+  configFingerprint: configFingerprint(CONFIG),
+  geometry: {
+    lowerBound: CONFIG.lowerBound,
+    upperBound: CONFIG.upperBound,
+    numGrids: CONFIG.numGrids,
+  },
+} as const;
 const FILTERS = parseSymbolFilters({
   symbol: "BTCUSDT",
   baseAsset: "BTC",
@@ -136,6 +144,7 @@ async function exportedFixture() {
   mkdirSync(join(dir, "new"));
   const exchangeOrders = seedStoppedHost(source);
   await runMigrationExport({
+    ...MIGRATION_CONFIG,
     dbPath: source,
     snapshotPath: snapshot,
     symbol: "BTCUSDT",
@@ -153,6 +162,7 @@ test("migration export takes the database lock and fails loudly while the engine
   try {
     await assert.rejects(
       runMigrationExport({
+        ...MIGRATION_CONFIG,
         dbPath,
         snapshotPath: join(dir, "transfer.db"),
         symbol: "BTCUSDT",
@@ -174,6 +184,7 @@ test("a failed export removes its partial seal and releases the source lock", as
   new GridStore(dbPath).close();
   await assert.rejects(
     runMigrationExport({
+      ...MIGRATION_CONFIG,
       dbPath,
       snapshotPath,
       symbol: "BTCUSDT",
@@ -201,6 +212,7 @@ test("stopped-host export and new-host restore retain and reconcile legitimate o
   exchange.byId.set(f.sell.clientOrderId, f.sell);
 
   const result = await runMigrationRestore({
+    ...MIGRATION_CONFIG,
     snapshotPath: f.snapshot,
     dbPath: f.destination,
     symbol: "BTCUSDT",
@@ -237,6 +249,76 @@ test("stopped-host export and new-host restore retain and reconcile legitimate o
   old.close();
 });
 
+test("regression: restore refuses destination grid geometry or fingerprint that differs from the export", async () => {
+  const f = await exportedFixture();
+  const destinationConfig = buildConfig({ lowerBound: 45_000, upperBound: 50_000 });
+  const destinationGeometry = {
+    lowerBound: destinationConfig.lowerBound,
+    upperBound: destinationConfig.upperBound,
+    numGrids: destinationConfig.numGrids,
+  };
+
+  await assert.rejects(
+    runMigrationRestore({
+      snapshotPath: f.snapshot,
+      dbPath: f.destination,
+      symbol: "BTCUSDT",
+      exchange: new ReadOnlyExchange(),
+      filters: FILTERS,
+      gridLevels: ["45000.00", "46000.00", "47000.00", "48000.00", "49000.00", "50000.00"],
+      environment: ledgerEnvironment(destinationConfig),
+      configFingerprint: configFingerprint(destinationConfig),
+      geometry: destinationGeometry,
+      now: () => T0 + 10_000,
+    }),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes(`${MIGRATION_CONFIG.configFingerprint} [50000, 60000] x 10`) &&
+      error.message.includes(`${configFingerprint(destinationConfig)} [45000, 50000] x 10`) &&
+      /re-range workflow/i.test(error.message),
+  );
+  assert.equal(existsSync(f.destination), false);
+});
+
+test("regression: restoring consumes the exact snapshot and names the host that claimed it", async () => {
+  const f = await exportedFixture();
+  const exchange = new ReadOnlyExchange();
+  exchange.open = [f.buy, f.sell];
+  exchange.byId = new Map(exchange.open.map((row) => [row.clientOrderId, row]));
+  await runMigrationRestore({
+    ...MIGRATION_CONFIG,
+    snapshotPath: f.snapshot,
+    dbPath: f.destination,
+    symbol: "BTCUSDT",
+    exchange,
+    filters: FILTERS,
+    gridLevels: LEVELS,
+    environment: ledgerEnvironment(CONFIG),
+    claimantId: "destination-a",
+    now: () => T0 + 10_000,
+  });
+
+  await assert.rejects(
+    runMigrationRestore({
+      ...MIGRATION_CONFIG,
+      snapshotPath: f.snapshot,
+      dbPath: join(f.dir, "second", "gridbot.db"),
+      symbol: "BTCUSDT",
+      exchange,
+      filters: FILTERS,
+      gridLevels: LEVELS,
+      environment: ledgerEnvironment(CONFIG),
+      claimantId: "destination-b",
+      now: () => T0 + 20_000,
+    }),
+    (error: unknown) =>
+      error instanceof Error &&
+      /already claimed by destination-a/i.test(error.message) &&
+      /copy made before the claim cannot be detected/i.test(error.message) &&
+      /cannot prove another host is not running/i.test(error.message),
+  );
+});
+
 test("restore refuses an unknown same-symbol exchange order and leaves the target untouched", async () => {
   const f = await exportedFixture();
   const exchange = new ReadOnlyExchange();
@@ -246,6 +328,7 @@ test("restore refuses an unknown same-symbol exchange order and leaves the targe
 
   await assert.rejects(
     runMigrationRestore({
+      ...MIGRATION_CONFIG,
       snapshotPath: f.snapshot,
       dbPath: f.destination,
       symbol: "BTCUSDT",
@@ -268,6 +351,7 @@ test("restore refuses when a restored open row cannot be resolved on the exchang
 
   await assert.rejects(
     runMigrationRestore({
+      ...MIGRATION_CONFIG,
       snapshotPath: f.snapshot,
       dbPath: f.destination,
       symbol: "BTCUSDT",
@@ -292,6 +376,7 @@ test("restore refuses a cloned live identity even when its copied heartbeat is s
 
   await assert.rejects(
     runMigrationRestore({
+      ...MIGRATION_CONFIG,
       snapshotPath: copiedLiveDb,
       dbPath: destination,
       symbol: "BTCUSDT",
@@ -310,6 +395,7 @@ test("restore refuses an existing target sidecar instead of deleting possible fi
   writeFileSync(`${f.destination}-wal`, "unknown prior state");
   await assert.rejects(
     runMigrationRestore({
+      ...MIGRATION_CONFIG,
       snapshotPath: f.snapshot,
       dbPath: f.destination,
       symbol: "BTCUSDT",
@@ -333,6 +419,7 @@ test("restore refuses when exchange placement activity is newer than the sealed 
 
   await assert.rejects(
     runMigrationRestore({
+      ...MIGRATION_CONFIG,
       snapshotPath: f.snapshot,
       dbPath: f.destination,
       symbol: "BTCUSDT",
@@ -353,6 +440,7 @@ test("restore does not categorically refuse authorized protective SELLs", async 
   exchange.byId = new Map(exchange.open.map((row) => [row.clientOrderId, row]));
   await assert.doesNotReject(
     runMigrationRestore({
+      ...MIGRATION_CONFIG,
       snapshotPath: f.snapshot,
       dbPath: f.destination,
       symbol: "BTCUSDT",

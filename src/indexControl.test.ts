@@ -254,12 +254,14 @@ test("startup relies on completed schema migration and refuses quarantine or a r
   retiredSource.setMeta(
     "migrationTransfer",
     JSON.stringify({
-      version: 1,
+      version: 2,
       transferId: "handoff-1",
       symbol: "BTCUSDT",
       state: "exported",
       exportedAt: NOW,
       lastPlacementAt: NOW - 1,
+      configFingerprint: "test-fingerprint",
+      geometry: { lowerBound: 50_000, upperBound: 60_000, numGrids: 10 },
     }),
   );
   assert.throws(() => assertStartupLedgerReady(retiredSource, "BTCUSDT"), /exported.*refusing.*source/i);

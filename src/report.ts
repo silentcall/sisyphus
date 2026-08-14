@@ -152,6 +152,7 @@ export function formatReport(input: {
   /** The configured assumption the measured rate is judged against. */
   feePctPerSide: number;
   bankedQuote?: number;
+  cycleScopeLabel?: string;
 }): string {
   const lines: string[] = [];
   const all = cycleTotals(input.cycles);
@@ -169,7 +170,7 @@ export function formatReport(input: {
 
   lines.push(`Realized cycles (net of recorded fees)`);
   lines.push(
-    `  all-time: ${all.cycles} cycle(s), net ${q(all.netQuote)} (gross ${q(all.grossQuote)}, fees ${all.feeQuote.toFixed(4)})`,
+    `  ${input.cycleScopeLabel ?? "all-time"}: ${all.cycles} cycle(s), net ${q(all.netQuote)} (gross ${q(all.grossQuote)}, fees ${all.feeQuote.toFixed(4)})`,
   );
   if (all.unvaluedCycles > 0) {
     lines.push(`  unvalued: ${all.unvaluedCycles} cycle(s), excluded from realized and banking totals`);
@@ -389,6 +390,40 @@ export function buildReportText(
     firstActivityMs: store.firstEventTs(),
     feePctPerSide: config.feePctPerSide,
     cycles,
+    holds: holdMinutes(cycles, getOrder),
+    inventory: openInventory(store.openOrders(), getOrder),
+    orderCounts: store.orderCounts(),
+    totalQuoteCapital: config.totalQuoteCapital,
+    feesRecordedZero: cycles.length > 0 && cycles.every((c) => c.feeQuote === 0),
+    bankedQuote: store.bankedTotal(environment),
+  });
+}
+
+/** The live process refreshes this bounded projection on its heartbeat. HTTP
+ * requests only read the resulting string; they never scan history or perform
+ * per-cycle SQLite lookups themselves. */
+export const WEB_REPORT_CYCLE_LIMIT = 500;
+
+export function buildWebReportText(
+  store: GridStore,
+  config: GridBotConfig,
+  nowMs: number,
+  cycleLimit = WEB_REPORT_CYCLE_LIMIT,
+): string {
+  const environment = ledgerEnvironment(config);
+  const boundedLimit = Math.max(1, Math.min(WEB_REPORT_CYCLE_LIMIT, Math.trunc(cycleLimit)));
+  const cycles = store.recentCycles(boundedLimit, { symbol: config.symbol, environment });
+  const getOrder = (id: string): OrderRow | undefined => store.getOrder(id);
+  return formatReport({
+    mode: config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE",
+    symbol: config.symbol,
+    nowMs,
+    // A bounded tail must not masquerade as deployment-wide history or be
+    // extrapolated into an all-time run rate.
+    firstActivityMs: null,
+    feePctPerSide: config.feePctPerSide,
+    cycles,
+    cycleScopeLabel: `latest ${cycles.length} cycle(s), capped at ${boundedLimit}`,
     holds: holdMinutes(cycles, getOrder),
     inventory: openInventory(store.openOrders(), getOrder),
     orderCounts: store.orderCounts(),

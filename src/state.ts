@@ -1569,6 +1569,17 @@ export class GridStore {
     return this.#db.prepare(`SELECT * FROM cycles${clause} ORDER BY closedAt`).all(...params) as CycleRow[];
   }
 
+  /** Newest cycles capped for in-process snapshots. Unlike allCycles(), this
+   * has a fixed upper bound suitable for periodic work beside the engine. */
+  recentCycles(limit: number, scope: CycleScope = {}): CycleRow[] {
+    const bounded = Math.max(1, Math.min(10_000, Math.trunc(limit)));
+    const { clause, params } = cycleScopeSql(scope);
+    const newest = this.#db
+      .prepare(`SELECT * FROM cycles${clause} ORDER BY closedAt DESC LIMIT ?`)
+      .all(...params, bounded) as CycleRow[];
+    return newest.reverse();
+  }
+
   /** Order counts by symbol/side/status (offline reporting). */
   /**
    * Timestamp of the earliest recorded event, or null when there are none.

@@ -240,9 +240,10 @@ export interface WebServerDeps {
   /** How old the persisted scan may be before the candidates panel calls it
    *  stale. Derived from scanIntervalHours; display only, never a refusal. */
   scanMaxAgeMs?: number;
-  /** Renders the same report `npm run report` prints, from the database only.
-   *  Omitted = the route 404s rather than existing half-wired. */
-  report?: () => string;
+  /** Mutable reference refreshed by background work. Request handling only
+   * reads this prebuilt value and therefore cannot trigger SQLite history
+   * scans. Omitted = the route 404s rather than existing half-wired. */
+  reportSnapshot?: { current: { text: string; capturedAtMs: number } };
   /** Pure sizing calculator (20.2). Balance is an INPUT the operator supplies,
    *  exactly as `--balance` is on the CLI — nothing here reads an account. */
   advise?: (input: { balanceQuote: number; riskPct: number; numGrids: number }) => unknown;
@@ -437,8 +438,8 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
 
   if (path === "/api/report") {
     if (method !== "GET") return errorResponse(405, "method not allowed");
-    if (deps.report === undefined) return errorResponse(404, "not found");
-    return json(200, { text: deps.report() });
+    if (deps.reportSnapshot === undefined) return errorResponse(404, "not found");
+    return json(200, deps.reportSnapshot.current);
   }
 
   // Sizing advice. Pure arithmetic over exchange filters already in memory:

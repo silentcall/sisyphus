@@ -53,7 +53,7 @@ import {
   type RotationRequestResult,
 } from "./webControl.js";
 import { createControlServer, parseDefaultGateway } from "./webServer.js";
-import { buildReportText } from "./report.js";
+import { buildWebReportText } from "./report.js";
 import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
@@ -748,7 +748,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
    *  only that the stream is back, not that nothing was missed while it was
    *  down — re-run the same reconcile the startup sequence trusts, THEN
    *  resume order placement. A failure here halts, exactly like startup. */
-  const reconcileAfterGap = async (): Promise<void> => {
+  const reconcileAfterGap = async (epoch: number): Promise<void> => {
     if (!view) return; // shadow mode: no real exchange to drift from
     try {
       const report = await reconcile(store, view, {
@@ -768,7 +768,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         return;
       }
       if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
-      await engine.resumeAfterStreamGap();
+      await engine.resumeAfterStreamGap(epoch);
     } catch (e) {
       // Network still unstable, most likely: stay paused: new orders remain
       // blocked until a LATER reconnect's reconciliation succeeds.
@@ -828,7 +828,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           firstSubscribeResolve = null;
           return; // the pre-engine-start reconcile above already covers this window
         }
-        if (engineStarted) void reconcileAfterGap();
+        if (engineStarted) {
+          const epoch = engine.userStreamGapEpoch;
+          if (epoch !== null) void reconcileAfterGap(epoch);
+        }
       },
       onDisconnected: () => {
         if (engineStarted) void engine.pauseForStreamGap("user data stream disconnected");
@@ -861,6 +864,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   let ui: DashboardHandle | null = null;
   let statusTimer: NodeJS.Timeout | null = null;
   let refreshStagedConfigSnapshot: (() => void) | null = null;
+  let refreshReportSnapshot: (() => void) | null = null;
   let autopilot: AutopilotScheduler | null = null;
   let controlServer: Server | null = null;
 
@@ -870,6 +874,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     if (statusTimer) clearInterval(statusTimer);
     statusTimer = null;
     refreshStagedConfigSnapshot = null;
+    refreshReportSnapshot = null;
     market.stop();
     userStream?.stop();
     feeConverter?.stop();
@@ -1010,6 +1015,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   statusTimer = setInterval(() => {
     store.setMeta("heartbeatTs", String(Date.now()));
     refreshStagedConfigSnapshot?.();
+    refreshReportSnapshot?.();
     const m = getModel();
     const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
     const line =
@@ -1062,6 +1068,18 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     // Startup/background work owns this file read. HTTP requests only see the
     // value captured here, never the file or a callback that can reach it.
     refreshStagedConfigSnapshot();
+    const reportSnapshot = {
+      current: { text: "", capturedAtMs: 0 },
+    };
+    refreshReportSnapshot = (): void => {
+      const capturedAtMs = Date.now();
+      reportSnapshot.current = {
+        text: buildWebReportText(store, config, capturedAtMs),
+        capturedAtMs,
+      };
+    };
+    // Build once before listening, then only from the background heartbeat.
+    refreshReportSnapshot();
     controlServer = createControlServer({
       auth,
       store,
@@ -1071,9 +1089,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       stagedConfig: () => stagedConfigSnapshot,
       staticDir: resolve(import.meta.dirname, "..", "web"),
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
-      // The CLI report keeps DB provenance; 21.3a forbids serving filesystem
-      // paths to an HTTP client, so the in-process web report omits it.
-      report: () => buildReportText(store, config, Date.now()),
+      reportSnapshot,
       advise: (input) => adviseSizing({ ...input, filters }),
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),
       log: (message) => logger.line("web", redactControlToken(message, controlToken)),

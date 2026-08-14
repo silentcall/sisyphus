@@ -357,6 +357,94 @@ test("REST trade backfill retries with backoff before declaring a fatal gap", as
   store.close();
 });
 
+test("regression: a non-empty partial myTrades backfill is retried until base and quote totals match", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L3_partial_backfill";
+  store.recordPendingNew({ ...BASE, clientOrderId });
+  store.ackOrder(clientOrderId, 1287);
+  const terminal = exchangeOrder({
+    clientOrderId,
+    orderId: 1287,
+    status: "FILLED",
+    executedQty: "0.00016",
+    cummulativeQuoteQty: "8.48",
+  });
+  const first = {
+    symbol: "BTCUSDT",
+    orderId: 1287,
+    tradeId: 1928,
+    price: "53000.00",
+    qty: "0.00008",
+    quoteQty: "4.24",
+    commission: 0.000001,
+    commissionAsset: "BTC",
+    time: 1234,
+  };
+  const second = {
+    ...first,
+    tradeId: 1929,
+    commission: 0.000002,
+  };
+  let calls = 0;
+  const sleeps: number[] = [];
+  const result = await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => terminal,
+    tradesForOrder: async () => ++calls === 1 ? [first] : [first, second],
+  }, {
+    tradeBackfillRetryDelaysMs: [25, 100],
+    sleepFn: async (ms) => { sleeps.push(ms); },
+  });
+
+  assert.equal(result.ok, true, formatReconcileReport(result));
+  assert.deepEqual(sleeps, [25], "one visible trade is not proof that the backfill is complete");
+  assert.equal(store.getOrder(clientOrderId)!.feeBase, 0.000003);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+  store.close();
+});
+
+test("regression: a persistently partial myTrades page defers the consequence as a fatal fee gap", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L3_partial_fee_gap";
+  store.recordPendingNew({ ...BASE, clientOrderId });
+  store.ackOrder(clientOrderId, 2287);
+  const terminal = exchangeOrder({
+    clientOrderId,
+    orderId: 2287,
+    status: "FILLED",
+    executedQty: "0.00016",
+    cummulativeQuoteQty: "8.48",
+  });
+  const partial = {
+    symbol: "BTCUSDT",
+    orderId: 2287,
+    tradeId: 2928,
+    price: "53000.00",
+    // Base happens to match; quote still proves this page is incomplete.
+    qty: "0.00016",
+    quoteQty: "4.24",
+    commission: 0.000001,
+    commissionAsset: "BTC",
+    time: 1234,
+  };
+
+  const result = await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => terminal,
+    tradesForOrder: async () => [partial],
+  }, { tradeBackfillRetryDelaysMs: [] });
+
+  assert.equal(result.ok, false);
+  assert.match(result.feeGaps[0]!, /backfill incomplete/);
+  assert.equal(store.fillsForOrder(clientOrderId).length, 0, "partial commissions must not look complete");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0);
+  assert.deepEqual(
+    store.deferredConsequences().map((row) => row.consequenceKind),
+    ["BUY_PAIR"],
+  );
+  store.close();
+});
+
 test("a persisted fatal gap is resolved with its deferred consequence when REST trades appear", async () => {
   const store = freshStore();
   const clientOrderId = "g1_B_L3_restart";

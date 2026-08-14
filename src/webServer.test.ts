@@ -212,7 +212,6 @@ test("acceptance 4: /api/config and /api/events invoke no filesystem or network 
   const d = deps({
     config: configFixture(),
     stagedConfig: () => ({ state: "unknown" }),
-    report: failIo,
     advise: failIo,
     control: {
       readRawConfig: failIo,
@@ -1079,38 +1078,46 @@ test("the candidates panel is session-gated, read-only, and serves the persisted
   }
 });
 
-test("the report route is session-gated, GET-only, and absent when unwired", async () => {
+test("regression: the report route serves only a prebuilt snapshot and performs no request-time builder work", async () => {
   // Omitted dep = 404 rather than a half-wired route that throws.
   const bare = deps();
-  const b = await serve(bare);
   try {
-    const cookie = await loginCookie(b.call);
-    assert.equal((await b.call("/api/report", { headers: { cookie } })).status, 404);
+    const cookie = await directCookie(bare);
+    assert.equal((await handleRequest(bare, directGet("/api/report", cookie))).status, 404);
   } finally {
-    await b.close();
     bare.store.close();
   }
 
-  let calls = 0;
-  const d = deps({
-    report: () => {
-      calls += 1;
-      return "GridBot report — TESTNET LINKUSDT";
+  const reportSnapshot = {
+    current: {
+      text: "GridBot report — TESTNET LINKUSDT",
+      capturedAtMs: 1234,
     },
+  };
+  const d = deps({
+    reportSnapshot,
   });
-  const { call, close } = await serve(d);
   try {
-    assert.equal((await call("/api/report")).status, 401, "a session is required");
-    assert.equal(calls, 0, "an unauthenticated request must not run the query");
+    assert.equal(
+      (await handleRequest(d, directGet("/api/report", ""))).status,
+      401,
+      "a session is required",
+    );
 
-    const cookie = await loginCookie(call);
-    assert.equal((await call("/api/report", { method: "POST", headers: { ...csrf, cookie } })).status, 405);
+    const cookie = await directCookie(d);
+    const post = directGet("/api/report", cookie);
+    post.method = "POST";
+    assert.equal((await handleRequest(d, post)).status, 405);
 
-    const res = await call("/api/report", { headers: { cookie } });
+    const res = await handleRequest(d, directGet("/api/report", cookie));
     assert.equal(res.status, 200);
-    assert.match(((await res.json()) as { text: string }).text, /GridBot report/);
+    assert.deepEqual(responseJson(res), reportSnapshot.current);
+    assert.deepEqual(
+      responseJson(await handleRequest(d, directGet("/api/report", cookie))),
+      reportSnapshot.current,
+      "repeated requests read the same bounded background snapshot",
+    );
   } finally {
-    await close();
     d.store.close();
   }
 });

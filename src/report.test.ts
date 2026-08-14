@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   cycleTotals,
@@ -10,8 +13,10 @@ import {
   utcDay,
   formatReport,
   cyclesByLedgerBucket,
+  buildWebReportText,
 } from "./report.js";
-import type { CycleRow, OrderRow } from "./state.js";
+import { buildConfig } from "./config.js";
+import { GridStore, type CycleRow, type OrderRow } from "./state.js";
 
 function cycle(over: Partial<CycleRow>): CycleRow {
   return {
@@ -177,4 +182,23 @@ test("formatReport omits the database path when the HTTP caller does not supply 
   });
   assert.match(text, /^GridBot report — TESTNET AVAXUSDT$/m);
   assert.doesNotMatch(text, /gridbot\.db|\/home\/|\\Users\\/, "a served report carries no filesystem path");
+});
+
+test("regression: the live web report snapshot reads only a capped tail of cycle history", () => {
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-report-")), "report.db"));
+  const config = buildConfig({ symbol: "AVAXUSDT", lowerBound: 5, upperBound: 7 });
+  for (let id = 1; id <= 4; id++) {
+    store.recordCycle(cycle({
+      id,
+      sellClientOrderId: `s${id}`,
+      pnlQuote: id,
+      closedAt: Date.UTC(2026, 6, 12, id),
+    }));
+  }
+
+  const text = buildWebReportText(store, config, Date.UTC(2026, 6, 13), 2);
+  assert.match(text, /latest 2 cycle\(s\), capped at 2: 2 cycle\(s\)/);
+  assert.match(text, /net \+7\.0000/, "only the newest two cycles belong to the snapshot");
+  assert.doesNotMatch(text, /all-time:/, "a bounded tail must not claim to be complete history");
+  store.close();
 });

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
-import { resolve } from "node:path";
+import { closeSync, realpathSync, openSync } from "node:fs";
+import { dirname, basename, join, resolve } from "node:path";
 
 export interface DatabaseLock {
   readonly databasePath: string;
@@ -13,8 +13,29 @@ export interface DatabaseLockOptions {
   flockCommand?: string;
 }
 
+/** Resolve symlinks in the database identity. If the database (or some of its
+ * parent path) does not exist yet, resolve the nearest existing ancestor and
+ * append the missing suffix. Thus aliases converge before the lock file is
+ * chosen without requiring SQLite to have created the file already. */
+function canonicalDatabasePath(databasePath: string, cwd: string): string {
+  const absolute = resolve(cwd, databasePath);
+  let cursor = absolute;
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      return join(realpathSync(cursor), ...missing.reverse());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = dirname(cursor);
+      if (parent === cursor) throw error;
+      missing.push(basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
 export function databaseLockPath(databasePath: string, cwd = process.cwd()): string {
-  return `${resolve(cwd, databasePath)}.lock`;
+  return `${canonicalDatabasePath(databasePath, cwd)}.lock`;
 }
 
 /**
@@ -26,7 +47,7 @@ export function acquireDatabaseLock(
   databasePath: string,
   options: DatabaseLockOptions = {},
 ): DatabaseLock {
-  const resolvedDatabasePath = resolve(options.cwd ?? process.cwd(), databasePath);
+  const resolvedDatabasePath = canonicalDatabasePath(databasePath, options.cwd ?? process.cwd());
   const lockPath = `${resolvedDatabasePath}.lock`;
   const fd = openSync(lockPath, "a", 0o600);
   const command = options.flockCommand ?? "flock";
