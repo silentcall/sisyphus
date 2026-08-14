@@ -1319,3 +1319,92 @@ socket peer. The complete Serve → host-published port → Docker NAT → Node 
 address and browser CSP/Secure/SameSite behavior must be verified on the real
 VPS before web control is enabled for live capital; documentation or source
 inspection alone is not acceptance evidence.
+
+---
+
+## Amendment 2026-08-14 — credential-restriction verification (amends 20.6 and 21.1)
+
+This amendment authorises exactly one new authenticated read: a signed
+`GET /sapi/v1/account/apiRestrictions`, used to verify that the key in use is
+restricted the way Section 7 requires. It exists because Section 7's key rules
+("spot trading only, withdrawals disabled, IP-whitelisted") are today enforced
+only by a README walkthrough and the operator's memory. Before live capital,
+that claim must be *checked against the exchange*, not asserted.
+
+20.6 forbade "auto-fetched account balance ... until separately approved". This
+amendment is that separate approval, and it is deliberately narrower: the
+authorised endpoint returns permission flags only. **Auto-fetching balances or
+positions remains forbidden**, and 20.2's manual `--balance` input still stands.
+No other signed endpoint is added by this amendment.
+
+### A. The call is made by a background job, never by a request
+
+The verification runs on the engine's existing periodic-work path and persists
+one timestamped row. The web endpoint serves **only that persisted snapshot**.
+A browser request must never cause an outbound exchange call — this is the
+standing snapshot rule from 21.2, and it is the reason a request-time
+implementation of this panel is rejected rather than merely discouraged.
+
+Consequences that follow from that rule and are therefore requirements:
+
+- The check runs at startup and on a long interval (hours, not seconds). Failure
+  to reach the exchange is recorded, never retried in a tight loop.
+- The call is weight-accounted through the existing `BinanceRest` client, so it
+  shares the 418/Retry-After latch and never competes with order flow.
+- Loss of the snapshot (fresh database, restored host) yields `unknown`, not a
+  reassuring default.
+
+### B. Four distinct states — absence is never "safe"
+
+The persisted result, and the UI over it, must distinguish:
+
+| state | meaning |
+| --- | --- |
+| `verified` | the call succeeded and the flags were understood |
+| `failed` | the call was made and the exchange refused or errored |
+| `stale` | a previous result exists but is older than the freshness window |
+| `unsupported` | the endpoint or a required flag is unavailable on this venue |
+
+`unsupported` is the state that matters most: Binance **testnet does not serve
+this endpoint**, so on testnet the honest answer is "cannot be verified here",
+exactly as with the fee assumption. Rendering `unsupported` or `unknown` as a
+green tick would manufacture the false confidence this panel exists to remove.
+Each of the three Section 7 properties (withdrawals disabled, spot-only,
+IP-restricted) carries its own state; a partially-understood response marks the
+properties it could not determine, and does not discard the ones it could.
+
+**Spot-only is a derived judgement, not one flag.** The response carries several
+permission booleans (margin, futures, vanilla options, universal transfer, and
+similar). Spot-only is asserted only when every non-spot permission is present
+in the response *and* false. If the response omits a permission the code does
+not know about, the property is `unsupported` — the interpretation is
+allow-list, never deny-list.
+
+### C. What this panel must never do
+
+- Never display an API key, secret, or any prefix, suffix or masked fragment of
+  one. The panel names the **env file and mode** (testnet/live), not the key.
+- Never accept key material as input; never write to `.env` or any credential
+  store. There is no rotation, no upload, no "test this key" field. The panel is
+  read-only over a snapshot.
+- Never log the response body. Only the derived booleans, the timestamp and the
+  state are persisted.
+- Never gate or block trading on the result in this build. It reports; the
+  operator decides. (A hard gate is a defensible later change, but it would let
+  an exchange-side outage stop a running bot, which is a worse failure than the
+  one it prevents.)
+
+### D. Acceptance (extends Section 8 and 21.6)
+
+1. A request to the credentials endpoint makes **no** outbound call — proven
+   with a REST client that fails the test if invoked.
+2. Testnet (endpoint absent) renders `unsupported`, and the assertion is that
+   it is *not* rendered as verified/safe.
+3. A response with withdrawals enabled renders that property as a warning while
+   the other properties still render their own true states.
+4. A response missing an unknown permission field yields `unsupported` for
+   spot-only, not `verified`.
+5. An expired snapshot renders `stale` with its age, not the last good value
+   presented as current.
+6. No key material appears in the endpoint payload, the persisted row, or the
+   log stream — asserted over the full serialised output, not by inspection.
