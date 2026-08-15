@@ -278,10 +278,34 @@ test("the confirmation dialog shows the server's summary, not a local restatemen
   assert.match(jsCode, /body\.summary/, "the dialog renders what the server said it will do");
 });
 
-test("the config form sends only fields the operator filled in", () => {
+test("the Config panel sends only fields the operator filled in", () => {
+  const start = html.indexOf('id="config-full-form"');
+  const end = html.indexOf("</form>", start);
+  const form = html.slice(start, end);
+  assert.ok(start >= 0 && end > start, "the Config panel has its staging form");
+  for (const name of [
+    "lowerBound",
+    "upperBound",
+    "numGrids",
+    "quotePerOrder",
+    "totalQuoteCapital",
+    "maxDailyLossQuote",
+    "maxUnrealizedLossQuote",
+  ]) {
+    assert.match(form, new RegExp(`name="${name}"`), `${name} belongs to the Config panel form`);
+  }
+  assert.match(
+    jsCode,
+    /configPayload\(\$\("config-full-form"\), configFullBaseline\)/,
+    "the Config panel form is passed explicitly with its staged-value baseline",
+  );
   assert.match(jsCode, /if \(raw === ""\) continue/, "a blank box means leave it alone, not set it to zero");
-  assert.match(html, /This is a patch, not a view of every current setting/);
-  assert.match(html, /Blank fields stay unchanged/);
+  assert.match(
+    jsCode,
+    /baseline\?\.has\(name\).*baseline\.get\(name\) === value/,
+    "unchanged staged values are omitted",
+  );
+  assert.match(form, /Blank\s+fields stay unchanged/);
 });
 
 // ---- accessibility and responsiveness floor ----
@@ -467,10 +491,9 @@ test("a lifecycle transition is shown, and gates the actions the server would re
   assert.match(jsCode, /function gateControls/);
   assert.match(
     jsCode,
-    /\["restart", "stop", "config-submit", "config-full-submit"\]/,
-    "both config forms and the lifecycle actions are gated",
+    /\["restart", "stop", "config-full-submit"\]/,
+    "the Config panel submit and lifecycle actions are gated",
   );
-  assert.match(html, /id="config-submit"/);
   assert.match(html, /id="config-full-submit"/);
   assert.match(html, /id="phase-note"[^>]*role="status"/);
   // The kill switch is a safety action the server never refuses; gating it
@@ -487,6 +510,17 @@ test("the halt switch and phase note remain outside every routed panel", () => {
   assert.equal(html.match(/id="phase-note"/g)?.length, 1);
 });
 
+test("the Overview panel contains no config input and no config submit", () => {
+  const start = html.indexOf('id="overview-panel"');
+  const end = html.indexOf('id="config-panel"');
+  const overview = html.slice(start, end);
+  const controls = overview.slice(overview.indexOf('<section class="card controls"'));
+  assert.ok(start >= 0 && end > start, "the Overview panel is bounded before the Config panel");
+  assert.doesNotMatch(overview, /id="config(?:-full)?-form"/);
+  assert.doesNotMatch(overview, /id="config(?:-full)?-submit"/);
+  assert.doesNotMatch(controls, /<input\b/, "the Overview Controls card is action-only");
+});
+
 test("follow mode advances from the newest loaded event with afterId", () => {
   assert.match(jsCode, /query\.set\("afterId", String\(newest\)\)/);
   assert.match(jsCode, /const newest = logEvents\.at\(0\)\?\.id/);
@@ -496,13 +530,14 @@ test("the staged banner starts hidden before the first config snapshot", () => {
   assert.match(html, /id="staged-banner"[^>]*hidden/);
 });
 
-test("a successful config action releases both forms from stale typed values", () => {
+test("a successful config action releases the Config panel from stale typed values", () => {
   const success = jsCode.match(/if \(action === "config"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
-  assert.match(success, /touched\.clear\(\)/);
   assert.match(success, /configFullTouched\.clear\(\)/);
 });
 
-test("config fields are validated against config.ts's own rules, no stricter", () => {
+test("Config panel fields are validated against config.ts's own rules, no stricter", () => {
+  const listener = jsCode.slice(jsCode.indexOf('$("config-full-form").addEventListener("submit"'));
+  assert.match(listener, /configPayload\(\$\("config-full-form"\), configFullBaseline\)/);
   assert.match(jsCode, /numGrids: \{ positive: true, integer: true, min: 2, max: 200 \}/);
   assert.match(jsCode, /must be greater than zero/);
   assert.match(jsCode, /must be a whole number/);

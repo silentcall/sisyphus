@@ -226,49 +226,6 @@
         <section class="card controls" aria-labelledby="controls-title">
           <h2 id="controls-title" class="section-title">Controls</h2>
 
-          <form id="config-form" class="config">
-            <h3 class="control-subtitle">Staged changes</h3>
-            <p class="control-note">
-              This is a patch, not a view of every current setting. Blank fields stay unchanged. Lower and
-              upper bounds are prefilled from the running grid until you edit them.
-            </p>
-            <div class="config-grid">
-              <label class="field">
-                <span class="field-label">Lower bound</span>
-                <input class="field-input" type="text" inputmode="decimal" name="lowerBound" />
-              </label>
-              <label class="field">
-                <span class="field-label">Upper bound</span>
-                <input class="field-input" type="text" inputmode="decimal" name="upperBound" />
-              </label>
-              <label class="field">
-                <span class="field-label">Grid levels</span>
-                <input class="field-input" type="text" inputmode="numeric" name="numGrids" />
-              </label>
-              <label class="field">
-                <span class="field-label">Quote per order</span>
-                <input class="field-input" type="text" inputmode="decimal" name="quotePerOrder" />
-              </label>
-              <label class="field">
-                <span class="field-label">Total capital</span>
-                <input class="field-input" type="text" inputmode="decimal" name="totalQuoteCapital" />
-              </label>
-              <label class="field">
-                <span class="field-label">Max daily loss</span>
-                <input class="field-input" type="text" inputmode="decimal" name="maxDailyLossQuote" />
-              </label>
-              <label class="field">
-                <span class="field-label">Max unrealized loss</span>
-                <input class="field-input" type="text" inputmode="decimal" name="maxUnrealizedLossQuote" />
-              </label>
-            </div>
-            <button id="config-submit" class="button" type="submit">Stage config changes</button>
-            <p class="control-note">
-              Staged values are written to the config file and take effect at the next restart. The engine
-              keeps running on its current settings until then.
-            </p>
-          </form>
-
           <div class="control-row">
             <button id="restart" class="button" type="button">Restart the engine</button>
             <button id="stop" class="button" type="button">Stop the engine</button>
@@ -290,8 +247,8 @@
           <form id="config-full-form" class="config">
             <h2 class="control-subtitle">Editable staged values</h2>
             <p class="control-note">
-              Inputs show the staged value when it is known, with the running engine value beneath. Changes
-              use the same validation and server confirmation as the Overview control.
+              Inputs show the staged value when it is known, with the running engine value beneath. Blank
+              fields stay unchanged. Changes use config validation and server confirmation.
             </p>
             <div class="config-grid">
               <label class="field">

@@ -316,7 +316,7 @@ function renderVerdict(status) {
  */
 function gateControls(status) {
   const settled = status.phase === undefined || status.phase === "running";
-  for (const id of ["restart", "stop", "config-submit", "config-full-submit"]) {
+  for (const id of ["restart", "stop", "config-full-submit"]) {
     const el = $(id);
     if (el) el.disabled = !settled;
   }
@@ -422,21 +422,6 @@ function renderStatus(status) {
     renderLadder(status);
     renderFigures(status);
     renderFills(status);
-    fillConfigDefaults(status);
-  }
-}
-
-/** Seed the config inputs from the running config, but never fight the
- *  operator: a field they have touched keeps what they typed. */
-const touched = new Set();
-function fillConfigDefaults(status) {
-  const form = $("config-form");
-  const seed = { lowerBound: status.lowerBound, upperBound: status.upperBound };
-  for (const [name, value] of Object.entries(seed)) {
-    const input = form.elements[name];
-    if (input && !touched.has(name) && document.activeElement !== input) {
-      input.value = value === undefined || value === null ? "" : String(value);
-    }
   }
 }
 
@@ -510,7 +495,6 @@ async function runPending() {
   notice($("panel-error"), done[action] ?? "Done. Watch the log below.");
   $("panel-error").className = "notice notice-ok";
   if (action === "config") {
-    touched.clear();
     configFullTouched.clear();
   }
   if (action !== "stop" && action !== "restart") requestRefresh();
@@ -558,7 +542,7 @@ function fieldError(name, value) {
 
 /** Only fields the operator actually filled in are sent. Everything else is
  *  left alone — a blank box means "don't touch this", not "set it to zero". */
-function configPayload(form = $("config-form"), baseline = null) {
+function configPayload(form, baseline = null) {
   const payload = {};
   for (const name of NUMERIC_FIELDS) {
     const raw = (form.elements[name]?.value ?? "").trim();
@@ -917,26 +901,6 @@ $("sign-out").addEventListener("click", async () => {
 });
 
 window.addEventListener("hashchange", applyRoute);
-
-$("config-form").addEventListener("input", (e) => {
-  if (e.target && e.target.name) touched.add(e.target.name);
-});
-
-$("config-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  notice($("panel-error"), null);
-  const { payload, error } = configPayload();
-  if (error) {
-    notice($("panel-error"), error);
-    $("panel-error").className = "notice notice-alarm";
-    return;
-  }
-  const result = await control("config", payload);
-  if (result && !result.ok) {
-    notice($("panel-error"), result.message);
-    $("panel-error").className = "notice notice-alarm";
-  }
-});
 
 $("config-full-form").addEventListener("input", (e) => {
   if (e.target && e.target.name) configFullTouched.add(e.target.name);
