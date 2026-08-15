@@ -91,8 +91,11 @@
            to the edge and turns alarm — the ladder should look wrong when the
            situation is. -->
         <section class="card ladder-panel" aria-labelledby="ladder-title">
-          <div class="section-head">
-            <h2 id="ladder-title" class="section-title">Grid</h2>
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Price position</p>
+              <h2 id="ladder-title" class="section-title">Grid</h2>
+            </div>
             <p id="ladder-bounds" class="section-meta"></p>
           </div>
           <p id="ladder-legend" class="ladder-legend">
@@ -118,15 +121,23 @@
         </section>
 
         <section class="card figures" aria-labelledby="figures-title">
-          <h2 id="figures-title" class="section-title">Result</h2>
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Today</p>
+              <h2 id="figures-title" class="section-title">Result</h2>
+            </div>
+          </div>
           <dl id="figures" class="figure-list"></dl>
         </section>
 
         <!-- Candidates: the latest PERSISTED scan, never a fresh one. Read-only;
            nothing here places, cancels or rotates anything. -->
-        <section class="card" aria-labelledby="candidates-title">
-          <div class="section-head">
-            <h2 id="candidates-title" class="section-title">Candidates</h2>
+        <section class="card tool-card candidates-card" aria-labelledby="candidates-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Last scan</p>
+              <h2 id="candidates-title" class="section-title">Candidates</h2>
+            </div>
             <p id="candidates-age" class="section-meta"></p>
           </div>
           <ol id="candidates" class="rows"></ol>
@@ -141,9 +152,12 @@
 
         <!-- A calculator, not a control. Balance is typed in because 20.2/20.6
            keep it manual; nothing here reads an account or writes config. -->
-        <section class="card" aria-labelledby="sizing-title">
-          <div class="section-head">
-            <h2 id="sizing-title" class="section-title">Sizing</h2>
+        <section class="card tool-card sizing-card" aria-labelledby="sizing-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Manual input</p>
+              <h2 id="sizing-title" class="section-title">Sizing</h2>
+            </div>
           </div>
           <form id="sizing-form" class="config">
             <div class="config-grid">
@@ -192,9 +206,12 @@
         <!-- The same artifact `npm run report` prints, from the database only.
            No network: the daily ledger stays CLI-only because it fetches
            klines, and this renders inside the process holding live orders. -->
-        <section class="card" aria-labelledby="report-title">
-          <div class="section-head">
-            <h2 id="report-title" class="section-title">Report</h2>
+        <section class="card tool-card report-card" aria-labelledby="report-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">From the ledger</p>
+              <h2 id="report-title" class="section-title">Report</h2>
+            </div>
             <button id="report-toggle" class="button button-quiet" type="button" aria-expanded="false">
               Show
             </button>
@@ -203,19 +220,23 @@
         </section>
 
         <div class="stream-pair">
-          <section class="card" aria-labelledby="fills-title">
-            <div class="section-head">
-              <h2 id="fills-title" class="section-title">Fills</h2>
+          <section class="card fills-card" aria-labelledby="fills-title">
+            <div class="card-head">
+              <div class="card-heading">
+                <p class="card-eyebrow">Live stream</p>
+                <h2 id="fills-title" class="section-title">Fills</h2>
+              </div>
             </div>
             <ol id="fills" class="rows"></ol>
-            <p id="fills-empty" class="empty">
-              Nothing filled yet. Buys fill as the price comes down to them.
-            </p>
+            <p id="fills-empty" class="empty">No fills yet. Buys fill as the price comes down to them.</p>
           </section>
 
-          <section class="card" aria-labelledby="events-title">
-            <div class="section-head">
-              <h2 id="events-title" class="section-title">Log</h2>
+          <section class="card log-card" aria-labelledby="events-title">
+            <div class="card-head">
+              <div class="card-heading">
+                <p class="card-eyebrow">Live stream</p>
+                <h2 id="events-title" class="section-title">Log</h2>
+              </div>
             </div>
             <ol id="events" class="rows"></ol>
             <p id="events-empty" class="empty">No events recorded yet.</p>
@@ -223,8 +244,13 @@
         </div>
 
         <!-- Controls last: reachable, never the first thing a thumb lands on. -->
-        <section class="card controls" aria-labelledby="controls-title">
-          <h2 id="controls-title" class="section-title">Controls</h2>
+        <section class="card controls overview-controls" aria-labelledby="controls-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Intervene</p>
+              <h2 id="controls-title" class="section-title">Controls</h2>
+            </div>
+          </div>
 
           <div class="control-row">
             <button id="restart" class="button" type="button">Restart the engine</button>

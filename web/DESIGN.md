@@ -95,7 +95,7 @@ the existing successful-poll heartbeat, and reduced-motion removes it.
 There is one source order, designed to be useful as a phone document:
 
 ```text
-masthead → ladder → figures → fills/log → controls → notice
+masthead → ladder → figures → candidates → sizing → report → fills/log → controls → notice
 ```
 
 Narrow and short viewports scroll as one page. Stream rows do not create nested
@@ -107,11 +107,23 @@ areas:
 
 ```text
 ┌──────────────── masthead ────────────────┐
-│ ladder                         figures   │
-│ ladder                         streams   │
+│ ladder                         result    │
+│ ladder                         fills     │
+│ ladder                         log       │
 ├──────────────── controls ────────────────┤
-└───────────────── notice ─────────────────┘
+│ candidates       sizing          report │
+└──────────────────────────────────────────┘
 ```
+
+### Overview rank
+
+The Overview composition follows operational rank: price and verdict, the
+grid, today's result, live streams, controls, then occasional tools. The grid
+spans the full left column because the rail is the bot's defining instrument:
+its live marker and hard bounds must read as one continuous price position,
+not as a first card among unrelated summaries. Candidates, Sizing, and Report
+form a three-up band below the controls rule so their useful but occasional
+work stays visually secondary.
 
 The height condition is intentional: a short or 200%-zoomed viewport keeps the
 linear composition instead of compressing panes. The desktop layout changes

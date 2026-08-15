@@ -355,6 +355,9 @@ test("the layout is responsive and respects reduced motion", () => {
   assert.match(css, /@media \(min-width: 64rem\) and \(min-height: 42rem\)/);
   assert.match(css, /grid-area: ladder/);
   assert.match(css, /grid-area: streams/);
+  for (const area of ["result", "fills", "log", "controls", "candidates", "sizing", "report"]) {
+    assert.match(css, new RegExp(`grid-area: ${area}`), `${area} has an explicit desktop area`);
+  }
   assert.match(css, /\.rows \{[\s\S]*?max-height: 16rem;[\s\S]*?overflow-y: auto/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
   assert.match(css, /:focus-visible/, "keyboard focus stays visible");
