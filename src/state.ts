@@ -256,6 +256,16 @@ export interface CycleScope {
   environment?: LedgerEnvironment;
   /** Safety-only: ambiguous migrated rows count with the selected environment. */
   includeUnknownEnvironment?: boolean;
+  /**
+   * Safety-only: count cycles whose fee could not be valued.
+   *
+   * Reporting excludes them, because a PnL figure containing an unpriced fee is
+   * not an honest figure. A LOSS BRAKE must include them: an unvalued cycle's
+   * recorded pnlQuote understates the loss (the missing fee would only make it
+   * worse), so counting it is the conservative direction, and excluding it lets
+   * a run of unvalued losing cycles read as zero and never trip the halt.
+   */
+  includeUnvalued?: boolean;
 }
 
 function cycleScopeSql(scope: CycleScope, appendToWhere = false): { clause: string; params: string[] } {
@@ -669,7 +679,30 @@ export class GridStore {
     this.#db.pragma("journal_mode = WAL");
     this.#db.pragma("synchronous = FULL");
     this.#db.exec(SCHEMA);
+    this.#assertSchemaNotNewer();
     this.#migrate();
+  }
+
+  /**
+   * Refuse a database written by a NEWER build.
+   *
+   * Migrations here are additive and forward-only, so an older binary opening a
+   * newer ledger cannot understand columns it has never heard of — and would
+   * silently re-stamp the version downward, hiding the fact. Older-to-newer is
+   * the supported direction and proceeds through #migrate.
+   */
+  #assertSchemaNotNewer(): void {
+    const raw = this.#db.prepare(`SELECT value FROM meta WHERE key = 'schemaVersion'`).get() as
+      | { value: string }
+      | undefined;
+    const found = raw === undefined ? null : Number(raw.value);
+    if (found !== null && Number.isFinite(found) && found > REQUIRED_SCHEMA_VERSION) {
+      throw new Error(
+        `database schema version ${found} is newer than this build understands ` +
+          `(${REQUIRED_SCHEMA_VERSION}) — run the newer build, or restore a matching backup; ` +
+          "refusing to open a ledger written by a future version",
+      );
+    }
   }
 
   /** Additive, idempotent column migrations for DBs created before a schema
@@ -1799,7 +1832,7 @@ export class GridStore {
     const r = this.#db
       .prepare(
         `SELECT COALESCE(SUM(pnlQuote), 0) AS pnlQuote, COUNT(*) AS cycles
-         FROM cycles WHERE closedAt >= ? AND unvalued = 0${clause}`,
+         FROM cycles WHERE closedAt >= ?${scope.includeUnvalued ? "" : " AND unvalued = 0"}${clause}`,
       )
       .get(sinceMs, ...params) as { pnlQuote: number; cycles: number };
     return r;

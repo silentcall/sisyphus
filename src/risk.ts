@@ -54,11 +54,21 @@ export class RiskMonitor {
     store.assertLedgerEnvironment(ledgerEnvironment(cfg));
   }
 
-  /** Realized PnL since UTC midnight (actual fees, from cycles). */
+  /**
+   * Realized PnL since UTC midnight, as the LOSS BRAKE must see it.
+   *
+   * Unvalued cycles are counted here even though reporting excludes them. A
+   * commission paid in an asset with no cached rate marks the cycle unvalued;
+   * its recorded pnlQuote then understates the loss, because the missing fee
+   * can only make it worse. Excluding those cycles let a whole session of real
+   * losses read as 0.00 and the hard halt never fire — pausing buys on fee
+   * integrity does not stop resting SELLs from completing into the loss.
+   */
   dailyRealizedPnl(nowMs: number): number {
     return this.#store.realizedSince(utcMidnight(nowMs), {
       environment: ledgerEnvironment(this.#cfg),
       includeUnknownEnvironment: true,
+      includeUnvalued: true,
     }).pnlQuote;
   }
 

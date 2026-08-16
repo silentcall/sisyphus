@@ -373,3 +373,28 @@ test("range exit: hard halt by default, pause-buys when configured", () => {
   assert.equal(paused.pauseBuys.length, 1);
   store.close();
 });
+
+test("the daily loss brake counts cycles whose fee could not be valued", () => {
+  // A commission paid in an asset with no cached rate marks the cycle unvalued.
+  // Reporting excludes those (an unpriced fee is not an honest PnL figure), but
+  // excluding them from the BRAKE let a whole session of real losses read as
+  // 0.00 and never halt. The recorded pnl understates the loss, so counting it
+  // is the conservative direction.
+  const store = freshStore();
+  const risk = new RiskMonitor({ ...CFG, maxDailyLossQuote: 25 } as RiskConfig, store);
+  for (let i = 0; i < 5; i++) {
+    store.recordCycle({ ...cycleAt(-8, NOW - (i + 1) * 60_000), unvalued: 1 });
+  }
+
+  assert.ok(
+    store.realizedSince(utcMidnight(NOW), { environment: "testnet" }).pnlQuote === 0,
+    "reporting still excludes unvalued cycles",
+  );
+  assert.equal(risk.dailyRealizedPnl(NOW), -40, "the brake sees them");
+  const verdict = risk.evaluate({ nowMs: NOW, currentPrice: 55000, lastClosedCandle: CANDLE });
+  assert.ok(
+    verdict.halts.some((h) => /daily realized loss/.test(h)),
+    "a -40 day against a 25 limit halts instead of pausing buys",
+  );
+  store.close();
+});

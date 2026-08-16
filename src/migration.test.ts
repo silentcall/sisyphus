@@ -496,7 +496,10 @@ test("stamping declares the environment only when the operator types it", async 
   } finally {
     store.close();
   }
-  assert.ok(lines.some((line) => /no completed cycles/i.test(line)), "it shows the evidence it has");
+  assert.ok(
+    lines.some((line) => /carry no environment of their own/i.test(line)),
+    "it shows the evidence it has",
+  );
 });
 
 test("a wrong answer aborts and leaves the ledger unstamped", async () => {
@@ -549,5 +552,67 @@ test("the ledger's own cycles overrule the operator: a testnet ledger cannot be 
   await assert.rejects(
     runLedgerStamp({ dbPath, environment: "live", confirm: async () => "live", out: () => {} }),
     /cycles say TESTNET/,
+  );
+});
+
+test("a legacy ledger whose cycles predate the environment column can still be stamped", async () => {
+  // The additive migration defaults old cycles to 'unknown'. That is the ABSENCE
+  // of evidence — reading it as a contradiction made every legacy ledger
+  // unstampable while startup refused to run it: a trap with no exit.
+  const dbPath = unstampedLedger();
+  const store = new GridStore(dbPath);
+  store.recordCycle({
+    symbol: "BTCUSDT",
+    environment: "unknown",
+    generation: 0,
+    level: 1,
+    qty: "0.00020",
+    buyClientOrderId: "g0_B_L1_seed",
+    sellClientOrderId: "g0_S_L2_legacy",
+    buyQuote: 10,
+    sellQuote: 11,
+    feeQuote: 0,
+    pnlQuote: 1,
+    unvalued: 0,
+    closedAt: T0,
+  });
+  store.close();
+
+  const lines: string[] = [];
+  const result = await runLedgerStamp({
+    dbPath,
+    environment: "testnet",
+    confirm: async () => "testnet",
+    out: (line) => lines.push(line),
+  });
+  assert.equal(result.stamped, true);
+  assert.ok(lines.some((line) => /predate the environment column/.test(line)));
+});
+
+test("a ledger that already mixes environments is refused outright, not stamped", async () => {
+  const dbPath = unstampedLedger();
+  const store = new GridStore(dbPath);
+  for (const [environment, id] of [["testnet", "mix_t"], ["live", "mix_l"]] as const) {
+    store.recordCycle({
+      symbol: "BTCUSDT",
+      environment,
+      generation: 0,
+      level: 1,
+      qty: "0.00020",
+      buyClientOrderId: "g0_B_L1_seed",
+      sellClientOrderId: id,
+      buyQuote: 10,
+      sellQuote: 11,
+      feeQuote: 0,
+      pnlQuote: 1,
+      unvalued: 0,
+      closedAt: T0,
+    });
+  }
+  store.close();
+
+  await assert.rejects(
+    runLedgerStamp({ dbPath, environment: "live", confirm: async () => "live", out: () => {} }),
+    /already mixes environments/,
   );
 });

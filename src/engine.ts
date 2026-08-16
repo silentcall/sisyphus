@@ -641,10 +641,21 @@ export class Engine {
         },
       );
       this.#syncFeeIntegrityPause();
-      if (!result.ok) {
-        const detail = [...result.unexplained, ...result.unresolved, ...result.feeGaps].join("; ");
+      // NOT `!result.ok`. That is false whenever ANY open fatal fee gap or ANY
+      // pending deferred consequence exists anywhere in the ledger, and those
+      // are deliberately survivable states that pause buys and leave protective
+      // SELLs resting. Quarantining on them would let one unrelated deferred
+      // consequence turn a routine stale-BUY cleanup into a cancel-all of every
+      // open BUY. Quarantine belongs to conditions that mean the ledger and the
+      // exchange genuinely disagree.
+      const disagreements = [
+        ...result.unexplained,
+        ...result.unresolved,
+        ...result.inventoryDiscrepancies,
+      ];
+      if (disagreements.length > 0) {
         void this.quarantineNow(
-          `stale partial BUY settlement failed for ${row.clientOrderId}${detail ? `: ${detail}` : ""}`,
+          `stale partial BUY settlement failed for ${row.clientOrderId}: ${disagreements.join("; ")}`,
         );
         return;
       }
@@ -982,13 +993,26 @@ export class Engine {
           `${row.clientOrderId}: filled at ${row.price}, which is outside the current grid — ` +
             `holding ${row.executedQty} as PENDING_PAIR rather than selling it at an unrelated level`,
         );
+        // Decompose exactly as every other obligation does. Storing the raw
+        // executedQty claims base the fee already consumed and is not a
+        // stepSize multiple, so LOT_SIZE would reject it on every retry — the
+        // obligation would never place while representedBaseQty kept counting
+        // base the account does not hold.
+        const fallbackLevel = this.levels.length - 1;
+        const fallback = sellableBuyObligation(
+          row.executedQty,
+          row.feeBase,
+          this.levels[fallbackLevel]!,
+          this.#d.filters,
+        );
         this.#d.store.addPendingPair({
           originClientOrderId: row.clientOrderId,
           symbol: this.#d.config.symbol,
           side: "SELL",
-          level: this.levels.length - 1,
+          level: fallbackLevel,
           generation: this.#d.generation,
-          qty: row.executedQty,
+          qty: fallback.sellableQty,
+          dustQty: fallback.remainderQty,
           costBasisQuote: Number(row.cummulativeQuoteQty) + row.feeQuote,
           createdAt: this.#d.nowFn(),
         });

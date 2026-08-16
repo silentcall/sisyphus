@@ -549,15 +549,28 @@ export async function runLedgerStamp(opts: LedgerStampOptions): Promise<{ stampe
     // Evidence, not inference: cycles carry their own environment, so show the
     // operator what the ledger already claims about itself before they decide.
     const recorded = store.recordedCycleEnvironments();
+    // 'unknown' is what the additive migration defaults pre-environment rows to.
+    // It is the ABSENCE of evidence, not evidence of a different environment —
+    // treating it as a contradiction would make every legacy ledger unstampable
+    // while startup refuses to run it, which is a trap with no exit.
+    const evidence = recorded.filter((environment) => environment !== "unknown");
     opts.out(`database: ${lock.databasePath}`);
     opts.out(
-      recorded.length === 0
-        ? "the ledger records no completed cycles, so it carries no environment evidence of its own"
-        : `the ledger's completed cycles are recorded as: ${recorded.join(", ")}`,
+      evidence.length === 0
+        ? "the ledger's completed cycles carry no environment of their own" +
+            (recorded.includes("unknown") ? " (they predate the environment column)" : "")
+        : `the ledger's completed cycles are recorded as: ${evidence.join(", ")}`,
     );
-    if (recorded.length === 1 && recorded[0] !== opts.environment) {
+    if (evidence.length > 1) {
       throw new Error(
-        `the ledger's own cycles say ${recorded[0]!.toUpperCase()} but you are stamping ` +
+        `the ledger's cycles are recorded under ${evidence.join(" and ").toUpperCase()} — ` +
+          "this database already mixes environments and must not be stamped at all; " +
+          "split it or start a fresh ledger",
+      );
+    }
+    if (evidence.length === 1 && evidence[0] !== opts.environment) {
+      throw new Error(
+        `the ledger's own cycles say ${evidence[0]!.toUpperCase()} but you are stamping ` +
           `${opts.environment.toUpperCase()} — refusing; this is the mix the stamp exists to prevent`,
       );
     }

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
 
-import { GridStore, DEFAULT_BUSY_TIMEOUT_MS } from "./state.js";
+import { GridStore, DEFAULT_BUSY_TIMEOUT_MS, REQUIRED_SCHEMA_VERSION } from "./state.js";
 
 function freshStore(): GridStore {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-state-"));
@@ -1456,4 +1456,16 @@ test("meta and events round-trip", () => {
   assert.equal(recent.length, 10);
   assert.equal(recent[0]!.message, "event 15", "newest first");
   store.close();
+});
+
+test("a ledger written by a newer build is refused, not silently downgraded", () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "gridbot-schema-")), "test.db");
+  const store = new GridStore(dbPath);
+  store.setMeta("schemaVersion", String(REQUIRED_SCHEMA_VERSION + 1));
+  store.close();
+
+  // Before this guard the marker was written on every open and never read, so a
+  // future ledger was re-stamped downward and used with columns this build does
+  // not understand.
+  assert.throws(() => new GridStore(dbPath), /newer than this build understands/);
 });
