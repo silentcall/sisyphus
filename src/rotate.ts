@@ -760,6 +760,13 @@ export function makeRotateDeps(opts: {
               time: t.time,
             }));
           },
+          accountBaseQty: async (baseAsset) => {
+            const account = (await rest.signed("GET", "/api/v3/account")) as {
+              balances: Array<{ asset: string; free: string; locked: string }>;
+            };
+            const balance = account.balances.find((row) => row.asset === baseAsset);
+            return String(Number(balance?.free ?? 0) + Number(balance?.locked ?? 0));
+          },
         },
         {
           quoteAsset: opts.config.quoteAsset,

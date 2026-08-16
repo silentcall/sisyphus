@@ -22,7 +22,9 @@ const FILTERS = parseSymbolFilters({
 const GRID_LEVELS = Array.from({ length: 11 }, (_, level) => `${50000 + level * 1000}.00`);
 
 function freshStore(): GridStore {
-  return new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-import-")), "test.db"));
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-import-")), "test.db"));
+  store.assertLedgerEnvironment("testnet");
+  return store;
 }
 
 function order(over: Partial<ExchangeOrder> & { clientOrderId: string }): ExchangeOrder {
@@ -80,7 +82,7 @@ test("import adopts only a named BUY, backfills trades, and creates its acquired
   assert.equal(store.fillsForOrder(named.clientOrderId).length, 1);
   assert.equal(store.pendingPairs("BTCUSDT")[0]?.sourceClientOrderId, named.clientOrderId);
   assert.equal(store.pendingPairs("BTCUSDT")[0]?.level, GRID_LEVELS.length - 1);
-  assert.equal(store.representedBaseQty("BTCUSDT"), 0.00016);
+  assert.equal(store.representedBaseQty("BTCUSDT", "testnet"), 0.00016);
   assert.equal(store.activeQuarantine("BTCUSDT"), undefined);
   store.close();
 });
@@ -216,7 +218,7 @@ test("imported resting SELL durably records its manual origin and represents its
     sellOrigins: new Map([[sell.clientOrderId, { origin: "pre-existing lot", costBasisQuote: 7.5 }]]),
   });
   assert.equal(store.getImportedSellOrigin(sell.clientOrderId)?.costBasisQuote, 7.5);
-  assert.equal(store.representedBaseQty("BTCUSDT"), 0.00016);
+  assert.equal(store.representedBaseQty("BTCUSDT", "testnet"), 0.00016);
   store.close();
 });
 
@@ -268,7 +270,7 @@ test("an imported open partially-filled BUY remains representable and can later 
     sellOrigins: new Map(),
   });
   assert.equal(store.pendingPairs("BTCUSDT").length, 0, "an open BUY has no terminal successor yet");
-  assert.equal(store.representedBaseQty("BTCUSDT"), 0.00008);
+  assert.equal(store.representedBaseQty("BTCUSDT", "testnet"), 0.00008);
   assert.equal(store.applyOrderStateWithPendingPair({
     clientOrderId: partial.clientOrderId,
     status: "FILLED",

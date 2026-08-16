@@ -44,7 +44,9 @@ function reconcile(
 
 function freshStore(): GridStore {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-reconcile-"));
-  return new GridStore(join(dir, "test.db"));
+  const store = new GridStore(join(dir, "test.db"));
+  store.assertLedgerEnvironment("testnet");
+  return store;
 }
 
 function fixtureExchange(orders: ExchangeOrder[]): ExchangeView {
@@ -84,6 +86,117 @@ function exchangeOrder(over: Partial<ExchangeOrder> & { clientOrderId: string })
     ...over,
   };
 }
+
+function ledgerProtectedLot(store: GridStore, suffix: string): { buyId: string; sellId: string } {
+  const buyId = `g1_B_L3_${suffix}`;
+  const sellId = `g1_S_L4_${suffix}`;
+  store.recordPendingNew({ ...BASE, clientOrderId: buyId, origQty: "0.00020" });
+  store.applyOrderState({
+    clientOrderId: buyId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  });
+  store.recordPendingNew({
+    ...BASE,
+    clientOrderId: sellId,
+    side: "SELL",
+    level: 4,
+    price: "54000.00",
+    origQty: "0.00020",
+    pairClientOrderId: buyId,
+  });
+  store.ackOrder(sellId, 700);
+  store.setPair(buyId, sellId);
+  return { buyId, sellId };
+}
+
+test("capital preservation: reconcile restores a flattened SELL only when the account still holds the lot", async () => {
+  const store = freshStore();
+  const { buyId, sellId } = ledgerProtectedLot(store, "flattened_held");
+  const canceled = exchangeOrder({
+    clientOrderId: sellId,
+    orderId: 700,
+    side: "SELL",
+    price: "54000.00",
+    origQty: "0.00020",
+    status: "CANCELED",
+  });
+  const report = await reconcile(store, {
+    ...fixtureExchange([canceled]),
+    accountBaseQty: async () => "0.00020",
+  });
+
+  assert.equal(report.ok, true, formatReconcileReport(report));
+  assert.equal(report.restoredObligations.length, 1);
+  const pending = store.pendingPairs("BTCUSDT")[0]!;
+  assert.equal(pending.originClientOrderId, buyId);
+  assert.equal(pending.sourceClientOrderId, sellId);
+  assert.equal(pending.qty, "0.00020");
+  assert.ok(store.eventsByKind("reconcile", 10).some((event) => /account balance confirmed/.test(event.message)));
+  store.close();
+});
+
+test("capital preservation: reconcile refuses to invent a SELL after the operator sold the flattened lot", async () => {
+  const store = freshStore();
+  const { sellId } = ledgerProtectedLot(store, "flattened_sold_manually");
+  const canceled = exchangeOrder({
+    clientOrderId: sellId,
+    orderId: 700,
+    side: "SELL",
+    price: "54000.00",
+    origQty: "0.00020",
+    status: "CANCELED",
+  });
+  const report = await reconcile(store, {
+    ...fixtureExchange([canceled]),
+    accountBaseQty: async () => "0",
+  });
+
+  assert.equal(report.ok, false);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0);
+  assert.match(store.activeQuarantine("BTCUSDT")?.reason ?? "", /inventory discrepancy/);
+  assert.match(formatReconcileReport(report), /INVENTORY DISCREPANCY.*account holds 0/);
+  assert.ok(store.eventsByKind("reconcile", 10).some((event) => /INVENTORY DISCREPANCY/.test(event.message)));
+  store.close();
+});
+
+test("capital preservation: terminal truth converts a write-ahead SELL obligation without double-counting", async () => {
+  const store = freshStore();
+  const { buyId, sellId } = ledgerProtectedLot(store, "ambiguous_sell_rest");
+  store.addPendingPair({
+    sourceClientOrderId: buyId,
+    originClientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 4,
+    generation: 1,
+    qty: "0.00020",
+    replacementClientOrderId: sellId,
+    costBasisQuote: 10.6,
+    createdAt: 1,
+  });
+  const canceled = exchangeOrder({
+    clientOrderId: sellId,
+    orderId: 700,
+    side: "SELL",
+    price: "54000.00",
+    origQty: "0.00020",
+    status: "CANCELED",
+  });
+  const report = await reconcile(store, {
+    ...fixtureExchange([canceled]),
+    accountBaseQty: async () => "0.00020",
+  });
+
+  assert.equal(report.ok, true, formatReconcileReport(report));
+  const pending = store.pendingPairs("BTCUSDT");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]!.sourceClientOrderId, sellId);
+  assert.equal(pending[0]!.originClientOrderId, buyId);
+  assert.equal(store.ledgerInventory("BTCUSDT", "testnet").representedBase, 0.0002);
+  store.close();
+});
 
 const BASE = {
   symbol: "BTCUSDT",
@@ -705,6 +818,13 @@ test("a recovered BUY at the top level clamps its SELL obligation to the grid", 
 
 test("reconciliation atomically records a terminal SELL cycle and its unsold obligation", async () => {
   const store = freshStore();
+  store.recordPendingNew({ ...BASE, clientOrderId: "g1_B_L3_origin", origQty: "0.00020" });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L3_origin",
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  });
   const clientOrderId = "g1_S_L4_part2";
   store.recordPendingNew({
     ...BASE,
@@ -741,6 +861,7 @@ test("reconciliation atomically records a terminal SELL cycle and its unsold obl
       commissionAsset: null,
       time: 1234,
     }],
+    accountBaseQty: async () => "0.00010",
   });
 
   assert.equal(store.allCycles().length, 1);

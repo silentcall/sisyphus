@@ -142,6 +142,19 @@ export function synchronizeControlTokenAtStartup(
   if (config.webControlEnabled && removed) validateControlToken(raw);
 }
 
+/** Refuse an environment mismatch before startup makes any exchange request. */
+export function assertLedgerEnvironmentAtStartup(
+  databasePath: string,
+  config: Pick<GridBotConfig, "useTestnet" | "shadowMode">,
+): void {
+  const store = new GridStore(databasePath);
+  try {
+    store.assertLedgerEnvironment(ledgerEnvironment(config));
+  } finally {
+    store.close();
+  }
+}
+
 /** Loopback remains the secure default. Containers opt into all-interface
  * binding explicitly; Docker still publishes the host port on loopback only. */
 export function resolveWebControlBindAddress(env: Record<string, string | undefined> = process.env): string {
@@ -383,6 +396,14 @@ export class RestGateway implements OrderGateway {
       time: t.time,
     }));
   }
+
+  async accountBaseQty(baseAsset: string): Promise<string> {
+    const account = (await this.#rest.signed("GET", "/api/v3/account")) as {
+      balances: Array<{ asset: string; free: string; locked: string }>;
+    };
+    const balance = account.balances.find((row) => row.asset === baseAsset);
+    return String(Number(balance?.free ?? 0) + Number(balance?.locked ?? 0));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,7 +557,12 @@ let currentUnhandled: (e: unknown) => void = (e) => {
   throw e instanceof Error ? e : new Error(String(e));
 };
 
-export function assertStartupLedgerReady(store: GridStore, symbol: string): void {
+export function assertStartupLedgerReady(
+  store: GridStore,
+  symbol: string,
+  environment: ReturnType<typeof ledgerEnvironment>,
+): void {
+  store.assertLedgerEnvironment(environment);
   assertMigrationStartupReady(store, symbol);
   const quarantine = store.activeQuarantine(symbol);
   if (quarantine) {
@@ -608,7 +634,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // State, alerts, risk.
   const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
   const store = new GridStore(dbPath);
-  assertStartupLedgerReady(store, config.symbol);
+  assertStartupLedgerReady(store, config.symbol, ledgerEnvironment(config));
   store.setMeta("enginePid", String(process.pid));
   // A half-finished rotation means the config and the exchange may disagree —
   // starting the engine there would trade on a broken map (Section 11.7).
@@ -726,6 +752,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           time: t.time,
         }));
       },
+      accountBaseQty: (baseAsset) => gateway.accountBaseQty!(baseAsset),
     };
     const report = await reconcile(store, view, {
       quoteAsset: filters.quoteAsset,
@@ -990,6 +1017,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         unrealized: unrealized.pnlQuote,
         unrealizedLimit: config.maxUnrealizedLossQuote,
         inventoryBase: unrealized.inventoryBase,
+        unrepresentedBase: unrealized.unrepresentedBase,
         banked: store.bankedTotal(environment),
       },
       fills: fillRows(store.recentFills(8)),
@@ -1272,6 +1300,7 @@ async function main(): Promise<void> {
   try {
     for (;;) {
       const startupConfig = loadConfigFile();
+      assertLedgerEnvironmentAtStartup(lock.databasePath, startupConfig);
       synchronizeControlTokenAtStartup(lock.databasePath, startupConfig);
       const { plan, store } = await runSession();
       await runStageBRotation(plan, store, new FileLogger());

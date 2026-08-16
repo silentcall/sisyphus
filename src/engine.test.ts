@@ -185,6 +185,7 @@ test("live fill and reconciliation create identical sell obligations with base c
   );
 
   const recovered = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-equivalence-")), "test.db"));
+  recovered.assertLedgerEnvironment("testnet");
   recovered.recordPendingNew({ ...buy, clientOrderId });
   recovered.ackOrder(clientOrderId, 501);
   const terminal: ExchangeOrder = {
@@ -392,6 +393,7 @@ test("a stale partial-BUY cancel racing the final fill creates no double obligat
 test("the stale partial-BUY safety net does not cancel while quarantined", async () => {
   const now = 10 * HOUR;
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
+  store.assertLedgerEnvironment("testnet");
   store.recordPendingNew({
     clientOrderId: "g1_B_L5_quarantine",
     symbol: "BTCUSDT",
@@ -1070,6 +1072,7 @@ test("a reconcile-created partial-SELL remainder survives engine retry ticks", a
           time: 1,
         },
       ],
+      accountBaseQty: async () => "0.00010",
     },
     { filters: FILTERS, gridLevels: engine.levels, environment: "testnet" },
   );
@@ -1442,6 +1445,144 @@ test("daily-loss breach on candle close: halt latches, cancel-all fires, placeme
   assert.equal(gateway.placed.length, placedBefore, "halt must stop all placements");
   assert.equal(gateway.cancelAllCalls, 1, "halt latches — no repeat cancel-all");
   store.close();
+});
+
+test("capital preservation: a Layer-2 halt leaves every canceled protective SELL as a durable obligation", async () => {
+  const { engine, store, gateway } = build();
+  const buyId = "g1_B_L3_halt_inventory";
+  const sellId = "g1_S_L9_halt_protection";
+  store.recordPendingNew({
+    clientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 3,
+    price: "53000.00",
+    origQty: "0.00020",
+  });
+  store.applyOrderState({
+    clientOrderId: buyId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  });
+  store.recordPendingNew({
+    clientOrderId: sellId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 9,
+    price: "59000.00",
+    origQty: "0.00020",
+    pairClientOrderId: buyId,
+  });
+  store.ackOrder(sellId, 901);
+  store.setPair(buyId, sellId);
+
+  await engine.haltNow("Layer-2 loss brake drill");
+
+  assert.equal(gateway.cancelAllCalls, 1);
+  const obligation = store.pendingPairs("BTCUSDT")[0]!;
+  assert.equal(obligation.sourceClientOrderId, sellId);
+  assert.equal(obligation.originClientOrderId, buyId, "the acquired lot's source BUY identity is durable");
+  assert.equal(obligation.qty, "0.00020");
+  assert.equal(obligation.replacementClientOrderId, sellId);
+  store.close();
+});
+
+test("capital preservation: risk reports non-zero ledger-held base after the Layer-2 halt", async () => {
+  const { engine, store } = build();
+  const buyId = "g1_B_L3_halt_risk_inventory";
+  const sellId = "g1_S_L4_halt_risk_protection";
+  store.recordPendingNew({
+    clientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 3,
+    price: "53000.00",
+    origQty: "0.00020",
+  });
+  store.applyOrderState({
+    clientOrderId: buyId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  });
+  store.recordPendingNew({
+    clientOrderId: sellId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 4,
+    price: "54000.00",
+    origQty: "0.00020",
+    pairClientOrderId: buyId,
+  });
+  store.ackOrder(sellId, 903);
+  store.setPair(buyId, sellId);
+
+  await engine.haltNow("Layer-2 risk visibility drill");
+  const inventory = new RiskMonitor(CONFIG, store).unrealized(50000).inventoryBase;
+  assert.notEqual(inventory, 0, "the pre-fix open-SELL view incorrectly reported zero after cancel-all");
+  assert.equal(inventory, 0.0002);
+  store.close();
+});
+
+test("capital preservation: restart derives a halted obligation from current geometry and waits for authorization", async () => {
+  const first = build();
+  const buyId = "g1_B_L3_restart_inventory";
+  const sellId = "g1_S_L9_stale_recorded_level";
+  first.store.recordPendingNew({
+    clientOrderId: buyId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 3,
+    price: "53000.00",
+    origQty: "0.00020",
+  });
+  first.store.applyOrderState({
+    clientOrderId: buyId,
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.60",
+  });
+  first.store.recordPendingNew({
+    clientOrderId: sellId,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 9,
+    price: "59000.00",
+    origQty: "0.00020",
+    pairClientOrderId: buyId,
+  });
+  first.store.ackOrder(sellId, 902);
+  first.store.setPair(buyId, sellId);
+  await first.engine.haltNow("restart geometry drill");
+  first.store.closeOrder(sellId, "CANCELED");
+
+  const resumedGateway = new TestGateway();
+  const resumedConfig = { ...CONFIG, lowerBound: 50000, upperBound: 60000 };
+  const resumed = new Engine({
+    config: resumedConfig,
+    filters: FILTERS,
+    store: first.store,
+    gate: stubGate(),
+    risk: new RiskMonitor(resumedConfig, first.store),
+    gateway: resumedGateway,
+    generation: 2,
+    alert: () => {},
+  });
+  assert.equal(resumedGateway.placed.length, 0, "durability alone never authorizes order placement");
+  await resumed.start(53490, 53510);
+  await resumed.onBookTicker(53490, 53510);
+  const replacement = resumedGateway.placed.find((order) => order.side === "SELL");
+  assert.ok(replacement);
+  assert.equal(replacement.price, "54000.00", "current-grid BUY price mapping wins over stale recorded L9");
+  assert.notEqual(replacement.price, "59000.00");
+  first.store.close();
 });
 
 test("capital cap: engine refuses to commit beyond totalQuoteCapital", async () => {

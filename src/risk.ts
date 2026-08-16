@@ -27,11 +27,15 @@ export interface RiskVerdict {
 export interface UnrealizedSnapshot {
   /** Mark-to-market PnL (quote) on bot-held inventory awaiting its paired sell. */
   pnlQuote: number;
-  /** Base quantity the bot bought and still holds (open SELL orders). */
+  /** Base quantity the ledger proves the bot bought and has not sold. */
   inventoryBase: number;
+  /** Held base not covered by a resting SELL or pending SELL obligation. */
+  unrepresentedBase: number;
+  /** Held base covered by a resting SELL or pending SELL obligation. */
+  representedBase: number;
   /** Cost basis of that inventory in quote, from actual buy fills + fees. */
   costQuote: number;
-  /** Open sells whose cost basis had to be approximated (adopted orders). */
+  /** Ledger reductions whose source lot had to be approximated. */
   approximated: number;
 }
 
@@ -47,6 +51,7 @@ export class RiskMonitor {
   constructor(cfg: RiskConfig, store: GridStore) {
     this.#cfg = cfg;
     this.#store = store;
+    store.assertLedgerEnvironment(ledgerEnvironment(cfg));
   }
 
   /** Realized PnL since UTC midnight (actual fees, from cycles). */
@@ -57,63 +62,16 @@ export class RiskMonitor {
     }).pnlQuote;
   }
 
-  /**
-   * Inventory = every open SELL order's remaining quantity: base the bot bought
-   * and hasn't sold back yet. Cost basis comes from the paired BUY's actual
-   * cummulativeQuoteQty + fees; adopted sells without a known pair fall back to
-   * the sell's own limit price (a conservative under-estimate of the loss,
-   * counted in `approximated`).
-   */
+  /** Ownership is derived from fills; open orders are protection, not proof of ownership. */
   unrealized(currentPrice: number): UnrealizedSnapshot {
-    let inventoryBase = 0;
-    let costQuote = 0;
-    let approximated = 0;
-    const pendingSources = new Set(
-      this.#store.pendingPairs(this.#cfg.symbol).map((pending) => pending.sourceClientOrderId),
-    );
-    for (const row of this.#store.openOrders()) {
-      if (row.side === "BUY") {
-        if (Number(row.executedQty) > 0 && !pendingSources.has(row.clientOrderId)) {
-          inventoryBase += Number(row.executedQty) - row.feeBase;
-          costQuote += Number(row.cummulativeQuoteQty) + row.feeQuote;
-        }
-        continue;
-      }
-      const remainingQty = Number(row.origQty) - Number(row.executedQty);
-      if (!(remainingQty > 0)) continue;
-      inventoryBase += remainingQty;
-
-      const buy = row.pairClientOrderId ? this.#store.getOrder(row.pairClientOrderId) : undefined;
-      if (buy && Number(buy.executedQty) > 0) {
-        const unitCost = (Number(buy.cummulativeQuoteQty) + buy.feeQuote) / Number(buy.executedQty);
-        costQuote += unitCost * remainingQty;
-      } else {
-        costQuote += Number(row.price) * remainingQty;
-        approximated++;
-      }
-    }
-    // A BUY that filled but couldn't place its paired SELL yet is held as a
-    // PENDING_PAIR row, not an open order — it is real inventory (bought,
-    // unsold) and must count here or the unrealized-loss halt can never fire
-    // on it (correctness review, 2026-07-18).
-    for (const p of this.#store.pendingPairs(this.#cfg.symbol)) {
-      if (p.side !== "SELL") continue;
-      const replacement = p.replacementClientOrderId
-        ? this.#store.getOrder(p.replacementClientOrderId)
-        : undefined;
-      const qtyStillObligated = replacement?.status === "NEW" || replacement?.status === "PARTIALLY_FILLED"
-        ? 0
-        : Number(p.qty);
-      inventoryBase += qtyStillObligated + Number(p.dustQty);
-      const totalQty = Number(p.qty) + Number(p.dustQty);
-      const representedHere = qtyStillObligated + Number(p.dustQty);
-      costQuote += totalQty > 0 ? p.costBasisQuote * representedHere / totalQty : 0;
-    }
+    const ledger = this.#store.ledgerInventory(this.#cfg.symbol, ledgerEnvironment(this.#cfg));
     return {
-      pnlQuote: inventoryBase * currentPrice - costQuote,
-      inventoryBase,
-      costQuote,
-      approximated,
+      pnlQuote: ledger.inventoryBase * currentPrice - ledger.costQuote,
+      inventoryBase: ledger.inventoryBase,
+      unrepresentedBase: ledger.unrepresentedBase,
+      representedBase: ledger.representedBase,
+      costQuote: ledger.costQuote,
+      approximated: ledger.approximated,
     };
   }
 

@@ -13,7 +13,7 @@
 import {
   GridStore,
   isOpenStatus,
-  type LedgerEnvironment,
+  type ActiveLedgerEnvironment,
   type FeeGapRow,
   type PendingPairInput,
   type CycleRow,
@@ -21,13 +21,13 @@ import {
   type OrderStatus,
 } from "./state.js";
 import type { FeeRateSource } from "./feeConverter.js";
+import { checkAccountBaseBalance } from "./inventoryBalance.js";
 import {
   addBaseQuantities,
   decimalsEqual,
   floorToStep,
   sellableBuyObligation,
   subtractBaseQuantities,
-  validateOrder,
   type SymbolFilters,
 } from "./exchangeFilters.js";
 
@@ -63,6 +63,8 @@ export interface ExchangeView {
   queryOrder(clientOrderId: string): Promise<ExchangeOrder | null>;
   /** All identified trades for one order (`GET /api/v3/myTrades`). */
   tradesForOrder(symbol: string, orderId: number): Promise<ExchangeTrade[]>;
+  /** Free + locked base. Required before a vanished SELL obligation may be armed. */
+  accountBaseQty?(baseAsset: string): Promise<string>;
 }
 
 export interface MissedFill {
@@ -87,6 +89,10 @@ export interface ReconcileReport {
   unexplained: string[];
   /** Explicit raw figures that could not be converted/recovered; never a silent zero. */
   feeGaps: string[];
+  /** Protective obligations restored after account-balance confirmation. */
+  restoredObligations: string[];
+  /** Durable refusal evidence when ledger ownership cannot be confirmed. */
+  inventoryDiscrepancies: string[];
   unresolved: string[];
 }
 
@@ -94,7 +100,7 @@ export interface ReconcileOptions {
   filters: SymbolFilters;
   /** Current grid prices; BUY obligations are validated at their clamped SELL level. */
   gridLevels: readonly string[];
-  environment: LedgerEnvironment;
+  environment: ActiveLedgerEnvironment;
   quoteAsset?: string;
   feeRates?: FeeRateSource;
   /** Eventual-consistency retry schedule for myTrades after an executed order. */
@@ -122,6 +128,7 @@ export async function reconcile(
   exchange: ExchangeView,
   opts: ReconcileOptions,
 ): Promise<ReconcileReport> {
+  store.assertLedgerEnvironment(opts.environment);
   const report: ReconcileReport = {
     ok: false,
     adopted: [],
@@ -130,6 +137,8 @@ export async function reconcile(
     missedFills: [],
     unexplained: [],
     feeGaps: [],
+    restoredObligations: [],
+    inventoryDiscrepancies: [],
     unresolved: [],
   };
 
@@ -276,6 +285,10 @@ export async function reconcile(
   const stagedConsequenceSynced: string[] = [];
   const stagedMissedFills: MissedFill[] = [];
   const stagedDeferredIds = new Set<number>();
+  const stagedRestoredObligations: string[] = [];
+  const stagedInventoryDiscrepancies: string[] = [];
+  let protectiveRepairRequired = false;
+  let projectedAccountBaseDelta = 0;
   const resolveEvidenceOnly = (clientOrderId: string, result: BackfillResult): void => {
     if (!result.identified) return;
     if (store.deferredConsequences("PENDING").some((d) => d.clientOrderId === clientOrderId)) return;
@@ -304,6 +317,36 @@ export async function reconcile(
       createdAt: Date.now(),
     };
   };
+  const buildSellRemainderPending = (
+    row: OrderRow,
+    eo: ExchangeOrder,
+    unitCost?: number,
+  ): PendingPairInput | undefined => {
+    const remainder = subtractBaseQuantities(row.origQty, eo.executedQty);
+    if (!(Number(remainder) > 0)) return undefined;
+    const buy = row.pairClientOrderId ? store.getOrder(row.pairClientOrderId) : undefined;
+    const acquired = buy ? Math.max(0, Number(buy.executedQty) - buy.feeBase) : 0;
+    const derivedUnitCost = buy && acquired > 0
+      ? (Number(buy.cummulativeQuoteQty) + buy.feeQuote) / acquired
+      : Number(row.price);
+    const sellableRemainder = floorToStep(remainder, opts.filters.stepSize);
+    const stepDust = subtractBaseQuantities(remainder, sellableRemainder);
+    const lotSizeValid =
+      Number(sellableRemainder) >= Number(opts.filters.minQty) &&
+      Number(sellableRemainder) <= Number(opts.filters.maxQty);
+    return {
+      sourceClientOrderId: row.clientOrderId,
+      originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
+      symbol: row.symbol,
+      side: "SELL",
+      level: row.level,
+      generation: row.generation,
+      qty: lotSizeValid ? sellableRemainder : "0",
+      dustQty: lotSizeValid ? stepDust : remainder,
+      costBasisQuote: (unitCost ?? derivedUnitCost) * Number(remainder),
+      createdAt: Date.now(),
+    };
+  };
   const buildSellConsequence = (row: OrderRow, eo: ExchangeOrder): {
     cycle: Omit<CycleRow, "id">;
     pending?: PendingPairInput;
@@ -322,12 +365,7 @@ export async function reconcile(
     const buyQuote = unitNotional * executedQty;
     const fees = unitFee * executedQty + withFees.feeQuote;
     const sellQuote = Number(eo.cummulativeQuoteQty);
-    const remainder = subtractBaseQuantities(row.origQty, eo.executedQty);
-    const sellableRemainder = floorToStep(remainder, opts.filters.stepSize);
-    const stepDust = subtractBaseQuantities(remainder, sellableRemainder);
-    const violations = Number(sellableRemainder) > 0
-      ? validateOrder(opts.filters, row.price, sellableRemainder)
-      : [];
+    const pending = buildSellRemainderPending(row, eo, unitNotional + unitFee);
     return {
       cycle: {
         symbol: row.symbol,
@@ -344,20 +382,7 @@ export async function reconcile(
         unvalued: withFees.feeUnvalued || buy?.feeUnvalued ? 1 : 0,
         closedAt: Date.now(),
       },
-      pending: Number(remainder) > 0
-        ? {
-            sourceClientOrderId: row.clientOrderId,
-            originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
-            symbol: row.symbol,
-            side: row.side,
-            level: row.level,
-            generation: row.generation,
-            qty: violations.length === 0 ? sellableRemainder : "0",
-            dustQty: violations.length === 0 ? stepDust : remainder,
-            costBasisQuote: (unitNotional + unitFee) * Number(remainder),
-            createdAt: Date.now(),
-          }
-        : undefined,
+      pending,
     };
   };
 
@@ -452,6 +477,8 @@ export async function reconcile(
         !decimalsEqual(authorized.row.cummulativeQuoteQty, eo.cummulativeQuoteQty) ||
         authorized.row.exchangeOrderId === null;
       if (stateDrift) {
+        projectedAccountBaseDelta -=
+          Number(eo.executedQty) - Number(authorized.row.executedQty);
         stagedRepairs.push(() => store.updateDisposal(
           eo.clientOrderId,
           eo.status,
@@ -481,6 +508,9 @@ export async function reconcile(
         resolveEvidenceOnly(eo.clientOrderId, await backfillTrades(eo, eo.clientOrderId));
       }
       if (stateDrift) {
+        projectedAccountBaseDelta +=
+          (local.side === "BUY" ? 1 : -1) *
+          (Number(eo.executedQty) - Number(local.executedQty));
         const status = toRowStatus(eo.status);
         stagedRepairs.push(() => { store.applyOrderState({
           clientOrderId: eo.clientOrderId,
@@ -537,6 +567,8 @@ export async function reconcile(
         resolveEvidenceOnly(row.clientOrderId, await backfillTrades(eo, row.clientOrderId));
       }
       const status = toRowStatus(eo.status);
+      projectedAccountBaseDelta +=
+        (row.side === "BUY" ? 1 : -1) * (Number(eo.executedQty) - Number(row.executedQty));
       stagedRepairs.push(() => { store.applyOrderState({
         clientOrderId: row.clientOrderId,
         status,
@@ -550,6 +582,33 @@ export async function reconcile(
 
     // Terminal on the exchange while we thought it was open: apply the truth.
     const finalStatus = toRowStatus(eo.status);
+    projectedAccountBaseDelta +=
+      (row.side === "BUY" ? 1 : -1) * (Number(eo.executedQty) - Number(row.executedQty));
+    const protectiveRemainder = row.side === "SELL"
+      ? subtractBaseQuantities(row.origQty, eo.executedQty)
+      : "0";
+    if (row.side === "SELL" && Number(protectiveRemainder) > 0 && row.pairClientOrderId) {
+      const sourceBuy = store.getOrder(row.pairClientOrderId);
+      if (sourceBuy?.side === "BUY" && Number(sourceBuy.executedQty) > 0) {
+        protectiveRepairRequired = true;
+        const alreadyDurable = store.pendingPairs(row.symbol)
+          .some((pending) => pending.sourceClientOrderId === row.clientOrderId);
+        stagedRestoredObligations.push(
+          `${row.clientOrderId}: ${protectiveRemainder} base for source BUY ${sourceBuy.clientOrderId} ` +
+            (alreadyDurable ? "preserved through cancellation" : "restored after out-of-band cancellation"),
+        );
+      } else {
+        stagedInventoryDiscrepancies.push(
+          `${row.clientOrderId}: protective SELL disappeared with ${protectiveRemainder} base remaining, ` +
+            `but source BUY ${row.pairClientOrderId} is missing or unfilled; refusing to invent an obligation`,
+        );
+      }
+    } else if (row.side === "SELL" && Number(protectiveRemainder) > 0) {
+      stagedInventoryDiscrepancies.push(
+        `${row.clientOrderId}: protective SELL disappeared with ${protectiveRemainder} base remaining ` +
+          "and no source BUY identity; refusing to invent an obligation",
+      );
+    }
     const existingDeferred = store.deferredConsequences("PENDING")
       .find((candidate) => candidate.clientOrderId === row.clientOrderId);
     let backfill: BackfillResult = { identified: false, resolutions: [] };
@@ -630,6 +689,9 @@ export async function reconcile(
     } else if (row.side === "SELL" && Number(eo.executedQty) > 0) {
       const { cycle, pending } = buildSellConsequence(row, eo);
       stagedConsequences.push(() => { store.applyTerminalSellConsequence(finalState, cycle, pending); });
+    } else if (row.side === "SELL") {
+      const pending = row.pairClientOrderId ? buildSellRemainderPending(row, eo) : undefined;
+      stagedConsequences.push(() => { store.applyCanceledSellConsequence(finalState, pending); });
     } else {
       stagedConsequences.push(() => { store.applyOrderState(finalState); });
     }
@@ -674,6 +736,7 @@ export async function reconcile(
       report.unresolved.push(`${row.clientOrderId}: disposal scope mismatch: ${mismatches.join("; ")}`);
       continue;
     }
+    projectedAccountBaseDelta -= Number(eo.executedQty) - Number(row.executedQty);
     stagedRepairs.push(() => store.updateDisposal(
       row.clientOrderId,
       eo.status,
@@ -691,9 +754,44 @@ export async function reconcile(
   );
   const blockingDeferred = store.deferredConsequences("PENDING")
     .some((deferred) => !stagedDeferredIds.has(deferred.id));
+  const recordInventoryDiscrepancy = (discrepancy: string): void => {
+    report.inventoryDiscrepancies.push(discrepancy);
+    store.addEvent("reconcile", `INVENTORY DISCREPANCY: ${discrepancy}`);
+    store.activateQuarantine(
+      opts.filters.symbol,
+      `inventory discrepancy: ${discrepancy}`,
+      `inventory:${opts.filters.symbol}:${discrepancy}`,
+    );
+  };
+  for (const discrepancy of stagedInventoryDiscrepancies) recordInventoryDiscrepancy(discrepancy);
+  if (protectiveRepairRequired) {
+    if (!exchange.accountBaseQty) {
+      const discrepancy =
+        `${opts.filters.symbol}: protective SELL disappeared, but account base balance is unavailable; ` +
+        "refusing to arm an unconfirmed SELL obligation";
+      recordInventoryDiscrepancy(discrepancy);
+    } else {
+      const expected =
+        store.ledgerInventory(opts.filters.symbol, opts.environment).accountBase +
+        projectedAccountBaseDelta;
+      const balance = checkAccountBaseBalance(
+        await exchange.accountBaseQty(opts.filters.baseAsset),
+        expected,
+        opts.filters.stepSize,
+      );
+      if (!balance.matches) {
+        const discrepancy =
+          `${opts.filters.symbol}: ledger expects ${balance.expected} ${opts.filters.baseAsset}, ` +
+          `account holds ${balance.actual}; refusing to arm ${stagedRestoredObligations.length} ` +
+          "protective SELL obligation(s)";
+        recordInventoryDiscrepancy(discrepancy);
+      }
+    }
+  }
   report.ok =
     report.unexplained.length === 0 &&
     report.unresolved.length === 0 &&
+    report.inventoryDiscrepancies.length === 0 &&
     !blockingFatalGap &&
     !blockingDeferred;
   // Exchange-state repairs are evidence, not strategy consequences. They may
@@ -704,7 +802,11 @@ export async function reconcile(
   if (report.ok) {
     store.transaction(() => {
       for (const apply of stagedConsequences) apply();
+      for (const restored of stagedRestoredObligations) {
+        store.addEvent("reconcile", `INVENTORY OBLIGATION: ${restored}; account balance confirmed`);
+      }
     });
+    report.restoredObligations.push(...stagedRestoredObligations);
     report.missedFills.push(...stagedMissedFills);
     report.synced.push(...stagedConsequenceSynced);
   }
@@ -719,8 +821,10 @@ export function formatReconcileReport(r: ReconcileReport): string {
     `  synced: ${r.synced.length ? r.synced.join(", ") : "none"}`,
     `  closed never-placed: ${r.closedNeverPlaced.length ? r.closedNeverPlaced.join(", ") : "none"}`,
     `  missed fills: ${r.missedFills.length ? r.missedFills.map((m) => `${m.clientOrderId} (${m.executedQty})`).join(", ") : "none"}`,
+    `  restored obligations: ${r.restoredObligations.length ? r.restoredObligations.join(", ") : "none"}`,
     `  unexplained: ${r.unexplained.length ? r.unexplained.join(", ") : "none"}`,
   ];
+  for (const d of r.inventoryDiscrepancies) lines.push(`  INVENTORY DISCREPANCY: ${d}`);
   for (const gap of r.feeGaps) lines.push(`  FEE GAP: ${gap}`);
   for (const u of r.unresolved) lines.push(`  UNRESOLVED: ${u}`);
   return lines.join("\n");

@@ -75,6 +75,106 @@ test("event history indexes cover kind history and timestamp windows", () => {
   }
 });
 
+test("ledger inventory bounded recompute does not re-read full order history when unchanged", () => {
+  const store = freshStore();
+  store.assertLedgerEnvironment("testnet");
+
+  for (let i = 0; i < 100; i++) {
+    const buyId = `history_buy_${i}`;
+    const sellId = `history_sell_${i}`;
+    store.recordPendingNew({
+      ...BASE,
+      clientOrderId: buyId,
+      origQty: "0.00010",
+      now: i * 2,
+    });
+    store.applyOrderState({
+      clientOrderId: buyId,
+      status: "FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5",
+      now: i * 2,
+    });
+    store.recordPendingNew({
+      ...BASE,
+      clientOrderId: sellId,
+      side: "SELL",
+      origQty: "0.00010",
+      pairClientOrderId: buyId,
+      now: i * 2 + 1,
+    });
+    store.applyOrderState({
+      clientOrderId: sellId,
+      status: "FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.1",
+      now: i * 2 + 1,
+    });
+  }
+  store.recordPendingNew({ ...BASE, clientOrderId: "open_inventory", origQty: "0.00020" });
+  store.applyOrderState({
+    clientOrderId: "open_inventory",
+    status: "FILLED",
+    executedQty: "0.00020",
+    cummulativeQuoteQty: "10.6",
+  });
+
+  const first = store.ledgerInventory("BTCUSDT", "testnet");
+  const second = store.ledgerInventory("BTCUSDT", "testnet");
+  assert.deepEqual(second, first);
+  assert.equal(
+    store.ledgerInventoryRecomputations,
+    1,
+    "an unchanged status poll uses the revision cache instead of rematerializing 201 filled orders",
+  );
+
+  store.recordPendingNew({ ...BASE, clientOrderId: "new_fill", origQty: "0.00010" });
+  store.applyOrderState({
+    clientOrderId: "new_fill",
+    status: "FILLED",
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.3",
+  });
+  const refreshed = store.ledgerInventory("BTCUSDT", "testnet");
+  assert.ok(Math.abs(refreshed.inventoryBase - 0.0003) < 1e-12);
+  assert.equal(store.ledgerInventoryRecomputations, 2, "a new fill invalidates and exactly recomputes once");
+
+  store.addPendingPair({
+    originClientOrderId: "open_inventory",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 4,
+    generation: 1,
+    qty: "0.00020",
+    costBasisQuote: 10.6,
+    createdAt: 1,
+  });
+  assert.equal(store.ledgerInventory("BTCUSDT", "testnet").representedBase, 0.0002);
+  assert.equal(store.ledgerInventoryRecomputations, 3, "an obligation change invalidates the cache");
+
+  store.recordInventoryAdjustment({
+    symbol: "BTCUSDT",
+    kind: "DUST",
+    qty: "0.00001",
+    costBasisQuote: 0.53,
+    note: "bounded-cache invalidation proof",
+  });
+  assert.ok(Math.abs(store.ledgerInventory("BTCUSDT", "testnet").inventoryBase - 0.00029) < 1e-12);
+  assert.equal(store.ledgerInventoryRecomputations, 4, "an adjustment change invalidates the cache");
+  store.close();
+});
+
+test("a populated legacy ledger refuses automatic environment stamping", () => {
+  const store = freshStore();
+  store.recordPendingNew({ ...BASE, clientOrderId: "legacy_unstamped_order" });
+  assert.throws(
+    () => store.assertLedgerEnvironment("live"),
+    /database ledger environment is UNSTAMPED.*running config is LIVE.*refusing to stamp a populated ledger/i,
+  );
+  assert.equal(store.getMeta("ledgerEnvironment"), undefined);
+  store.close();
+});
+
 /** Spawns the lock worker and resolves once it holds the write lock. */
 async function holdWriteLock(dbPath: string, holdMs: number): Promise<Worker> {
   const worker = new Worker(new URL("./dbLockWorker.js", import.meta.url), {
@@ -656,6 +756,7 @@ test("resolving a SELL fee gap does not add sell commission to its unsold remain
 
 test("represented base does not double-count a linked resting SELL or an unacked SELL", () => {
   const store = freshStore();
+  store.assertLedgerEnvironment("testnet");
   const buyId = "g1_B_L3_linked_representation";
   store.recordPendingNew({ ...BASE, clientOrderId: buyId });
   store.ackOrder(buyId, 20);
@@ -691,12 +792,16 @@ test("represented base does not double-count a linked resting SELL or an unacked
     pairClientOrderId: buyId,
   });
   assert.equal(
-    store.representedBaseQty("BTCUSDT"),
+    store.representedBaseQty("BTCUSDT", "testnet"),
     0.0002,
     "PENDING_NEW remains represented by its obligation",
   );
   store.ackOrderAndLinkPair(sellId, 21, buyId);
-  assert.equal(store.representedBaseQty("BTCUSDT"), 0.0002, "NEW replacement owns the quantity exactly once");
+  assert.equal(
+    store.representedBaseQty("BTCUSDT", "testnet"),
+    0.0002,
+    "NEW replacement owns the quantity exactly once",
+  );
   store.close();
 });
 

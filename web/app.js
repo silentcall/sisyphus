@@ -220,6 +220,11 @@ function renderFigures(status) {
     figure("Loss budget", `${plain(perf.unrealizedLimit)}`, "" /* a limit is not a result */, "risk"),
   );
   list.appendChild(figure("Inventory", `${perf.inventoryBase ?? "—"}`, "", "holding"));
+  if ((perf.unrepresentedBase ?? 0) > 0) {
+    list.appendChild(
+      figure("Unprotected", `${perf.unrepresentedBase}`, "bad", "held base without a resting or pending SELL"),
+    );
+  }
   list.appendChild(figure("Banked", plain(perf.banked), "", "holding"));
   list.appendChild(figure("Net all time", money(perf.pnlAll), tone(perf.pnlAll)));
   list.appendChild(figure("Cycles today", perf.cyclesToday ?? "—"));

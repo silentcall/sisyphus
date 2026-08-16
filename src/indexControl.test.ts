@@ -239,13 +239,13 @@ test("a stop deferred behind halt cleanup is reported as queued, not ignored", (
 test("startup relies on completed schema migration and refuses quarantine or a retired source", () => {
   const migrated = freshStore();
   migrated.setMeta("schemaVersion", "11");
-  assert.doesNotThrow(() => assertStartupLedgerReady(migrated, "BTCUSDT"));
+  assert.doesNotThrow(() => assertStartupLedgerReady(migrated, "BTCUSDT", "testnet"));
   migrated.close();
 
   const quarantined = freshStore();
   quarantined.activateQuarantine("BTCUSDT", "unexplained terminal execution");
   assert.throws(
-    () => assertStartupLedgerReady(quarantined, "BTCUSDT"),
+    () => assertStartupLedgerReady(quarantined, "BTCUSDT", "testnet"),
     /active quarantine.*resolve\/import-and-clear/i,
   );
   quarantined.close();
@@ -264,6 +264,19 @@ test("startup relies on completed schema migration and refuses quarantine or a r
       geometry: { lowerBound: 50_000, upperBound: 60_000, numGrids: 10 },
     }),
   );
-  assert.throws(() => assertStartupLedgerReady(retiredSource, "BTCUSDT"), /exported.*refusing.*source/i);
+  assert.throws(
+    () => assertStartupLedgerReady(retiredSource, "BTCUSDT", "testnet"),
+    /exported.*refusing.*source/i,
+  );
   retiredSource.close();
+});
+
+test("startup refuses a database stamped for a different trading environment", () => {
+  const store = freshStore();
+  assertStartupLedgerReady(store, "BTCUSDT", "testnet");
+  assert.throws(
+    () => assertStartupLedgerReady(store, "BTCUSDT", "live"),
+    /database ledger environment is TESTNET.*running config is LIVE.*separate LIVE database.*refusing to mix/i,
+  );
+  store.close();
 });

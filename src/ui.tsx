@@ -176,6 +176,7 @@ export interface DashboardModel {
     unrealized: number;
     unrealizedLimit: number;
     inventoryBase: number;
+    unrepresentedBase: number;
     banked: number;
   };
   fills: FillRowView[];
@@ -310,6 +311,11 @@ export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React
               on {model.perf.inventoryBase.toFixed(8)} base
               <Text dimColor> (halt at -{model.perf.unrealizedLimit})</Text>
             </Text>
+            {model.perf.unrepresentedBase > 0 && (
+              <Text color="red" bold>
+                UNPROTECTED: {model.perf.unrepresentedBase.toFixed(8)} base has no resting or pending SELL
+              </Text>
+            )}
             {model.perf.banked > 0 && (
               <Text>
                 banked: <Text color="green">{fmtPnl(model.perf.banked)}</Text>

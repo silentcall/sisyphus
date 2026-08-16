@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 
 import { sqliteSnapshot, verifySnapshot } from "./backup.js";
@@ -24,7 +25,7 @@ import {
   type ExchangeView,
   type ReconcileReport,
 } from "./reconcile.js";
-import { GridStore, ledgerEnvironment, type LedgerEnvironment } from "./state.js";
+import { GridStore, ledgerEnvironment, type ActiveLedgerEnvironment } from "./state.js";
 
 const TRANSFER_META = "migrationTransfer";
 const TRANSFER_VERSION = 2;
@@ -310,7 +311,7 @@ export interface MigrationRestoreOptions {
   gridLevels: readonly string[];
   configFingerprint: string;
   geometry: MigrationGeometry;
-  environment: LedgerEnvironment;
+  environment: ActiveLedgerEnvironment;
   now?: () => number;
   acquireLock?: (dbPath: string) => DatabaseLock;
   verify?: (path: string) => void;
@@ -465,6 +466,13 @@ function exchangeFromRest(rest: BinanceRest, symbol: string): MigrationExchange 
         time: row.time,
       }));
     },
+    accountBaseQty: async (baseAsset) => {
+      const account = (await rest.signed("GET", "/api/v3/account")) as {
+        balances: Array<{ asset: string; free: string; locked: string }>;
+      };
+      const balance = account.balances.find((row) => row.asset === baseAsset);
+      return String(Number(balance?.free ?? 0) + Number(balance?.locked ?? 0));
+    },
     placementActivitySince: async (activitySymbol, since) => {
       const now = Date.now();
       const day = 86_400_000;
@@ -502,11 +510,95 @@ function exchangeFromRest(rest: BinanceRest, symbol: string): MigrationExchange 
   };
 }
 
+export interface LedgerStampOptions {
+  dbPath: string;
+  environment: ActiveLedgerEnvironment;
+  /** Must echo the environment exactly; anything else aborts. */
+  confirm: (prompt: string) => Promise<string>;
+  out: (line: string) => void;
+  acquireLock?: (dbPath: string) => DatabaseLock;
+}
+
+/**
+ * Declare which environment an existing ledger belongs to.
+ *
+ * Startup refuses a populated but unstamped database rather than guessing,
+ * because a testnet ledger read as live would put testnet lots into the
+ * unrealized-loss brake. That refusal needs a deliberate way out, and this is
+ * it: the operator states the environment, having been shown the evidence the
+ * ledger itself carries. It never infers, and it never overwrites an existing
+ * stamp.
+ */
+export async function runLedgerStamp(opts: LedgerStampOptions): Promise<{ stamped: boolean }> {
+  const lock = (opts.acquireLock ?? acquireDatabaseLock)(resolve(opts.dbPath));
+  let store: GridStore | null = null;
+  try {
+    store = new GridStore(lock.databasePath);
+    const existing = store.getMeta("ledgerEnvironment");
+    if (existing !== undefined) {
+      if (existing === opts.environment) {
+        opts.out(`already stamped ${existing.toUpperCase()} — nothing to do`);
+        return { stamped: false };
+      }
+      throw new Error(
+        `database is already stamped ${existing.toUpperCase()}; refusing to restamp it as ` +
+          `${opts.environment.toUpperCase()} — a ledger does not change environment, use a separate database`,
+      );
+    }
+
+    // Evidence, not inference: cycles carry their own environment, so show the
+    // operator what the ledger already claims about itself before they decide.
+    const recorded = store.recordedCycleEnvironments();
+    opts.out(`database: ${lock.databasePath}`);
+    opts.out(
+      recorded.length === 0
+        ? "the ledger records no completed cycles, so it carries no environment evidence of its own"
+        : `the ledger's completed cycles are recorded as: ${recorded.join(", ")}`,
+    );
+    if (recorded.length === 1 && recorded[0] !== opts.environment) {
+      throw new Error(
+        `the ledger's own cycles say ${recorded[0]!.toUpperCase()} but you are stamping ` +
+          `${opts.environment.toUpperCase()} — refusing; this is the mix the stamp exists to prevent`,
+      );
+    }
+
+    const answer = (
+      await opts.confirm(`type ${opts.environment} to stamp this ledger, anything else aborts: `)
+    ).trim();
+    if (answer !== opts.environment) {
+      opts.out("aborted — the database was not changed");
+      return { stamped: false };
+    }
+    store.setMeta("ledgerEnvironment", opts.environment);
+    opts.out(`stamped ${opts.environment.toUpperCase()}`);
+    return { stamped: true };
+  } finally {
+    store?.close();
+    lock.release();
+  }
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const command = args[0];
   const config = loadConfigFile();
   const dbPath = flag(args, "--db") ?? (config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+
+  if (command === "stamp") {
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      await runLedgerStamp({
+        dbPath,
+        environment: ledgerEnvironment(config),
+        confirm: (question) => prompt.question(question),
+        out: (line) => console.log(line),
+      });
+    } finally {
+      prompt.close();
+    }
+    return;
+  }
+
   const snapshotPath = flag(args, "--snapshot");
   if (snapshotPath === undefined) throw new Error("--snapshot PATH is required");
 
@@ -527,7 +619,10 @@ async function main(): Promise<void> {
     return;
   }
   if (command !== "restore")
-    throw new Error("usage: npm run migrate -- export|restore --snapshot PATH [--db PATH]");
+    throw new Error(
+      "usage: npm run migrate -- export|restore --snapshot PATH [--db PATH]\n" +
+        "       npm run migrate -- stamp [--db PATH]   (declare an existing ledger's environment)",
+    );
 
   const creds = loadCredentials({ telegramEnabled: false });
   const rest = new BinanceRest({

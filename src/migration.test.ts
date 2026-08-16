@@ -9,6 +9,7 @@ import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { parseSymbolFilters } from "./exchangeFilters.js";
 import {
   assertMigrationStartupReady,
+  runLedgerStamp,
   runMigrationExport,
   runMigrationRestore,
   type MigrationExchange,
@@ -85,6 +86,7 @@ class ReadOnlyExchange implements MigrationExchange {
 
 function seedStoppedHost(dbPath: string): { buy: ExchangeOrder; sell: ExchangeOrder } {
   const store = new GridStore(dbPath);
+  store.assertLedgerEnvironment(ledgerEnvironment(CONFIG));
   store.recordPendingNew({
     clientOrderId: "g0_B_L1_filled",
     symbol: "BTCUSDT",
@@ -232,7 +234,7 @@ test("stopped-host export and new-host restore retain and reconcile legitimate o
   );
   assert.equal(restored.getOrder("g0_B_L1_filled")?.pairClientOrderId, f.sell.clientOrderId);
   assert.equal(
-    restored.representedBaseQty("BTCUSDT"),
+    restored.representedBaseQty("BTCUSDT", ledgerEnvironment(CONFIG)),
     0.0002,
     "acquired base remains represented exactly once",
   );
@@ -450,5 +452,102 @@ test("restore does not categorically refuse authorized protective SELLs", async 
       environment: ledgerEnvironment(CONFIG),
       now: () => T0 + 10_000,
     }),
+  );
+});
+
+// ---- declaring an existing ledger's environment (2026-08-16) ----------------
+//
+// Startup refuses a populated but unstamped database rather than guessing. That
+// refusal has to have a way out, or an upgrade strands every existing operator.
+
+function unstampedLedger(): string {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "gridbot-stamp-")), "gridbot.db");
+  const store = new GridStore(dbPath);
+  store.recordPendingNew({
+    clientOrderId: "g0_B_L1_seed",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 0,
+    level: 1,
+    price: "50000.00",
+    origQty: "0.00020",
+    now: T0,
+  });
+  store.close();
+  return dbPath;
+}
+
+test("stamping declares the environment only when the operator types it", async () => {
+  const dbPath = unstampedLedger();
+  const lines: string[] = [];
+  const result = await runLedgerStamp({
+    dbPath,
+    environment: "testnet",
+    confirm: async () => "testnet",
+    out: (line) => lines.push(line),
+  });
+  assert.equal(result.stamped, true);
+  const store = new GridStore(dbPath);
+  try {
+    assert.equal(store.getMeta("ledgerEnvironment"), "testnet");
+    // The point of the stamp: startup now accepts this ledger, and only this one.
+    store.assertLedgerEnvironment("testnet");
+    assert.throws(() => store.assertLedgerEnvironment("live"), /TESTNET.*LIVE|refusing to mix/i);
+  } finally {
+    store.close();
+  }
+  assert.ok(lines.some((line) => /no completed cycles/i.test(line)), "it shows the evidence it has");
+});
+
+test("a wrong answer aborts and leaves the ledger unstamped", async () => {
+  const dbPath = unstampedLedger();
+  const result = await runLedgerStamp({
+    dbPath,
+    environment: "live",
+    confirm: async () => "yes",
+    out: () => {},
+  });
+  assert.equal(result.stamped, false);
+  const store = new GridStore(dbPath);
+  try {
+    assert.equal(store.getMeta("ledgerEnvironment"), undefined);
+  } finally {
+    store.close();
+  }
+});
+
+test("an already-stamped ledger is never restamped into another environment", async () => {
+  const dbPath = unstampedLedger();
+  const store = new GridStore(dbPath);
+  store.setMeta("ledgerEnvironment", "testnet");
+  store.close();
+  await assert.rejects(
+    runLedgerStamp({ dbPath, environment: "live", confirm: async () => "live", out: () => {} }),
+    /already stamped TESTNET/,
+  );
+});
+
+test("the ledger's own cycles overrule the operator: a testnet ledger cannot be stamped live", async () => {
+  const dbPath = unstampedLedger();
+  const store = new GridStore(dbPath);
+  store.recordCycle({
+    symbol: "BTCUSDT",
+    environment: "testnet",
+    generation: 0,
+    level: 1,
+    qty: "0.00020",
+    buyClientOrderId: "g0_B_L1_seed",
+    sellClientOrderId: "g0_S_L2_seed",
+    buyQuote: 10,
+    sellQuote: 11,
+    feeQuote: 0,
+    pnlQuote: 1,
+    unvalued: 0,
+    closedAt: T0,
+  });
+  store.close();
+  await assert.rejects(
+    runLedgerStamp({ dbPath, environment: "live", confirm: async () => "live", out: () => {} }),
+    /cycles say TESTNET/,
   );
 });

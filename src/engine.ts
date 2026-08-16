@@ -58,6 +58,7 @@ export interface OrderGateway {
   /** Point lookup is required for cancellation races and unknown-report evidence. */
   queryOrder(symbol: string, clientOrderId: string): Promise<ExchangeOrder | null>;
   tradesForOrder(symbol: string, orderId: number): Promise<ExchangeTrade[]>;
+  accountBaseQty?(baseAsset: string): Promise<string>;
 }
 
 /** What the engine needs from the regime gate (RegimeGate satisfies this). */
@@ -303,6 +304,9 @@ export class Engine {
             ? (queriedKnown.get(clientOrderId) ?? null)
             : this.#d.gateway.queryOrder(this.#d.config.symbol, clientOrderId),
         tradesForOrder: (symbol, orderId) => this.#d.gateway.tradesForOrder(symbol, orderId),
+        ...(this.#d.gateway.accountBaseQty
+          ? { accountBaseQty: (baseAsset: string) => this.#d.gateway.accountBaseQty!(baseAsset) }
+          : {}),
       },
       {
         filters: this.#d.filters,
@@ -392,6 +396,13 @@ export class Engine {
     this.#d.alert(`HARD HALT: ${reason}`);
     this.#haltCleanupPending = true;
     this.#haltCleanup = (async () => {
+      const preserved = this.#preserveProtectiveSellObligations();
+      if (preserved > 0) {
+        this.#d.onEvent(
+          "halt",
+          `durably preserved ${preserved} protective SELL obligation(s) before cancel-all; no order was placed`,
+        );
+      }
       // The halt's own cause (usually a network outage) also breaks the first
       // cancel-all — keep retrying so orders don't rest unmanaged for hours.
       const delays = [0, ...this.#haltCancelRetryDelaysMs];
@@ -425,6 +436,59 @@ export class Engine {
       this.#haltCleanupPending = false;
     });
     return this.#haltCleanup;
+  }
+
+  /** Transfer ownership representation before a symbol-wide cancellation can
+   * erase it. replacementClientOrderId prevents double-counting while the old
+   * SELL still rests; reconcile makes the obligation active once cancellation
+   * is exchange-confirmed. */
+  #preserveProtectiveSellObligations(): number {
+    let preserved = 0;
+    this.#d.store.transaction(() => {
+      for (const sell of this.#d.store.openProtectiveSells(this.#d.config.symbol)) {
+        if (
+          this.#d.store.pendingPairs(sell.symbol).some(
+            (pending) =>
+              pending.sourceClientOrderId === sell.clientOrderId ||
+              pending.replacementClientOrderId === sell.clientOrderId,
+          )
+        ) {
+          continue;
+        }
+        const sourceBuy = sell.pairClientOrderId
+          ? this.#d.store.getOrder(sell.pairClientOrderId)
+          : undefined;
+        if (!sourceBuy || sourceBuy.side !== "BUY" || !(Number(sourceBuy.executedQty) > 0)) {
+          this.#d.onEvent(
+            "halt",
+            `${sell.clientOrderId}: protective SELL has no durable source BUY identity; ` +
+              "inventory will be surfaced as unrepresented and reconcile must refuse unsafe repair",
+          );
+          continue;
+        }
+        const remainder = subtractBaseQuantities(sell.origQty, sell.executedQty);
+        const sellable = floorToStep(remainder, this.#d.filters.stepSize);
+        const dust = subtractBaseQuantities(remainder, sellable);
+        if (!(Number(remainder) > 0)) continue;
+        const acquired = Math.max(0, Number(sourceBuy.executedQty) - sourceBuy.feeBase);
+        const cost = Number(sourceBuy.cummulativeQuoteQty) + sourceBuy.feeQuote;
+        this.#d.store.addPendingPair({
+          sourceClientOrderId: sell.clientOrderId,
+          originClientOrderId: sourceBuy.clientOrderId,
+          symbol: sell.symbol,
+          side: "SELL",
+          level: sell.level,
+          generation: sell.generation,
+          qty: Number(sellable) >= Number(this.#d.filters.minQty) ? sellable : "0",
+          dustQty: Number(sellable) >= Number(this.#d.filters.minQty) ? dust : remainder,
+          replacementClientOrderId: sell.clientOrderId,
+          costBasisQuote: acquired > 0 ? cost * Number(remainder) / acquired : 0,
+          createdAt: this.#d.nowFn(),
+        });
+        preserved++;
+      }
+    });
+    return preserved;
   }
 
   // ---- user-data stream health (finding #3) --------------------------------
@@ -564,6 +628,9 @@ export class Engine {
               ? queried
               : this.#d.gateway.queryOrder(this.#d.config.symbol, clientOrderId),
           tradesForOrder: (symbol, orderId) => this.#d.gateway.tradesForOrder(symbol, orderId),
+          ...(this.#d.gateway.accountBaseQty
+            ? { accountBaseQty: (baseAsset: string) => this.#d.gateway.accountBaseQty!(baseAsset) }
+            : {}),
         },
         {
           filters: this.#d.filters,
@@ -1301,7 +1368,7 @@ export class Engine {
       const level = this.#placeableAsMaker(pending.side, intendedLevel)
         ? intendedLevel
         : this.#nearestPlaceableLevel(pending.side);
-      if (level !== null) {
+      if (level !== null && validateOrder(this.#d.filters, this.levels[level]!, pending.qty).length === 0) {
         const ok = await this.#tryPlaceWithReprice(
           pending.side,
           level,

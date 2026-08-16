@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { GridStore } from "./state.js";
 import { RiskMonitor, utcMidnight, type RiskConfig } from "./risk.js";
+import { evaluateRerangeRules, evaluateRotationRules } from "./autopilot.js";
 
 const CFG: RiskConfig = {
   symbol: "BTCUSDT",
@@ -181,6 +182,21 @@ test("bug fix: a PENDING_PAIR (bought, unsold, no SELL order placed yet) counts 
   // Bought 0.002 for 110 quote total cost; the paired SELL couldn't place
   // (e.g. would-match repriced out) and is held only as a pending pair —
   // no open order represents this inventory at all.
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L2_x",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 2,
+    price: "55000.00",
+    origQty: "0.002",
+  });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L2_x",
+    status: "FILLED",
+    executedQty: "0.002",
+    cummulativeQuoteQty: "110",
+  });
   store.addPendingPair({
     originClientOrderId: "g1_B_L2_x",
     symbol: "BTCUSDT",
@@ -230,9 +246,101 @@ test("an open partially-filled BUY counts as inventory before it has a terminal 
   store.close();
 });
 
-test("sell without a known buy falls back to its own price as basis", () => {
+function unrepresentedInventory(): { store: GridStore; risk: RiskMonitor } {
+  const store = freshStore();
+  store.assertLedgerEnvironment("testnet");
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L2_unrepresented",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 2,
+    price: "55000.00",
+    origQty: "0.002",
+  });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L2_unrepresented",
+    status: "FILLED",
+    executedQty: "0.002",
+    cummulativeQuoteQty: "110",
+  });
+  const risk = new RiskMonitor(CFG, store);
+  return { store, risk };
+}
+
+test("capital preservation: the unrealized-loss brake values ledger-held base with no resting SELL", () => {
+  const { store, risk } = unrepresentedInventory();
+  const snap = risk.unrealized(39000);
+  assert.equal(snap.inventoryBase, 0.002);
+  assert.equal(snap.unrepresentedBase, 0.002);
+  assert.ok(risk.evaluate({ nowMs: NOW, currentPrice: 39000 }).halts.some((halt) => /unrealized loss/.test(halt)));
+  store.close();
+});
+
+test("capital preservation: RR5 exitability and rotation's inventory cap see ledger-held base", () => {
+  const { store, risk } = unrepresentedInventory();
+  const snap = risk.unrealized(39000);
+  const rotation = evaluateRotationRules(
+    {
+      unhealthy: true,
+      streakMs: 10_000,
+      bestSymbol: "ETHUSDT",
+      bestScore: 2,
+      incumbentScore: 1,
+      lastRotationAtMs: null,
+      rotations30d: 0,
+      inventoryCostQuote: snap.costQuote,
+      haltedNow: false,
+      pendingPairCount: 0,
+      nowMs: NOW,
+    },
+    {
+      unhealthyPersistHours: 0,
+      minScoreImprovement: 1,
+      dwellDays: 0,
+      maxRotationsPer30d: 10,
+      maxRotateInventoryQuote: 5,
+    },
+  );
+  assert.equal(rotation.find((rule) => rule.name === "R5 inventory")?.ok, false);
+
+  const rerange = evaluateRerangeRules(
+    {
+      outOfRangePct24h: 100,
+      trendSlopePctPerHour: 0,
+      lastRerangeAtMs: null,
+      reranges30d: 0,
+      inventoryCostQuote: snap.costQuote,
+      inventoryBase: snap.inventoryBase,
+      targetUpperBound: 50000,
+      unrealizedPnlQuote: snap.pnlQuote,
+      haltedNow: false,
+      pendingPairCount: 0,
+      nowMs: NOW,
+    },
+    {
+      unhealthyOutOfRangePct: 50,
+      emaSlopeMaxPct: 1,
+      rerangeDwellHours: 0,
+      maxRerangesPer30d: 10,
+      rerangeMaxUnrealizedPct: 90,
+      maxUnrealizedLossQuote: 100,
+    },
+  );
+  assert.equal(rerange.find((rule) => rule.name === "RR5 inventory exitable")?.ok, false);
+  store.close();
+});
+
+test("explicitly imported inventory supplies basis for a SELL without a known buy", () => {
   const store = freshStore();
   const risk = new RiskMonitor(CFG, store);
+  store.recordInventoryAdjustment({
+    symbol: "BTCUSDT",
+    kind: "MANUAL_INVENTORY",
+    qty: "0.001",
+    costBasisQuote: 54,
+    note: "operator-confirmed imported inventory",
+  });
   store.recordPendingNew({
     clientOrderId: "g1_S_L4_adopted",
     symbol: "BTCUSDT",
@@ -245,7 +353,7 @@ test("sell without a known buy falls back to its own price as basis", () => {
   });
   store.ackOrder("g1_S_L4_adopted", 9);
   const snap = risk.unrealized(53000);
-  assert.equal(snap.approximated, 1);
+  assert.equal(snap.approximated, 0);
   assert.ok(Math.abs(snap.pnlQuote - -1) < 1e-9); // (53000-54000) * 0.001
   store.close();
 });

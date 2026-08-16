@@ -106,6 +106,7 @@ async function main(): Promise<void> {
   const iterations = Number(iterArg ?? 300);
 
   const store = new GridStore(dbPath);
+  store.assertLedgerEnvironment("testnet");
   const exch = new SimExchange(exchangePath);
 
   // Same ordering as the real engine: write-ahead row -> REST call -> ack -> reports.

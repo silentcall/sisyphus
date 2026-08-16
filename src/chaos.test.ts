@@ -71,6 +71,14 @@ function viewOf(data: ExchangeFile): ExchangeView {
         time: 1,
       }];
     },
+    accountBaseQty: async () => {
+      const net = Object.values(data.orders).reduce(
+        (sum, order) =>
+          sum + (order.side === "BUY" ? 1 : -1) * Number(order.executedQty),
+        0,
+      );
+      return String(Math.max(0, net));
+    },
   };
 }
 

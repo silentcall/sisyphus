@@ -19,11 +19,12 @@ export type OrderStatus =
   | "EXPIRED";
 
 export type LedgerEnvironment = "live" | "testnet" | "shadow" | "unknown";
+export type ActiveLedgerEnvironment = Exclude<LedgerEnvironment, "unknown">;
 
 export function ledgerEnvironment(config: {
   useTestnet: boolean;
   shadowMode: boolean;
-}): Exclude<LedgerEnvironment, "unknown"> {
+}): ActiveLedgerEnvironment {
   return config.shadowMode ? "shadow" : config.useTestnet ? "testnet" : "live";
 }
 
@@ -114,6 +115,25 @@ export interface InventoryAdjustmentRow {
   costBasisQuote: number;
   note: string;
   createdAt: number;
+}
+
+/** Ledger ownership and its current protective representation are deliberately
+ * separate. An exchange order can disappear; fills and adjustments cannot. */
+export interface LedgerInventorySnapshot {
+  /** Sellable base owned by the strategy after filled sells and tracked dust. */
+  inventoryBase: number;
+  /** Cost basis of inventoryBase. */
+  costQuote: number;
+  /** Base currently covered by a resting SELL, pending SELL, or disposal. */
+  representedBase: number;
+  /** Owned sellable base with no protective representation. */
+  unrepresentedBase: number;
+  /** Base explicitly carved out as non-sellable dust. */
+  trackedDustBase: number;
+  /** Expected account balance: sellable inventory plus tracked dust. */
+  accountBase: number;
+  /** Cost basis estimated without a source lot. */
+  approximated: number;
 }
 
 export interface ImportedSellOriginRow {
@@ -463,6 +483,78 @@ CREATE TABLE IF NOT EXISTS pending_pairs (
   alerted             INTEGER NOT NULL DEFAULT 0
 );
 
+-- A monotonic, per-symbol invalidation token for the exact inventory cache.
+-- Triggers keep it correct even when a recovery tool writes through another
+-- GridStore connection; the status path only reads this one-row index entry.
+CREATE TABLE IF NOT EXISTS inventory_revisions (
+  symbol   TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_inventory_orders_insert AFTER INSERT ON orders BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (NEW.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_orders_update AFTER UPDATE ON orders BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+  INSERT INTO inventory_revisions (symbol, revision)
+  SELECT NEW.symbol, 1 WHERE NEW.symbol <> OLD.symbol
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_orders_delete AFTER DELETE ON orders BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_inventory_disposals_insert AFTER INSERT ON disposal_orders BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (NEW.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_disposals_update AFTER UPDATE ON disposal_orders BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+  INSERT INTO inventory_revisions (symbol, revision)
+  SELECT NEW.symbol, 1 WHERE NEW.symbol <> OLD.symbol
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_disposals_delete AFTER DELETE ON disposal_orders BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_inventory_adjustments_insert AFTER INSERT ON inventory_adjustments BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (NEW.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_adjustments_update AFTER UPDATE ON inventory_adjustments BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+  INSERT INTO inventory_revisions (symbol, revision)
+  SELECT NEW.symbol, 1 WHERE NEW.symbol <> OLD.symbol
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_adjustments_delete AFTER DELETE ON inventory_adjustments BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_inventory_pending_insert AFTER INSERT ON pending_pairs BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (NEW.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_pending_update AFTER UPDATE ON pending_pairs BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+  INSERT INTO inventory_revisions (symbol, revision)
+  SELECT NEW.symbol, 1 WHERE NEW.symbol <> OLD.symbol
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_inventory_pending_delete AFTER DELETE ON pending_pairs BEGIN
+  INSERT INTO inventory_revisions (symbol, revision) VALUES (OLD.symbol, 1)
+  ON CONFLICT(symbol) DO UPDATE SET revision = revision + 1;
+END;
+
 CREATE TABLE IF NOT EXISTS events (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   ts      INTEGER NOT NULL,
@@ -559,10 +651,15 @@ CREATE TABLE IF NOT EXISTS credential_restrictions (
  * that actually expires means something is wedged, not merely busy.
  */
 export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
-export const REQUIRED_SCHEMA_VERSION = 13;
+export const REQUIRED_SCHEMA_VERSION = 14;
 
 export class GridStore {
   readonly #db: Database.Database;
+  readonly #inventoryCache = new Map<
+    string,
+    { revision: number; snapshot: LedgerInventorySnapshot }
+  >();
+  #ledgerInventoryRecomputations = 0;
 
   constructor(path: string, busyTimeoutMs: number = DEFAULT_BUSY_TIMEOUT_MS) {
     this.#db = new Database(path);
@@ -858,30 +955,39 @@ export class GridStore {
   ): boolean {
     return this.#db.transaction(() => {
       if (!this.applyOrderState(r)) return false;
+      this.removePendingPairForReplacement(r.clientOrderId);
       const inserted = this.recordCycle(cycle);
       if (!inserted) {
         this.#assertEquivalentCycle(cycle);
-        if (pending) {
-          this.#assertEquivalentOrSettledPendingPair(pending);
-        } else if (
-          this.#db.prepare(`SELECT 1 FROM pending_pairs WHERE sourceClientOrderId = ?`).get(r.clientOrderId)
-        ) {
-          throw new Error(`non-equivalent inventory obligation already exists for ${r.clientOrderId}`);
-        }
+        if (pending) this.replacePendingPairForSource(pending);
+        else this.removePendingPairForSource(r.clientOrderId);
         return false;
       }
-      if (
-        !pending &&
-        this.#db.prepare(`SELECT 1 FROM pending_pairs WHERE sourceClientOrderId = ?`).get(r.clientOrderId)
-      ) {
-        throw new Error(`non-equivalent inventory obligation already exists for ${r.clientOrderId}`);
-      }
-      if (pending && !this.addPendingPair(pending)) {
-        throw new Error(
-          `non-equivalent or pre-existing inventory obligation for ${pending.sourceClientOrderId ?? pending.originClientOrderId}`,
-        );
-      }
+      if (pending) this.replacePendingPairForSource(pending);
+      else this.removePendingPairForSource(r.clientOrderId);
       return inserted;
+    })();
+  }
+
+  /** Commit a canceled, never-filled SELL and the still-owed remainder. */
+  applyCanceledSellConsequence(
+    r: {
+      clientOrderId: string;
+      status: OrderStatus;
+      executedQty: string;
+      cummulativeQuoteQty: string;
+      exchangeOrderId?: number;
+      now?: number;
+    },
+    pending?: PendingPairInput,
+  ): boolean {
+    return this.#db.transaction(() => {
+      const known = this.applyOrderState(r);
+      if (!known) return false;
+      this.removePendingPairForReplacement(r.clientOrderId);
+      if (pending) this.replacePendingPairForSource(pending);
+      else this.removePendingPairForSource(r.clientOrderId);
+      return true;
     })();
   }
 
@@ -1085,6 +1191,16 @@ export class GridStore {
       .all() as OrderRow[];
   }
 
+  openProtectiveSells(symbol: string): OrderRow[] {
+    return this.#db
+      .prepare(
+        `SELECT * FROM orders
+         WHERE symbol = ? AND side = 'SELL' AND status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED')
+         ORDER BY createdAt`,
+      )
+      .all(symbol) as OrderRow[];
+  }
+
   /** Latest durable write-ahead placement for a symbol, across both authorized
    * ledgers. Migration seals record this so an internally inconsistent or
    * hand-edited cutoff is refused before it can be promoted. */
@@ -1142,6 +1258,26 @@ export class GridStore {
     if (inserted.changes > 0) return true;
     this.#assertEquivalentPendingPair(p);
     return false;
+  }
+
+  /** Exchange terminal truth supersedes a cancel-time estimate. The source
+   * identity stays unique, while qty/cost can shrink after a cancel/fill race. */
+  replacePendingPairForSource(p: PendingPairInput): void {
+    const source = p.sourceClientOrderId ?? p.originClientOrderId;
+    this.#db.prepare(`DELETE FROM pending_pairs WHERE sourceClientOrderId = ?`).run(source);
+    this.addPendingPair({ ...p, sourceClientOrderId: source });
+  }
+
+  removePendingPairForSource(sourceClientOrderId: string): void {
+    this.#db
+      .prepare(`DELETE FROM pending_pairs WHERE sourceClientOrderId = ?`)
+      .run(sourceClientOrderId);
+  }
+
+  removePendingPairForReplacement(replacementClientOrderId: string): void {
+    this.#db
+      .prepare(`DELETE FROM pending_pairs WHERE replacementClientOrderId = ?`)
+      .run(replacementClientOrderId);
   }
 
   /** All pending pairs, or only the given symbol's — a running engine (or
@@ -1778,9 +1914,178 @@ export class GridStore {
       .all(symbol) as InventoryAdjustmentRow[];
   }
 
+  /**
+   * Bind this whole ledger file to one trading environment. A populated legacy
+   * ledger cannot be labelled from the running config: doing so could bless
+   * testnet orders as live inventory (or vice versa).
+   */
+  assertLedgerEnvironment(environment: ActiveLedgerEnvironment): void {
+    const stamped = this.getMeta("ledgerEnvironment");
+    if (stamped !== undefined) {
+      if (!(["live", "testnet", "shadow"] as const).includes(stamped as ActiveLedgerEnvironment)) {
+        throw new Error(
+          `database ledger environment is ${JSON.stringify(stamped)} but running config is ${environment.toUpperCase()} — ` +
+            "repair or restore the database metadata before starting",
+        );
+      }
+      if (stamped !== environment) {
+        throw new Error(
+          `database ledger environment is ${stamped.toUpperCase()} but running config is ${environment.toUpperCase()} — ` +
+            `use a separate ${environment.toUpperCase()} database or restore the config to ${stamped.toUpperCase()}; refusing to mix ledgers`,
+        );
+      }
+      return;
+    }
+
+    const populated = this.#db
+      .prepare(
+        `SELECT 1 AS present
+         WHERE EXISTS (SELECT 1 FROM orders)
+            OR EXISTS (SELECT 1 FROM fills)
+            OR EXISTS (SELECT 1 FROM disposal_orders)
+            OR EXISTS (SELECT 1 FROM inventory_adjustments)
+            OR EXISTS (SELECT 1 FROM imported_sell_origins)
+            OR EXISTS (SELECT 1 FROM pending_pairs)
+            OR EXISTS (SELECT 1 FROM cycles)
+            OR EXISTS (SELECT 1 FROM bank)`,
+      )
+      .get() as { present: number } | undefined;
+    if (populated) {
+      throw new Error(
+        `database ledger environment is UNSTAMPED but running config is ${environment.toUpperCase()} — ` +
+          "determine the ledger's original environment and use or restore the matching database; refusing to stamp a populated ledger automatically",
+      );
+    }
+    this.setMeta("ledgerEnvironment", environment);
+  }
+
+  /** Diagnostic used to prove unchanged status reads stay on the bounded cache path. */
+  get ledgerInventoryRecomputations(): number {
+    return this.#ledgerInventoryRecomputations;
+  }
+
+  /**
+   * Source-of-truth inventory view. Ownership comes only from executed ledger
+   * quantities (plus explicit imported inventory); orders and obligations are
+   * measured separately as protection of that ownership.
+   */
+  ledgerInventory(
+    symbol: string,
+    environment: ActiveLedgerEnvironment,
+  ): LedgerInventorySnapshot {
+    this.assertLedgerEnvironment(environment);
+    const revisionRow = this.#db
+      .prepare(`SELECT revision FROM inventory_revisions WHERE symbol = ?`)
+      .get(symbol) as { revision: number } | undefined;
+    const revision = revisionRow?.revision ?? 0;
+    const cached = this.#inventoryCache.get(symbol);
+    if (cached?.revision === revision) return { ...cached.snapshot };
+
+    type Lot = { id: string; qty: number; cost: number };
+    const orders = this.#db
+      .prepare(`SELECT * FROM orders WHERE symbol = ? AND CAST(executedQty AS REAL) > 0 ORDER BY createdAt`)
+      .all(symbol) as OrderRow[];
+    const lots: Lot[] = orders
+      .filter((row) => row.side === "BUY")
+      .map((row) => ({
+        id: row.clientOrderId,
+        qty: Math.max(0, Number(row.executedQty) - row.feeBase),
+        cost: Math.max(0, Number(row.cummulativeQuoteQty) + row.feeQuote),
+      }));
+    const adjustments = this.inventoryAdjustments(symbol);
+    for (const adjustment of adjustments) {
+      if (adjustment.kind === "MANUAL_INVENTORY") {
+        lots.push({ id: `adjustment:${adjustment.id}`, qty: Number(adjustment.qty), cost: adjustment.costBasisQuote });
+      }
+    }
+
+    let approximated = 0;
+    const consume = (lot: Lot, qty: number): number => {
+      if (!(qty > 0) || !(lot.qty > 0)) return qty;
+      const used = Math.min(qty, lot.qty);
+      const unitCost = lot.qty > 0 ? lot.cost / lot.qty : 0;
+      lot.qty -= used;
+      lot.cost = Math.max(0, lot.cost - unitCost * used);
+      return qty - used;
+    };
+    let unallocatedSold = 0;
+    for (const sell of orders.filter((row) => row.side === "SELL")) {
+      let sold = Math.max(0, Number(sell.executedQty) + sell.feeBase);
+      const paired = sell.pairClientOrderId
+        ? lots.find((lot) => lot.id === sell.pairClientOrderId)
+        : undefined;
+      if (paired) sold = consume(paired, sold);
+      if (sold > 1e-12) unallocatedSold += sold;
+    }
+    const disposalSold = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(executedQty AS REAL)), 0) AS qty
+         FROM disposal_orders WHERE symbol = ?`,
+      )
+      .get(symbol) as { qty: number };
+    unallocatedSold += disposalSold.qty;
+    if (unallocatedSold > 1e-12) approximated++;
+    for (const lot of lots) unallocatedSold = consume(lot, unallocatedSold);
+
+    let inventoryBase = lots.reduce((sum, lot) => sum + lot.qty, 0);
+    let costQuote = lots.reduce((sum, lot) => sum + lot.cost, 0);
+    const dustRows = adjustments.filter((row) => row.kind === "DUST");
+    const pendingDust = this.pendingPairs(symbol).filter((row) => row.side === "SELL");
+    const trackedDustBase =
+      dustRows.reduce((sum, row) => sum + Number(row.qty), 0) +
+      pendingDust.reduce((sum, row) => sum + Number(row.dustQty), 0);
+    const trackedDustCost =
+      dustRows.reduce((sum, row) => sum + row.costBasisQuote, 0) +
+      pendingDust.reduce((sum, row) => {
+        const totalQty = Number(row.qty) + Number(row.dustQty);
+        return sum + (totalQty > 0 ? row.costBasisQuote * Number(row.dustQty) / totalQty : 0);
+      }, 0);
+    inventoryBase = Math.max(0, inventoryBase - trackedDustBase);
+    costQuote = Math.max(0, costQuote - trackedDustCost);
+
+    const resting = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(origQty AS REAL) - CAST(executedQty AS REAL)), 0) AS qty
+         FROM orders
+         WHERE symbol = ? AND side = 'SELL' AND status IN ('NEW','PARTIALLY_FILLED')`,
+      )
+      .get(symbol) as { qty: number };
+    const pending = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CASE WHEN EXISTS (
+           SELECT 1 FROM orders replacement
+           WHERE replacement.clientOrderId = pending_pairs.replacementClientOrderId
+             AND replacement.status IN ('NEW','PARTIALLY_FILLED')
+         ) THEN 0 ELSE CAST(qty AS REAL) END), 0) AS qty
+         FROM pending_pairs WHERE symbol = ? AND side = 'SELL'`,
+      )
+      .get(symbol) as { qty: number };
+    const disposal = this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(qty AS REAL) - CAST(executedQty AS REAL)), 0) AS qty
+         FROM disposal_orders
+         WHERE symbol = ? AND status IN ('PENDING_NEW','NEW','PARTIALLY_FILLED')`,
+      )
+      .get(symbol) as { qty: number };
+    const representedBase = Math.max(0, resting.qty + pending.qty + disposal.qty);
+    const snapshot: LedgerInventorySnapshot = {
+      inventoryBase,
+      costQuote,
+      representedBase,
+      unrepresentedBase: Math.max(0, inventoryBase - representedBase),
+      trackedDustBase,
+      accountBase: inventoryBase + trackedDustBase,
+      approximated,
+    };
+    this.#ledgerInventoryRecomputations++;
+    this.#inventoryCache.set(symbol, { revision, snapshot });
+    return { ...snapshot };
+  }
+
   /** Current base represented exactly once as a resting SELL, pending SELL
    * obligation/dust, live disposal, or explicit manual adjustment. */
-  representedBaseQty(symbol: string): number {
+  representedBaseQty(symbol: string, environment: ActiveLedgerEnvironment): number {
+    this.assertLedgerEnvironment(environment);
     const grid = this.#db
       .prepare(
         `SELECT COALESCE(SUM(CAST(origQty AS REAL) - CAST(executedQty AS REAL)), 0) AS qty
@@ -2143,6 +2448,17 @@ export class GridStore {
 
   addEvent(kind: string, message: string, ts = Date.now()): void {
     this.#db.prepare(`INSERT INTO events (ts, kind, message) VALUES (?, ?, ?)`).run(ts, kind, message);
+  }
+
+  /** Distinct environments this ledger's completed cycles were recorded under.
+   *  Evidence for `npm run migrate -- stamp`; more than one means the database
+   *  already mixes environments and must not be stamped at all. */
+  recordedCycleEnvironments(): string[] {
+    return (
+      this.#db.prepare(`SELECT DISTINCT environment FROM cycles ORDER BY environment`).all() as {
+        environment: string;
+      }[]
+    ).map((row) => row.environment);
   }
 
   recentEvents(limit = 10): EventRow[] {

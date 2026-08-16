@@ -59,6 +59,8 @@ function cleanReport(over: Partial<ReconcileReport> = {}): ReconcileReport {
     missedFills: [],
     unexplained: [],
     feeGaps: [],
+    restoredObligations: [],
+    inventoryDiscrepancies: [],
     unresolved: [],
     ...over,
   };

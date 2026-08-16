@@ -16,12 +16,13 @@ import type { ExchangeOrder, ExchangeTrade } from "./reconcile.js";
 import {
   GridStore,
   ledgerEnvironment,
-  type LedgerEnvironment,
+  type ActiveLedgerEnvironment,
   type OrderStatus,
 } from "./state.js";
 import type { FeeRateSource } from "./feeConverter.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { computeGridLevels } from "./grid.js";
+import { checkAccountBaseBalance } from "./inventoryBalance.js";
 
 export interface ImportExchange {
   allOrders(symbol: string): Promise<ExchangeOrder[]>;
@@ -41,7 +42,7 @@ export interface ImportOptions {
   symbol: string;
   filters: SymbolFilters;
   gridLevels: readonly string[];
-  environment: LedgerEnvironment;
+  environment: ActiveLedgerEnvironment;
   ids: readonly string[];
   confirmed: boolean;
   /** In-process proof supplied by the CLI lock owner (or an injected test lock). */
@@ -77,6 +78,7 @@ interface PreparedTrade extends ExchangeTrade {
 }
 
 export async function runImport(opts: ImportOptions): Promise<ImportResult> {
+  opts.store.assertLedgerEnvironment(opts.environment);
   if (!opts.exclusiveLockHeld) {
     throw new Error("exclusive engine lock is not held — stop the bot and run npm run import");
   }
@@ -142,9 +144,8 @@ export async function runImport(opts: ImportOptions): Promise<ImportResult> {
     prepared.set(order.clientOrderId, normalized);
   }
 
-  const actualBaseQty = Number(await opts.exchange.accountBaseQty(opts.filters.baseAsset));
-  if (!Number.isFinite(actualBaseQty) || actualBaseQty < 0) throw new Error("invalid account base balance");
-  let projected = opts.store.representedBaseQty(opts.symbol);
+  const rawActualBaseQty = await opts.exchange.accountBaseQty(opts.filters.baseAsset);
+  let projected = opts.store.representedBaseQty(opts.symbol, opts.environment);
   for (const order of selected) {
     const trades = prepared.get(order.clientOrderId)!;
     const feeBase = trades.reduce((sum, trade) => sum + trade.feeBase, 0);
@@ -155,8 +156,9 @@ export async function runImport(opts: ImportOptions): Promise<ImportResult> {
     }
   }
   if (opts.manualAdjustment) projected += Number(opts.manualAdjustment.qty);
-  const tolerance = Math.max(1e-12, Number(opts.filters.stepSize) / 1_000_000);
-  if (Math.abs(projected - actualBaseQty) > tolerance) {
+  const balance = checkAccountBaseBalance(rawActualBaseQty, projected, opts.filters.stepSize);
+  const actualBaseQty = balance.actual;
+  if (!balance.matches) {
     throw new Error(
       `base invariant mismatch: projected representation ${projected} ${opts.filters.baseAsset}, account ${actualBaseQty}; provide an explicit manual inventory/dust adjustment`,
     );
@@ -262,7 +264,7 @@ export async function runImport(opts: ImportOptions): Promise<ImportResult> {
   return {
     unexplained,
     imported,
-    representedBaseQty: opts.store.representedBaseQty(opts.symbol),
+    representedBaseQty: opts.store.representedBaseQty(opts.symbol, opts.environment),
     actualBaseQty,
   };
 }

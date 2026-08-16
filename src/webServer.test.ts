@@ -68,6 +68,7 @@ function model(over: Partial<DashboardModel> = {}): DashboardModel {
       unrealized: -3.2,
       unrealizedLimit: 30,
       inventoryBase: 1.2,
+      unrepresentedBase: 0,
       banked: 10,
     },
     fills: [],
@@ -777,10 +778,12 @@ test("the default gateway is parsed from /proc/net/route, little-endian", () => 
 });
 
 test("the status payload mirrors the dashboard, reports phase, and carries no secrets", () => {
-  const p = statusPayload(model(), "halting");
+  const p = statusPayload(model({ perf: { ...model().perf, unrepresentedBase: 0.4 } }), "halting");
   assert.equal(p["phase"], "halting");
   assert.equal(p["symbol"], "LINKUSDT");
   assert.deepEqual(p["gate"], { green: true, reasons: [] });
+  assert.equal((p["perf"] as { inventoryBase: number }).inventoryBase, 1.2);
+  assert.equal((p["perf"] as { unrepresentedBase: number }).unrepresentedBase, 0.4);
   assert.ok(!Object.hasOwn(p, "killArmed"), "a local TTY arming state means nothing over HTTP");
   const serialized = JSON.stringify(p);
   assert.ok(!/apiKey|apiSecret|token/i.test(serialized), "no credential-shaped field is ever serialized");
