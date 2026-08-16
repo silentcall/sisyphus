@@ -93,6 +93,8 @@ export interface ReconcileReport {
   restoredObligations: string[];
   /** Durable refusal evidence when ledger ownership cannot be confirmed. */
   inventoryDiscrepancies: string[];
+  /** True statements worth an operator's attention that are not failures. */
+  notes: string[];
   unresolved: string[];
 }
 
@@ -139,6 +141,7 @@ export async function reconcile(
     feeGaps: [],
     restoredObligations: [],
     inventoryDiscrepancies: [],
+    notes: [],
     unresolved: [],
   };
 
@@ -779,12 +782,23 @@ export async function reconcile(
         expected,
         opts.filters.stepSize,
       );
-      if (!balance.matches) {
+      if (!balance.sufficient) {
+        // A SHORTFALL is the dangerous case: the base is gone, so an obligation
+        // would arm a SELL that cannot fill from inventory we do not have.
         const discrepancy =
           `${opts.filters.symbol}: ledger expects ${balance.expected} ${opts.filters.baseAsset}, ` +
-          `account holds ${balance.actual}; refusing to arm ${stagedRestoredObligations.length} ` +
+          `account holds only ${balance.actual}; refusing to arm ${stagedRestoredObligations.length} ` +
           "protective SELL obligation(s)";
         recordInventoryDiscrepancy(discrepancy);
+      } else if (balance.surplus > balance.tolerance) {
+        // A surplus is normal — the account may hold this asset for its own
+        // reasons — so it must not block protecting base we do own. It is still
+        // worth stating, because on a key that is supposed to run one bot it is
+        // the only sign that something else moved this asset.
+        report.notes.push(
+          `${opts.filters.symbol}: account holds ${balance.surplus} ${opts.filters.baseAsset} more than ` +
+            "this ledger accounts for; protective obligations armed for the ledger's own base only",
+        );
       }
     }
   }
@@ -825,6 +839,7 @@ export function formatReconcileReport(r: ReconcileReport): string {
     `  unexplained: ${r.unexplained.length ? r.unexplained.join(", ") : "none"}`,
   ];
   for (const d of r.inventoryDiscrepancies) lines.push(`  INVENTORY DISCREPANCY: ${d}`);
+  for (const note of r.notes) lines.push(`  NOTE: ${note}`);
   for (const gap of r.feeGaps) lines.push(`  FEE GAP: ${gap}`);
   for (const u of r.unresolved) lines.push(`  UNRESOLVED: ${u}`);
   return lines.join("\n");

@@ -156,7 +156,7 @@ test("capital preservation: reconcile refuses to invent a SELL after the operato
   assert.equal(report.ok, false);
   assert.equal(store.pendingPairs("BTCUSDT").length, 0);
   assert.match(store.activeQuarantine("BTCUSDT")?.reason ?? "", /inventory discrepancy/);
-  assert.match(formatReconcileReport(report), /INVENTORY DISCREPANCY.*account holds 0/);
+  assert.match(formatReconcileReport(report), /INVENTORY DISCREPANCY.*account holds only 0/);
   assert.ok(store.eventsByKind("reconcile", 10).some((event) => /INVENTORY DISCREPANCY/.test(event.message)));
   store.close();
 });
@@ -1200,5 +1200,58 @@ test("unknown queryOrder status is unresolved and never written as EXPIRED", asy
   assert.ok(report.unresolved[0]!.includes("PENDING_CANCEL"));
   assert.deepEqual(report.synced, []);
   assert.equal(store.getOrder(clientOrderId)!.status, "NEW");
+  store.close();
+});
+
+test("capital preservation: base the bot never bought does not block protecting base it did", async () => {
+  // The account holds this asset for its own reasons — the normal case on a
+  // real account. `expected` counts bot-owned base only, so exact equality
+  // would fail forever and quarantine on every restart after a halt.
+  const store = freshStore();
+  const { buyId, sellId } = ledgerProtectedLot(store, "flattened_with_external");
+  const canceled = exchangeOrder({
+    clientOrderId: sellId,
+    orderId: 700,
+    side: "SELL",
+    price: "54000.00",
+    origQty: "0.00020",
+    status: "CANCELED",
+  });
+  const report = await reconcile(store, {
+    ...fixtureExchange([canceled]),
+    // 0.00020 owned by the ledger, 1.5 BTC that has nothing to do with the bot.
+    accountBaseQty: async () => "1.50020",
+  });
+
+  assert.equal(report.ok, true, formatReconcileReport(report));
+  assert.equal(report.restoredObligations.length, 1, "the lot we do own is protected");
+  assert.equal(store.pendingPairs("BTCUSDT")[0]!.originClientOrderId, buyId);
+  assert.equal(report.inventoryDiscrepancies.length, 0, "a surplus is not a discrepancy");
+  assert.ok(
+    report.notes.some((note) => /more than this ledger accounts for/.test(note)),
+    "the surplus is still reported, since on a one-bot key it is the only sign something else moved the asset",
+  );
+  store.close();
+});
+
+test("capital preservation: a shortfall still refuses, and says it is a shortfall", async () => {
+  const store = freshStore();
+  const { sellId } = ledgerProtectedLot(store, "flattened_short");
+  const canceled = exchangeOrder({
+    clientOrderId: sellId,
+    orderId: 700,
+    side: "SELL",
+    price: "54000.00",
+    origQty: "0.00020",
+    status: "CANCELED",
+  });
+  const report = await reconcile(store, {
+    ...fixtureExchange([canceled]),
+    accountBaseQty: async () => "0.00005",
+  });
+
+  assert.equal(report.ok, false);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0, "no SELL is armed for base we do not hold");
+  assert.ok(report.inventoryDiscrepancies.some((d) => /holds only/.test(d)));
   store.close();
 });
