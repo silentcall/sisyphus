@@ -892,6 +892,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   let ui: DashboardHandle | null = null;
   let statusTimer: NodeJS.Timeout | null = null;
   let refreshStagedConfigSnapshot: (() => void) | null = null;
+  let screeningInFlight = false;
   let refreshReportSnapshot: (() => void) | null = null;
   let autopilot: AutopilotScheduler | null = null;
   let credentialVerifier: CredentialRestrictionVerifier | null = null;
@@ -1142,6 +1143,25 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         onConfigWritten: setStagedConfigSnapshot,
         configPath: "gridbot.config.json",
         config,
+        // Fire and forget, deliberately: a scan walks the whole universe over
+        // REST, and the request that asked for it shares this event loop with
+        // the engine placing orders. The page learns the result by polling the
+        // persisted snapshot, exactly as it does for an autopilot scan.
+        startScreening: () => {
+          if (screeningInFlight) return { started: false, reason: "a screening is already running" };
+          screeningInFlight = true;
+          void performScan(config, store, (line) => logger.line("scan", line), rest)
+            .then(() => onEvent("scan", "screening finished; candidates snapshot updated"))
+            .catch((e: unknown) => {
+              // A failed screening is a skipped ranking, not an emergency: the
+              // engine is still trading under its own gates.
+              onEvent("scan", `screening failed: ${(e as Error).message}`);
+            })
+            .finally(() => {
+              screeningInFlight = false;
+            });
+          return { started: true };
+        },
         phase: () => transitions.phase,
         currentPrice: () => (lastBid + lastAsk) / 2,
         rangeMarginViolation,

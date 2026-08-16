@@ -102,16 +102,33 @@ Narrow and short viewports scroll as one page. Stream rows do not create nested
 scroll regions. Rows and ladder columns have explicit shrinking/wrapping or
 ellipsis policies for large values.
 
+Overview answers one question — is the bot fine — so it holds only what is
+watched: the rail, today's result, and the two live streams. Everything an
+operator ACTS with (controls, candidates, sizing, the ledger report) moved to
+Config, beside the settings those actions change. The halt button and the phase
+note stay outside both, reachable from every route.
+
+Every card on every tab shares one header: an eyebrow naming where the value
+comes from, a sentence-case title, and a hairline rule. That treatment was once
+scoped to the Overview panel alone, which is why the other tabs looked
+unfinished the moment a card moved between them.
+
 At 64rem wide and 42rem tall, CSS Grid places whole source sections into named
 areas:
 
 ```text
+Overview — the live view, and nothing to operate
 ┌──────────────── masthead ────────────────┐
 │ ladder                         result    │
 │ ladder                         fills     │
 │ ladder                         log       │
+└──────────────────────────────────────────┘
+
+Config — the working surface, where acting and settings sit together
+┌──────────────── settings ────────────────┐
+│ refused                  read-only       │
 ├──────────────── controls ────────────────┤
-│ candidates       sizing          report │
+│ candidates       sizing          report  │
 └──────────────────────────────────────────┘
 ```
 

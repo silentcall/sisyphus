@@ -780,13 +780,14 @@ async function refresh() {
       const events = await api("/api/events?limit=20");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
       if (events.status === 200) renderEvents(events.body.events ?? []);
-      const candidates = await api("/api/candidates");
-      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
-      if (candidates.status === 200) renderCandidates(candidates.body);
     } else if (route === "config") {
       const config = await api("/api/config");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "config") return;
       if (config.status === 200) renderConfig(config.body);
+      // Candidates live here now, beside the controls that act on them.
+      const candidates = await api("/api/candidates");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "config") return;
+      if (candidates.status === 200) renderCandidates(candidates.body);
     } else if (route === "credentials") {
       const credentials = await api("/api/credentials");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "credentials") return;
@@ -925,6 +926,26 @@ $("config-full-form").addEventListener("submit", async (e) => {
     notice($("panel-error"), result.message);
     $("panel-error").className = "notice notice-alarm";
   }
+});
+
+$("screen").addEventListener("click", async () => {
+  const button = $("screen");
+  const status = $("screen-status");
+  button.disabled = true;
+  status.textContent = "Screening the universe…";
+  const result = await api("/api/control/screen", { method: "POST", body: JSON.stringify({}) });
+  if (result.status === 202) {
+    // The scan runs in the background; the ranking below refreshes when the
+    // next poll picks up the new snapshot.
+    status.textContent = "Screening started. The ranking updates when it finishes.";
+  } else {
+    status.textContent = result.body?.error ?? "Screening could not start.";
+  }
+  // Screening is capped at one run per 10 minutes, so leave the button out of
+  // action long enough that a second click cannot be mistaken for a failure.
+  window.setTimeout(() => {
+    button.disabled = false;
+  }, 30_000);
 });
 
 $("logs-search").addEventListener("input", renderLogWindow);

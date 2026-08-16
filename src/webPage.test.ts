@@ -549,3 +549,28 @@ test("Config panel fields are validated against config.ts's own rules, no strict
   // the running value is legitimate and the server judges that pair.
   assert.match(jsCode, /payload\.lowerBound !== undefined && payload\.upperBound !== undefined/);
 });
+
+test("Overview holds only the live view; the tools an operator acts with live in Config", () => {
+  const overview = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  const config = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+
+  for (const id of ["candidates", "sizing-form", "report-toggle", "restart", "stop"]) {
+    assert.ok(!overview.includes(`id="${id}"`), `${id} should have moved out of Overview`);
+    assert.ok(config.includes(`id="${id}"`), `${id} belongs in Config`);
+  }
+  // The live view keeps exactly what answers "is the bot fine".
+  for (const id of ["ladder", "figures-title", "fills-title", "events-title"]) {
+    assert.ok(overview.includes(id), `${id} is the live view and stays on Overview`);
+  }
+  // The kill switch stays outside both, reachable from every route.
+  const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
+  assert.ok(globalArea.includes('id="kill"'), "the halt button is never behind a tab");
+});
+
+test("the screening button is a control, not a link that scans on render", () => {
+  const config = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  assert.match(config, /<button id="screen"[^>]*type="button"/);
+  assert.match(jsCode, /api\("\/api\/control\/screen", \{ method: "POST"/);
+  // Rendering the page must never trigger it: the only call site is the click.
+  assert.equal(jsCode.split("/api/control/screen").length - 1, 1);
+});

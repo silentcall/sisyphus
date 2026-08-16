@@ -8,6 +8,7 @@ import {
   ActionLimiter,
   ConfirmStore,
   runControlAction,
+  resetScreeningCooldown,
   validateConfigPatch,
   ACTION_WINDOW_MS,
   CONFIG_EDITABLE_KEYS,
@@ -655,4 +656,60 @@ test("the ceiling is the RUNNING value, not the file a previous staged edit alre
   );
   assert.equal(r.ok, false);
   assert.match(r.errors[0]!, /25 -> 950000/);
+});
+
+// ---- screening from the control page ---------------------------------------
+
+test("screening starts in the background and answers immediately", async () => {
+  resetScreeningCooldown();
+  let started = 0;
+  const h = harness({
+    startScreening: () => {
+      started += 1;
+      return { started: true };
+    },
+  });
+  const r = await runControlAction(h.deps, { action: "screen", payload: {}, sessionId: SESSION });
+
+  // 202, not 200: the ranking does not exist yet. And no confirmToken dance —
+  // screening reads the market and places nothing, so it is not destructive.
+  assert.equal(r.status, 202);
+  assert.equal(started, 1);
+  assert.ok(h.store.eventsByKind("web-control", 5).some((e) => /screening started/.test(e.message)));
+  h.store.close();
+});
+
+test("screening is capped so the page cannot poll the universe", async () => {
+  resetScreeningCooldown();
+  let started = 0;
+  const h = harness({
+    startScreening: () => {
+      started += 1;
+      return { started: true };
+    },
+  });
+  await runControlAction(h.deps, { action: "screen", payload: {}, sessionId: SESSION });
+  const second = await runControlAction(h.deps, { action: "screen", payload: {}, sessionId: SESSION });
+
+  assert.equal(second.status, 429);
+  assert.equal(started, 1, "the second request never reached the scanner");
+  assert.match(String(second.body["error"]), /once every 10 minutes/);
+  h.store.close();
+});
+
+test("a screening already in flight is refused rather than stacked", async () => {
+  resetScreeningCooldown();
+  const h = harness({ startScreening: () => ({ started: false, reason: "a screening is already running" }) });
+  const r = await runControlAction(h.deps, { action: "screen", payload: {}, sessionId: SESSION });
+  assert.equal(r.status, 409);
+  assert.match(String(r.body["error"]), /already running/);
+  h.store.close();
+});
+
+test("the screening route does not exist on a server that cannot scan", async () => {
+  resetScreeningCooldown();
+  const h = harness();
+  const r = await runControlAction(h.deps, { action: "screen", payload: {}, sessionId: SESSION });
+  assert.equal(r.status, 404);
+  h.store.close();
 });

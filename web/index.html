@@ -132,92 +132,13 @@
 
         <!-- Candidates: the latest PERSISTED scan, never a fresh one. Read-only;
            nothing here places, cancels or rotates anything. -->
-        <section class="card tool-card candidates-card" aria-labelledby="candidates-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">Last scan</p>
-              <h2 id="candidates-title" class="section-title">Candidates</h2>
-            </div>
-            <p id="candidates-age" class="section-meta"></p>
-          </div>
-          <ol id="candidates" class="rows"></ol>
-          <p id="candidates-empty" class="empty">
-            No scan snapshot yet. Run <code>npm run scan</code>; this panel shows what it recorded.
-          </p>
-          <p class="control-note">
-            Ranked by the scanner&rsquo;s own score. This panel never scans and never trades &mdash; switching
-            symbol is a rotation, which flattens the current grid.
-          </p>
-        </section>
 
         <!-- A calculator, not a control. Balance is typed in because 20.2/20.6
            keep it manual; nothing here reads an account or writes config. -->
-        <section class="card tool-card sizing-card" aria-labelledby="sizing-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">Manual input</p>
-              <h2 id="sizing-title" class="section-title">Sizing</h2>
-            </div>
-          </div>
-          <form id="sizing-form" class="config">
-            <div class="config-grid">
-              <label class="field">
-                <span class="field-label">Balance</span>
-                <input
-                  id="sizing-balance"
-                  class="field-input"
-                  type="text"
-                  inputmode="decimal"
-                  name="balance"
-                />
-              </label>
-              <label class="field">
-                <span class="field-label">Risk %</span>
-                <input
-                  id="sizing-risk"
-                  class="field-input"
-                  type="text"
-                  inputmode="decimal"
-                  name="riskPct"
-                  value="100"
-                />
-              </label>
-              <label class="field">
-                <span class="field-label">Grid levels</span>
-                <input
-                  id="sizing-grids"
-                  class="field-input"
-                  type="text"
-                  inputmode="numeric"
-                  name="numGrids"
-                  value="10"
-                />
-              </label>
-            </div>
-            <button class="button" type="submit">Work it out</button>
-          </form>
-          <pre id="sizing-out" class="report" hidden></pre>
-          <p class="control-note">
-            Suggests numbers and says what would break. It never edits the config &mdash; type the result into
-            Staged changes yourself.
-          </p>
-        </section>
 
         <!-- The same artifact `npm run report` prints, from the database only.
            No network: the daily ledger stays CLI-only because it fetches
            klines, and this renders inside the process holding live orders. -->
-        <section class="card tool-card report-card" aria-labelledby="report-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">From the ledger</p>
-              <h2 id="report-title" class="section-title">Report</h2>
-            </div>
-            <button id="report-toggle" class="button button-quiet" type="button" aria-expanded="false">
-              Show
-            </button>
-          </div>
-          <pre id="report" class="report" hidden></pre>
-        </section>
 
         <div class="stream-pair">
           <section class="card fills-card" aria-labelledby="fills-title">
@@ -244,29 +165,15 @@
         </div>
 
         <!-- Controls last: reachable, never the first thing a thumb lands on. -->
-        <section class="card controls overview-controls" aria-labelledby="controls-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">Intervene</p>
-              <h2 id="controls-title" class="section-title">Controls</h2>
-            </div>
-          </div>
-
-          <div class="control-row">
-            <button id="restart" class="button" type="button">Restart the engine</button>
-            <button id="stop" class="button" type="button">Stop the engine</button>
-          </div>
-          <p class="control-note">
-            Restarting applies staged config changes and comes back on its own. Stopping stays down until you
-            start it from the host. Both leave resting orders on the exchange.
-          </p>
-        </section>
       </section>
 
-      <section id="config-panel" class="route-panel" aria-labelledby="config-title" hidden>
-        <section class="card controls">
-          <div class="section-head">
-            <h1 id="config-title" class="section-title">Configuration</h1>
+      <section id="config-panel" class="route-panel config-panel" aria-labelledby="config-title" hidden>
+        <section class="card controls config-settings-card">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Running engine</p>
+              <h1 id="config-title" class="section-title">Configuration</h1>
+            </div>
             <p id="config-snapshot-age" class="section-meta"></p>
           </div>
           <p id="staged-banner" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
@@ -319,7 +226,7 @@
           <p id="geometry-restart-summary" class="control-note"></p>
         </section>
 
-        <section class="card" aria-labelledby="refused-title">
+        <section class="card config-refused-card" aria-labelledby="refused-title">
           <h2 id="refused-title" class="section-title">Not remotely editable</h2>
           <dl id="refused-config" class="config-read-list">
             <div data-refused-key="useTestnet">
@@ -341,16 +248,120 @@
           </dl>
         </section>
 
-        <section class="card" aria-labelledby="readonly-title">
+        <section class="card config-readonly-card" aria-labelledby="readonly-title">
           <h2 id="readonly-title" class="section-title">Read-only settings</h2>
           <dl id="readonly-config" class="config-read-list"></dl>
+        </section>
+        <section class="card controls overview-controls" aria-labelledby="controls-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Intervene</p>
+              <h2 id="controls-title" class="section-title">Controls</h2>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <button id="restart" class="button" type="button">Restart the engine</button>
+            <button id="stop" class="button" type="button">Stop the engine</button>
+          </div>
+          <p class="control-note">
+            Restarting applies staged config changes and comes back on its own. Stopping stays down until you
+            start it from the host. Both leave resting orders on the exchange.
+          </p>
+        </section>
+        <section class="card tool-card candidates-card" aria-labelledby="candidates-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Last scan</p>
+              <h2 id="candidates-title" class="section-title">Candidates</h2>
+            </div>
+            <p id="candidates-age" class="section-meta"></p>
+          </div>
+          <ol id="candidates" class="rows"></ol>
+          <p id="candidates-empty" class="empty">
+            No scan snapshot yet. Run a screening to rank the universe.
+          </p>
+          <div class="control-row">
+            <button id="screen" class="button" type="button">Run screening</button>
+            <p id="screen-status" class="control-note" role="status" aria-live="polite"></p>
+          </div>
+          <p class="control-note">
+            Screening reads the market only &mdash; it ranks the universe and records the result. It never
+            places, cancels or moves an order. Switching symbol is a rotation, which flattens the current
+            grid, and stays a separate deliberate action.
+          </p>
+        </section>
+        <section class="card tool-card sizing-card" aria-labelledby="sizing-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Manual input</p>
+              <h2 id="sizing-title" class="section-title">Sizing</h2>
+            </div>
+          </div>
+          <form id="sizing-form" class="config">
+            <div class="config-grid">
+              <label class="field">
+                <span class="field-label">Balance</span>
+                <input
+                  id="sizing-balance"
+                  class="field-input"
+                  type="text"
+                  inputmode="decimal"
+                  name="balance"
+                />
+              </label>
+              <label class="field">
+                <span class="field-label">Risk %</span>
+                <input
+                  id="sizing-risk"
+                  class="field-input"
+                  type="text"
+                  inputmode="decimal"
+                  name="riskPct"
+                  value="100"
+                />
+              </label>
+              <label class="field">
+                <span class="field-label">Grid levels</span>
+                <input
+                  id="sizing-grids"
+                  class="field-input"
+                  type="text"
+                  inputmode="numeric"
+                  name="numGrids"
+                  value="10"
+                />
+              </label>
+            </div>
+            <button class="button" type="submit">Work it out</button>
+          </form>
+          <pre id="sizing-out" class="report" hidden></pre>
+          <p class="control-note">
+            Suggests numbers and says what would break. It never edits the config &mdash; type the result into
+            Staged changes yourself.
+          </p>
+        </section>
+        <section class="card tool-card report-card" aria-labelledby="report-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">From the ledger</p>
+              <h2 id="report-title" class="section-title">Report</h2>
+            </div>
+            <button id="report-toggle" class="button button-quiet" type="button" aria-expanded="false">
+              Show
+            </button>
+          </div>
+          <pre id="report" class="report" hidden></pre>
         </section>
       </section>
 
       <section id="credentials-panel" class="route-panel" aria-labelledby="credentials-title" hidden>
         <section class="card" aria-describedby="credentials-note">
-          <div class="section-head">
-            <h1 id="credentials-title" class="section-title">Credentials</h1>
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Exchange check</p>
+              <h1 id="credentials-title" class="section-title">Credentials</h1>
+            </div>
             <p id="credentials-age" class="section-meta">snapshot unknown</p>
           </div>
           <p id="credentials-source" class="credential-source">.env · mode unknown</p>
@@ -384,8 +395,11 @@
 
       <section id="logs-panel" class="route-panel" aria-labelledby="logs-title" hidden>
         <section class="card controls">
-          <div class="section-head">
-            <h1 id="logs-title" class="section-title">Event log</h1>
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Persisted history</p>
+              <h1 id="logs-title" class="section-title">Event log</h1>
+            </div>
             <p id="logs-count" class="section-meta"></p>
           </div>
           <div class="logs-tools">

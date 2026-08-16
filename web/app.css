@@ -108,17 +108,11 @@ body {
   margin: 0;
 }
 
-.section-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 0.85rem;
-}
-
-/* Overview cards share one quiet label hierarchy. The eyebrow carries rank;
-   the title names the operator-facing object and the rule ends the chrome. */
-.overview-panel .card-head {
+/* One label hierarchy for every card on every tab. The eyebrow says where the
+   value comes from, the title names the operator-facing object, and the rule
+   ends the chrome. Scoping this to a single panel was what made the other tabs
+   look unfinished once cards moved between them. */
+.card-head {
   display: flex;
   align-items: end;
   justify-content: space-between;
@@ -143,14 +137,15 @@ body {
   text-transform: uppercase;
 }
 
-.overview-panel .section-title {
+.card .section-title {
   color: var(--text-dim);
   font-size: 0.8rem;
   letter-spacing: 0.01em;
   text-transform: none;
 }
 
-.overview-panel .tool-card .section-title {
+/* Tools are consulted, not watched: same chrome, quieter voice. */
+.tool-card .section-title {
   color: var(--text-faint);
   font-weight: 500;
 }
@@ -1151,15 +1146,41 @@ body {
    zoomed viewport retains the mobile source-order flow instead of squeezing
    operational panes into a dashboard-shaped keyhole. */
 @media (min-width: 64rem) and (min-height: 42rem) {
+  /* Overview answers one question — is the bot fine — so it holds only the
+     live view: the rail, today's result, and the two streams. Everything an
+     operator ACTS with moved to Config, beside the settings it acts on. */
   .overview-panel {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     grid-template-areas:
       "ladder ladder ladder result result result"
-      "ladder ladder ladder streams streams streams"
+      "ladder ladder ladder streams streams streams";
+    align-items: stretch;
+  }
+
+  /* Config is a working surface, not a dashboard: settings first at full
+     width, then the controls, then the three tools side by side. */
+  .config-panel {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-areas:
+      "settings settings settings settings settings settings"
+      "refused refused refused readonly readonly readonly"
       "controls controls controls controls controls controls"
       "candidates candidates sizing sizing report report";
-    align-items: stretch;
+    align-items: start;
+  }
+
+  .config-settings-card {
+    grid-area: settings;
+  }
+
+  .config-refused-card {
+    grid-area: refused;
+  }
+
+  .config-readonly-card {
+    grid-area: readonly;
   }
 
   .ladder-panel {

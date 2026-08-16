@@ -42,6 +42,7 @@ const CONTROL_ROUTES: Readonly<Record<string, ControlAction>> = Object.freeze({
   "/api/control/stop": "stop",
   "/api/control/restart": "restart",
   "/api/control/rotate": "rotate",
+  "/api/control/screen": "screen",
 });
 
 /** 21.3a: reject oversized bodies BEFORE parsing. Every request this server

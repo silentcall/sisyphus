@@ -183,9 +183,30 @@ export function webConfigPayload(
 }
 
 /** Actions that require the server-side second confirmation (21.3a). */
-export type ControlAction = "config" | "kill" | "stop" | "restart" | "rotate";
+export type ControlAction = "config" | "kill" | "stop" | "restart" | "rotate" | "screen";
 
 export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = ["config", "kill", "stop", "restart", "rotate"];
+
+/**
+ * Screening is read-only against the market: it ranks the universe and records
+ * the result. It places, cancels and moves nothing, so it does not carry the
+ * two-step confirmation the destructive actions do.
+ *
+ * It is still the one action a browser can take that spends exchange weight, so
+ * it gets its own cooldown on top of the per-session action cap. Autopilot
+ * already scans on its own interval; this exists so an operator does not have to
+ * wait hours to see a fresh ranking, not so the universe can be polled.
+ */
+export const SCREEN_COOLDOWN_MS = 10 * 60_000;
+
+/** Module-scoped so the cooldown survives across sessions: it protects the
+ *  exchange weight budget, not one operator's patience. */
+let lastScreeningAt = 0;
+
+/** Test seam: the cooldown is process state, not per-instance state. */
+export function resetScreeningCooldown(): void {
+  lastScreeningAt = 0;
+}
 
 /** 21.3a: a valid session is still capped on how often it can act. */
 export const MAX_ACTIONS = 10;
@@ -455,6 +476,14 @@ export interface ControlDeps {
   writeConfig?: (json: string) => void;
   /** Refreshes the in-memory staged snapshot from the value just written. */
   onConfigWritten?: (raw: Record<string, unknown>) => void;
+  /**
+   * Start a market screening in the BACKGROUND and return immediately.
+   *
+   * The handler must never await this: a scan walks the whole universe, and the
+   * request that triggered it shares an event loop with the engine placing
+   * orders. Absent = the route does not exist.
+   */
+  startScreening?: () => { started: boolean; reason?: string };
   configPath?: string;
   /** The running config: alert context, and the risk ceilings a remote patch may not raise. */
   config: Pick<GridBotConfig, "symbol" | "useTestnet"> & Partial<Pick<GridBotConfig, RiskCeilingKey>>;
@@ -577,6 +606,10 @@ export async function runControlAction(
         "if the config cannot start, the supervisor keeps retrying it — check the logs",
       ];
       break;
+    case "screen": {
+      summary = ["screen the universe and record the ranking (reads the market; places no orders)"];
+      break;
+    }
     case "rotate": {
       const to = typeof payload["toSymbol"] === "string" ? payload["toSymbol"] : "";
       const kind = payload["kind"] === "rerange" ? "rerange" : "rotate";
@@ -679,6 +712,29 @@ export async function runControlAction(
         // tells the supervisor to bring the process back.
         afterResponse: () => deps.restart("restart requested (web UI)"),
       };
+    case "screen": {
+      if (deps.startScreening === undefined) return { status: 404, body: { error: "not found" } };
+      const since = now - lastScreeningAt;
+      if (lastScreeningAt > 0 && since < SCREEN_COOLDOWN_MS) {
+        const retryAfterSec = Math.ceil((SCREEN_COOLDOWN_MS - since) / 1000);
+        return {
+          status: 429,
+          body: {
+            error: `screening ran ${Math.round(since / 60_000)} min ago; it walks the whole universe, ` +
+              "so it is limited to once every 10 minutes",
+            retryAfterSec,
+          },
+        };
+      }
+      const outcome = deps.startScreening();
+      if (!outcome.started) {
+        return { status: 409, body: { error: outcome.reason ?? "screening is already running" } };
+      }
+      lastScreeningAt = now;
+      deps.store.addEvent("web-control", "screening started from the control page", now);
+      announce(deps, "screening started — the candidates panel updates when it finishes");
+      return { status: 202, body: { ok: true, started: true } };
+    }
     case "rotate": {
       const kind = payload["kind"] === "rerange" ? "rerange" : "rotate";
       const to = kind === "rerange" ? deps.config.symbol : String(payload["toSymbol"]);
