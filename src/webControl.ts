@@ -338,7 +338,32 @@ export interface ConfigPatchContext {
   store: Pick<GridStore, "openOrders" | "pendingPairs">;
   currentPrice: number;
   rangeMarginViolation: (config: GridBotConfig, price: number) => string | null;
+  /**
+   * The limits the RUNNING process started with — not the file's, which a
+   * previous staged edit may already have loosened.
+   */
+  runningLimits?: Pick<GridBotConfig, RiskCeilingKey>;
 }
+
+/**
+ * Keys where a LARGER number means more money at risk.
+ *
+ * Remote control may tighten these and never loosen them. Config writes are
+ * staged rather than applied live, which looks like containment until you
+ * notice that `restart` is also a remote action: a stolen session could raise
+ * the loss limits, restart into them, and leave the bot deploying capital with
+ * every brake reading as satisfied. Loosening therefore requires local file
+ * access plus an operator-initiated restart — the same boundary that already
+ * protects `useTestnet`.
+ */
+export const RISK_CEILING_KEYS = Object.freeze([
+  "maxDailyLossQuote",
+  "maxUnrealizedLossQuote",
+  "totalQuoteCapital",
+  "quotePerOrder",
+] as const);
+
+export type RiskCeilingKey = (typeof RISK_CEILING_KEYS)[number];
 
 /**
  * Validate a patch against the CURRENT config without writing anything. Used
@@ -371,6 +396,22 @@ export function validateConfigPatch(
     if (e instanceof ConfigError)
       return { ok: false, errors: [...e.errors], changes: [], restartRequired: true };
     throw e;
+  }
+
+  if (context.runningLimits) {
+    const loosened: string[] = [];
+    for (const key of RISK_CEILING_KEYS) {
+      if (!Object.hasOwn(patch, key)) continue;
+      const running = context.runningLimits[key];
+      const next = nextConfig[key];
+      if (typeof running === "number" && next > running) {
+        loosened.push(
+          `${key} may not be raised remotely (${running} -> ${next}) — remote control can tighten risk, ` +
+            "never loosen it; edit gridbot.config.json on the host and restart there",
+        );
+      }
+    }
+    if (loosened.length > 0) return { ok: false, errors: loosened, changes: [], restartRequired: true };
   }
 
   const changesGeometry = keys.some((key) => (GEOMETRY_KEYS as readonly string[]).includes(key));
@@ -415,8 +456,8 @@ export interface ControlDeps {
   /** Refreshes the in-memory staged snapshot from the value just written. */
   onConfigWritten?: (raw: Record<string, unknown>) => void;
   configPath?: string;
-  /** The running config, for alert context. */
-  config: Pick<GridBotConfig, "symbol" | "useTestnet">;
+  /** The running config: alert context, and the risk ceilings a remote patch may not raise. */
+  config: Pick<GridBotConfig, "symbol" | "useTestnet"> & Partial<Pick<GridBotConfig, RiskCeilingKey>>;
   /** Current lifecycle phase. Config writes are safe only while settled. */
   phase: () => ControlPhase;
   /** Last live midpoint, used to prevent staging a range startup would reject. */
@@ -502,6 +543,10 @@ export async function runControlAction(
   // validation gate, so an invalid change is rejected before any token exists.
   let summary: string[];
   let confirmationFingerprint: string | undefined;
+  const runningLimits = RISK_CEILING_KEYS.every((key) => typeof deps.config[key] === "number")
+    ? (deps.config as Pick<GridBotConfig, RiskCeilingKey>)
+    : undefined;
+
   switch (action) {
     case "config": {
       const currentRaw = deps.readRawConfig();
@@ -509,6 +554,7 @@ export async function runControlAction(
         store: deps.store,
         currentPrice: deps.currentPrice(),
         rangeMarginViolation: deps.rangeMarginViolation,
+        ...(runningLimits ? { runningLimits } : {}),
       });
       if (!patchResult.ok)
         return { status: 400, body: { error: "invalid config", errors: patchResult.errors } };
@@ -579,6 +625,7 @@ export async function runControlAction(
         store: deps.store,
         currentPrice: deps.currentPrice(),
         rangeMarginViolation: deps.rangeMarginViolation,
+        ...(runningLimits ? { runningLimits } : {}),
       });
       let commitFingerprint: string | null = null;
       try {

@@ -594,3 +594,65 @@ test("the limiter prunes idle sessions", () => {
   l.prune(NOW + ACTION_WINDOW_MS + 1);
   for (let i = 0; i < MAX_ACTIONS; i++) assert.ok(l.allow(SESSION, NOW + ACTION_WINDOW_MS + 2));
 });
+
+// ---- remote control may tighten risk, never loosen it ----------------------
+//
+// Staging a config change looks contained because it needs a restart — but
+// `restart` is a remote action too. Without this rule a stolen session could
+// raise the loss limits, restart into them, and leave every brake reading as
+// satisfied while the bot deploys capital it was never authorized to risk.
+
+const RUNNING_LIMITS = {
+  maxDailyLossQuote: 25,
+  maxUnrealizedLossQuote: 30,
+  totalQuoteCapital: 120,
+  quotePerOrder: 12,
+};
+
+test("a remote patch cannot raise a risk limit above what the process is running", () => {
+  for (const [key, raised] of [
+    ["maxDailyLossQuote", 1_000_000],
+    ["maxUnrealizedLossQuote", 1_000_000],
+    ["totalQuoteCapital", 1_000_000],
+  ] as const) {
+    const r = validateConfigPatch(
+      BASE_RAW,
+      { [key]: raised },
+      patchContext({ runningLimits: RUNNING_LIMITS }),
+    );
+    assert.equal(r.ok, false, `${key} was allowed to rise`);
+    assert.match(r.errors[0]!, /may not be raised remotely/);
+    assert.match(r.errors[0]!, /edit gridbot\.config\.json on the host and restart there/);
+  }
+});
+
+test("tightening a risk limit remotely is allowed — safety must always be reachable", () => {
+  // Tighten order size alongside capital: startup's own cap (numGrids x
+  // quotePerOrder <= totalQuoteCapital) still applies, and this rule must not
+  // be mistaken for a way around it.
+  const tightened = validateConfigPatch(
+    BASE_RAW,
+    { maxDailyLossQuote: 5, totalQuoteCapital: 60, quotePerOrder: 6 },
+    patchContext({ runningLimits: RUNNING_LIMITS }),
+  );
+  assert.ok(tightened.ok, tightened.errors.join(", "));
+  const unchanged = validateConfigPatch(
+    BASE_RAW,
+    { maxDailyLossQuote: 25 },
+    patchContext({ runningLimits: RUNNING_LIMITS }),
+  );
+  assert.ok(unchanged.ok, unchanged.errors.join(", "));
+});
+
+test("the ceiling is the RUNNING value, not the file a previous staged edit already raised", () => {
+  // The attack is two steps: stage a raise, then restart into it. Comparing the
+  // patch against the file would let step one through and only notice later.
+  const alreadyRaisedFile = { ...BASE_RAW, maxDailyLossQuote: 900_000 };
+  const r = validateConfigPatch(
+    alreadyRaisedFile,
+    { maxDailyLossQuote: 950_000 },
+    patchContext({ runningLimits: RUNNING_LIMITS }),
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.errors[0]!, /25 -> 950000/);
+});
