@@ -21,7 +21,7 @@ import {
 } from "./rotate.js";
 import { GridStore, type OrderRow } from "./state.js";
 import type { ExchangeOrder, ReconcileReport } from "./reconcile.js";
-import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
+import { parseSymbolFilters, subtractBaseQuantities, type SymbolFilters } from "./exchangeFilters.js";
 
 const HOUR = 3_600_000;
 
@@ -796,6 +796,41 @@ test("maker disposal converts an unsellable sub-step remainder into tracked DUST
   assert.equal(dust.length, 1);
   assert.equal(dust[0]!.kind, "DUST");
   assert.equal(Number(dust[0]!.qty), 0.005);
+  store.close();
+});
+
+test("sub-step dust below 1e-6 is persisted as a parseable decimal, not \"1e-7\"", async () => {
+  // A step this fine makes the sub-step remainder small enough that
+  // String(number) switches to exponential notation — which toUnits rejects,
+  // so the row would throw on every later read.
+  const fine: SymbolFilters = parseSymbolFilters({
+    symbol: "AVAXUSDT",
+    baseAsset: "AVAX",
+    quoteAsset: "USDT",
+    filters: [
+      { filterType: "PRICE_FILTER", minPrice: "0.001", maxPrice: "1000000", tickSize: "0.001" },
+      { filterType: "LOT_SIZE", minQty: "0.000001", maxQty: "9000", stepSize: "0.000001" },
+      { filterType: "NOTIONAL", minNotional: "5.00" },
+    ],
+  });
+  const store = freshStore();
+  const ops = fakeOps(20);
+  ops.queryOrder = async (_symbol, clientOrderId) => ({
+    status: "FILLED",
+    executedQty: store.getDisposal(clientOrderId)?.qty ?? "0",
+  });
+
+  await disposeInventoryCore("AVAXUSDT", "1.0000001", fine, ops, () => {}, {
+    store,
+    planId: "fine-dust-plan",
+  });
+
+  const dust = store.inventoryAdjustments("AVAXUSDT");
+  assert.equal(dust.length, 1);
+  assert.equal(dust[0]!.qty, "0.0000001");
+  assert.ok(!dust[0]!.qty.includes("e"), "exponential notation would be unparseable on read back");
+  // The stored value must survive a round trip through the decimal helpers.
+  assert.equal(subtractBaseQuantities(dust[0]!.qty, "0"), "0.0000001");
   store.close();
 });
 

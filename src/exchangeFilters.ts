@@ -76,6 +76,17 @@ function canonicalFromUnits(u: bigint): string {
   return end === 0 ? "0" : fixed.slice(0, end);
 }
 
+/**
+ * Canonical storage-safe decimal for a base quantity. Use this instead of
+ * `String(someNumber)` anywhere the result is persisted or fed back into these
+ * helpers: JavaScript renders any magnitude below 1e-6 in exponential notation
+ * ("1e-7"), which `toUnits` rejects outright, so a dust-sized quantity written
+ * with `String` throws the next time it is parsed.
+ */
+export function canonicalBaseQuantity(value: number | string): string {
+  return canonicalFromUnits(toUnits(value));
+}
+
 /** Exact addition for persisted base-quantity decompositions. */
 export function addBaseQuantities(a: number | string, b: number | string): string {
   return canonicalFromUnits(toUnits(a) + toUnits(b));

@@ -19,6 +19,8 @@ import { createInterface } from "node:readline/promises";
 import { loadConfigFile, loadCredentials, writeFileAtomic, type GridBotConfig } from "./config.js";
 import { BinanceRest, BinanceApiError, isWouldMatchError } from "./binanceRest.js";
 import {
+  addBaseQuantities,
+  canonicalBaseQuantity,
   decimalsEqual,
   floorToStep,
   parseSymbolFilters,
@@ -281,7 +283,8 @@ export async function disposeInventoryCore(
   durability?: { store: GridStore; planId: string },
 ): Promise<void> {
   const now = ops.nowFn ?? Date.now;
-  const target = Number(floorToStep(qty, filters.stepSize));
+  const targetStr = floorToStep(qty, filters.stepSize);
+  const target = Number(targetStr);
   const trackDust = (dustQty: number, reason: "sub-step" | "below-min-notional"): void => {
     if (!durability || !(dustQty > 0)) return;
     const note = `rotation ${durability.planId} disposal ${reason} remainder`;
@@ -289,13 +292,15 @@ export async function disposeInventoryCore(
     durability.store.recordInventoryAdjustment({
       symbol,
       kind: "DUST",
-      qty: String(dustQty),
+      // Dust is by definition sub-step, so it is exactly the magnitude that
+      // `String` would render as "1e-7" and make unparseable on read back.
+      qty: canonicalBaseQuantity(dustQty),
       costBasisQuote: 0,
       note,
       now: now(),
     });
   };
-  trackDust(Number(subtractBaseQuantities(qty, String(target))), "sub-step");
+  trackDust(Number(subtractBaseQuantities(qty, targetStr)), "sub-step");
   let totalExecuted = durability
     ? durability.store
         .disposalsForPlan(durability.planId)
@@ -355,7 +360,9 @@ export async function disposeInventoryCore(
   }
 
   for (let attempt = 1; attempt <= 4; attempt++) {
-    const remaining = Number(floorToStep(target - totalExecuted, filters.stepSize));
+    // Math.max: floorToStep rejects a negative, which an over-executed
+    // disposal (a fill racing the executed-qty read) would otherwise hand it.
+    const remaining = Number(floorToStep(Math.max(0, target - totalExecuted), filters.stepSize));
     const bid = await ops.bidPrice(symbol);
     if (isDust(remaining, bid)) {
       if (remaining > 0) {
@@ -462,7 +469,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
       );
     }
     if (plan.disposeAuthorized && inventory.openSellQty > Number(plan.disposeQty)) {
-      plan = { ...plan, disposeQty: String(inventory.openSellQty) };
+      plan = { ...plan, disposeQty: canonicalBaseQuantity(inventory.openSellQty) };
       persist(store, state, plan);
     }
 
@@ -499,7 +506,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     if (missedSells.recorded > 0)
       out(`recorded ${missedSells.recorded} cycle(s) from sell fills that landed while the bot was down`);
     if (missedSells.strandedQty > 0) {
-      plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + missedSells.strandedQty) };
+      plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, missedSells.strandedQty) };
       out(
         `+${missedSells.strandedQty} base from a partially-filled sell canceled during flatten joins the disposal`,
       );
@@ -507,7 +514,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     const missedBuys = report.missedFills.filter((m) => m.side === "BUY");
     if (missedBuys.length > 0) {
       const extra = missedBuys.reduce((s, m) => s + Number(m.executedQty), 0);
-      plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + extra) };
+      plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, extra) };
       out(`buy fill(s) landed while the bot was down: +${extra} base joins the disposal`);
     }
     // A PENDING_PAIR is inventory the engine bought but never managed to place
@@ -520,7 +527,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     if (stranded.length > 0) {
       const extra = stranded.reduce((s, p) => s + Number(p.qty), 0);
       let trackedDust = 0;
-      plan = { ...plan, disposeQty: String(Number(plan.disposeQty) + extra) };
+      plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, extra) };
       for (const p of stranded) {
         const dustQty = Number(p.dustQty);
         if (dustQty > 0) {
@@ -931,7 +938,7 @@ async function main(): Promise<void> {
       toSymbol,
       lowerBound: range.lowerBound,
       upperBound: range.upperBound,
-      disposeQty: String(inventoryQty),
+      disposeQty: canonicalBaseQuantity(inventoryQty),
       disposeAuthorized: dispose,
       scanTs: store.latestScanRows()[0]?.ts ?? Date.now(),
       createdAt: Date.now(),

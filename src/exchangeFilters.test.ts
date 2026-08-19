@@ -11,6 +11,7 @@ import {
   decimalsOf,
   FilterError,
   sellableBuyObligation,
+  canonicalBaseQuantity,
 } from "./exchangeFilters.js";
 
 // Realistic BTCUSDT entry from GET /api/v3/exchangeInfo (fields we care about).
@@ -63,6 +64,22 @@ test("missing filters are named in the error", () => {
     () => parseSymbolFilters(info),
     (e: unknown) => e instanceof FilterError && e.message.includes("LOT_SIZE"),
   );
+});
+
+test("canonicalBaseQuantity renders dust that String() would make unparseable", () => {
+  // The hazard being closed: JS switches to exponential notation below 1e-6,
+  // and every decimal helper here rejects that spelling outright.
+  assert.equal(String(1e-7), "1e-7");
+  assert.throws(() => floorToStep(String(1e-7), "0.00000001"), FilterError);
+
+  assert.equal(canonicalBaseQuantity(1e-7), "0.0000001");
+  assert.equal(canonicalBaseQuantity(0.00000001), "0.00000001");
+  assert.equal(canonicalBaseQuantity(0), "0");
+  assert.equal(canonicalBaseQuantity("12.34600000"), "12.346", "trailing zeroes are presentation");
+  assert.equal(floorToStep(canonicalBaseQuantity(1e-7), "0.00000001"), "0.00000010");
+  // Below the fixed-point scale there is nothing left to represent; it must
+  // round to zero rather than emit a spelling nothing can read.
+  assert.equal(canonicalBaseQuantity(1e-15), "0");
 });
 
 test("decimalsOf reads significant decimals from filter strings", () => {
