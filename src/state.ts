@@ -2565,6 +2565,14 @@ export class GridStore {
     );
   }
 
+  countWebSessionIps(hashedId: string): number {
+    return (
+      this.#db
+        .prepare(`SELECT COUNT(*) AS n FROM web_session_ips WHERE sessionId = ?`)
+        .get(hashedId) as { n: number }
+    ).n;
+  }
+
   addWebSessionIp(hashedId: string, ip: string, nowMs: number): void {
     this.#db
       .prepare(`INSERT OR IGNORE INTO web_session_ips (sessionId, ip, firstSeenAt) VALUES (?, ?, ?)`)

@@ -20,6 +20,7 @@ import {
   CSRF_HEADER_VALUE,
   LOCKOUT_MS,
   MAX_FAILED_ATTEMPTS,
+  MAX_SESSION_IPS,
   MIN_TOKEN_DISTINCT_CHARS,
   MIN_TOKEN_LENGTH,
   SESSION_COOKIE,
@@ -350,6 +351,32 @@ test("a dual-homed session alerts once per address instead of on every IP flip",
   assert.equal(
     store.eventsByKind("web-auth", 100).filter((e) => e.message.includes("session IP changed")).length,
     1,
+  );
+});
+
+test("a roaming session stops costing a row and an alert per request at the cap", async () => {
+  const { auth: a, store, sent } = auth();
+  const r = await a.login(TOKEN, "203.0.113.7");
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  const cookie = `${SESSION_COOKIE}=${r.sessionId}`;
+
+  // Login already recorded one address, so MAX_SESSION_IPS - 1 more are
+  // reported individually; every address after that is silent.
+  for (let i = 0; i < 200; i++) assert.ok(a.authenticate(cookie, `198.51.100.${i}`));
+
+  const rows = store.countWebSessionIps(sha256Hex(r.sessionId));
+  assert.equal(rows, MAX_SESSION_IPS, "the per-session IP history is bounded");
+  const changeAlerts = sent.filter((s) => s.includes("session IP changed")).length;
+  assert.equal(changeAlerts, MAX_SESSION_IPS - 1);
+  assert.equal(
+    sent.filter((s) => s.includes("further address changes will NOT be alerted")).length,
+    1,
+    "the operator is told once that reporting has stopped",
+  );
+  assert.equal(
+    store.eventsByKind("web-auth", 500).filter((e) => e.message.includes("session IP changed")).length,
+    MAX_SESSION_IPS - 1,
   );
 });
 

@@ -39,6 +39,11 @@ export const LOCKOUT_MS = 15 * 60 * 1000;
 /** Failures older than this stop counting toward the lockout. */
 export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 
+/** Distinct addresses one session records before it stops writing and alerting
+ *  per new address. Roaming between a handful is normal (happy-eyeballs,
+ *  LAN/Tailscale, a phone changing networks); unbounded roaming is not. */
+export const MAX_SESSION_IPS = 8;
+
 /** `openssl rand -hex 32` is 64 characters. Anything shorter than this is a
  *  passphrase someone typed, and this endpoint is reachable from the
  *  internet — refuse it at startup rather than discover it in an incident. */
@@ -402,13 +407,35 @@ export class WebAuth {
       // A session may legitimately alternate between multiple addresses
       // (IPv4/IPv6 happy-eyeballs, LAN/Tailscale). Alert once for each newly
       // observed address instead of once for every transition between them.
-      this.#store.addWebSessionIp(hashedId, requestIp, now);
-      this.#store.updateWebSessionIp(hashedId, requestIp);
-      this.#store.addEvent("web-auth", `session IP changed from ${row.ip} to ${requestIp}`, now);
-      this.#alertQuietly(
-        `web UI: session IP changed from ${row.ip} to ${requestIp} at ${new Date(now).toISOString()} — ` +
-          "if this was not you, rotate WEB_CONTROL_TOKEN and revoke web sessions now.",
-      );
+      //
+      // Bounded, because "newly observed" is attacker- and churn-controlled:
+      // rotating IPv6 privacy addresses, mobile CGNAT, or a client that can
+      // influence the address we derive would otherwise write a row, an event
+      // and a Telegram alert on EVERY request, without limit. Past the cap the
+      // session keeps working (the operator must not be locked out of their
+      // own bot) but stops costing a write and an alert per request.
+      const known = this.#store.countWebSessionIps(hashedId);
+      if (known < MAX_SESSION_IPS) {
+        this.#store.addWebSessionIp(hashedId, requestIp, now);
+        this.#store.updateWebSessionIp(hashedId, requestIp);
+        this.#store.addEvent("web-auth", `session IP changed from ${row.ip} to ${requestIp}`, now);
+        this.#alertQuietly(
+          `web UI: session IP changed from ${row.ip} to ${requestIp} at ${new Date(now).toISOString()} — ` +
+            "if this was not you, rotate WEB_CONTROL_TOKEN and revoke web sessions now.",
+        );
+        if (known + 1 === MAX_SESSION_IPS) {
+          this.#store.addEvent(
+            "web-auth",
+            `session has now been seen from ${MAX_SESSION_IPS} addresses; further changes will not be reported individually`,
+            now,
+          );
+          this.#alertQuietly(
+            `web UI: this session has been seen from ${MAX_SESSION_IPS} different addresses — ` +
+              "further address changes will NOT be alerted. If this was not you, rotate " +
+              "WEB_CONTROL_TOKEN and revoke web sessions now.",
+          );
+        }
+      }
     }
     this.#store.touchWebSession(hashedId, now);
     return { hashedId, ip: requestIp, createdAtMs: row.createdAt, lastSeenAtMs: now };
