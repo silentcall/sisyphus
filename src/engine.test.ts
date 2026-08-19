@@ -72,9 +72,13 @@ class TestGateway implements OrderGateway {
   queried: string[] = [];
   tradesQueried: number[] = [];
   queryResult: ExchangeOrder | null = null;
+  /** Per-order truth, for tests that need more than one order to differ. */
+  queryResults = new Map<string, ExchangeOrder>();
   tradesResult: ExchangeTrade[] = [];
   async queryOrder(_symbol: string, clientOrderId: string): Promise<ExchangeOrder | null> {
     this.queried.push(clientOrderId);
+    const specific = this.queryResults.get(clientOrderId);
+    if (specific) return specific;
     if (this.queryResult?.clientOrderId === clientOrderId) return this.queryResult;
     const placed = this.placed.find((order) => order.clientOrderId === clientOrderId);
     if (!placed) return null;
@@ -431,6 +435,128 @@ test("the stale partial-BUY safety net does not cancel while quarantined", async
   assert.equal(engine.quarantined, true);
   assert.deepEqual(gateway.canceled, []);
   assert.equal(store.getOrder("g1_B_L5_quarantine")?.status, "PARTIALLY_FILLED");
+  store.close();
+});
+
+test("several stale partial BUYs settle through ONE reconcile, not one per candidate", async () => {
+  let now = 1_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => now);
+  await engine.start(55499, 55501);
+  const buys = gateway.placed.filter((p) => p.side === "BUY");
+  assert.ok(buys.length >= 4, "need several open BUYs for the fan-out to be visible");
+  const stale = buys.slice(0, 2);
+  const bystanders = buys.slice(2).map((p) => p.clientOrderId);
+
+  let orderId = 700;
+  for (const buy of stale) {
+    orderId++;
+    await engine.onExecutionReport(
+      report({
+        clientOrderId: buy.clientOrderId,
+        orderId,
+        status: "PARTIALLY_FILLED",
+        executedQty: "0.00010",
+        cummulativeQuoteQty: "5.50",
+        lastExecutedQty: "0.00010",
+        lastExecutedPrice: buy.price,
+        commission: 0,
+      }),
+    );
+    // Exchange truth for the cancel: terminal, with the partial fill intact.
+    gateway.queryResults.set(buy.clientOrderId, {
+      clientOrderId: buy.clientOrderId,
+      orderId,
+      symbol: "BTCUSDT",
+      side: "BUY",
+      price: buy.price,
+      origQty: buy.qty,
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.50",
+      status: "CANCELED",
+    });
+  }
+  now += 2 * HOUR;
+  gateway.queried.length = 0;
+
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+
+  assert.equal(engine.quarantined, false);
+  for (const buy of stale) {
+    assert.ok(gateway.canceled.includes(buy.clientOrderId));
+    assert.equal(store.getOrder(buy.clientOrderId)?.status, "CANCELED");
+    assert.ok(store.getOrder(buy.clientOrderId)?.pairClientOrderId, "protective SELL still armed");
+  }
+
+  // The point of the fix: a second stale candidate must not re-drive the whole
+  // open ledger through reconcile. Every order is asked about exactly once.
+  const counts = new Map<string, number>();
+  for (const id of gateway.queried) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const repeated = [...counts].filter(([, n]) => n > 1);
+  assert.deepEqual(repeated, [], `queried more than once: ${JSON.stringify(repeated)}`);
+  for (const id of bystanders) {
+    assert.ok((counts.get(id) ?? 0) <= 1, `${id} was point-queried once per candidate`);
+  }
+  store.close();
+});
+
+test("quarantine latching mid-cleanup still settles the BUY already canceled", async () => {
+  let now = 1_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => now);
+  await engine.start(55499, 55501);
+  const buys = gateway.placed.filter((p) => p.side === "BUY");
+  const [first, second] = [buys[0]!, buys[1]!];
+
+  let orderId = 800;
+  for (const buy of [first, second]) {
+    orderId++;
+    await engine.onExecutionReport(
+      report({
+        clientOrderId: buy.clientOrderId,
+        orderId,
+        status: "PARTIALLY_FILLED",
+        executedQty: "0.00010",
+        cummulativeQuoteQty: "5.50",
+        lastExecutedQty: "0.00010",
+        lastExecutedPrice: buy.price,
+        commission: 0,
+      }),
+    );
+    gateway.queryResults.set(buy.clientOrderId, {
+      clientOrderId: buy.clientOrderId,
+      orderId,
+      symbol: "BTCUSDT",
+      side: "BUY",
+      price: buy.price,
+      origQty: buy.qty,
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.50",
+      status: "CANCELED",
+    });
+  }
+  now += 2 * HOUR;
+
+  // Quarantine latches synchronously the moment the FIRST cancel returns —
+  // after that order is gone from the exchange but before the ledger knows.
+  const realCancel = gateway.cancelOrder.bind(gateway);
+  let quarantineSettled: Promise<void> = Promise.resolve();
+  gateway.cancelOrder = async (symbol: string, clientOrderId: string) => {
+    const outcome = await realCancel(symbol, clientOrderId);
+    if (clientOrderId === first.clientOrderId) {
+      quarantineSettled = engine.quarantineNow("test: latched mid-cleanup");
+    }
+    return outcome;
+  };
+
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+
+  assert.equal(engine.quarantined, true);
+  assert.deepEqual(gateway.canceled, [first.clientOrderId], "the second candidate is not touched");
+  assert.equal(
+    store.getOrder(first.clientOrderId)?.status,
+    "CANCELED",
+    "the canceled order must not be left PARTIALLY_FILLED in the ledger",
+  );
+  await quarantineSettled; // its own settlement pass must finish before the DB closes
   store.close();
 });
 

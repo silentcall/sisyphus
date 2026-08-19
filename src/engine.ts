@@ -601,9 +601,21 @@ export class Engine {
       );
     });
 
+    if (candidates.length === 0) return;
+
+    // Cancel every candidate first, then settle them all through ONE
+    // reconcile. Reconciling per candidate re-point-queries the entire open
+    // ledger each time (candidates x open rows REST calls) to learn exchange
+    // truth that is identical for all of them. This mirrors the quarantine
+    // settlement path above: cancel, memoize each point query, reconcile once.
+    const queriedKnown = new Map<string, ExchangeOrder | null>();
     for (const row of candidates) {
-      // Quarantine can latch synchronously while earlier queued work awaits I/O.
-      if (this.#quarantined) return;
+      // Quarantine can latch synchronously while earlier queued work awaits
+      // I/O. Break rather than return: an order this call already cancelled
+      // must still be settled by this call's reconcile, or it is left canceled
+      // on the exchange and PARTIALLY_FILLED in the ledger, with the base it
+      // did acquire unprotected.
+      if (this.#quarantined) break;
       this.#partialBuyCancelAttemptAt.set(row.clientOrderId, now);
       try {
         const outcome = await this.#d.gateway.cancelOrder(row.symbol, row.clientOrderId);
@@ -617,59 +629,69 @@ export class Engine {
           `${row.clientOrderId}: stale partial BUY cancel outcome unknown (${(e as Error).message}); querying exchange truth`,
         );
       }
-
-      const queried = await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId);
-      const result = await reconcile(
-        this.#d.store,
-        {
-          openOrders: async () => (queried !== null && isOpenStatus(queried.status) ? [queried] : []),
-          queryOrder: async (clientOrderId) =>
-            clientOrderId === row.clientOrderId
-              ? queried
-              : this.#d.gateway.queryOrder(this.#d.config.symbol, clientOrderId),
-          tradesForOrder: (symbol, orderId) => this.#d.gateway.tradesForOrder(symbol, orderId),
-          ...(this.#d.gateway.accountBaseQty
-            ? { accountBaseQty: (baseAsset: string) => this.#d.gateway.accountBaseQty!(baseAsset) }
-            : {}),
-        },
-        {
-          filters: this.#d.filters,
-          gridLevels: this.levels,
-          environment: ledgerEnvironment(this.#d.config),
-          quoteAsset: this.#d.filters.quoteAsset,
-          feeRates: this.#feeRates,
-        },
+      queriedKnown.set(
+        row.clientOrderId,
+        await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId),
       );
-      this.#syncFeeIntegrityPause();
-      // NOT `!result.ok`. That is false whenever ANY open fatal fee gap or ANY
-      // pending deferred consequence exists anywhere in the ledger, and those
-      // are deliberately survivable states that pause buys and leave protective
-      // SELLs resting. Quarantining on them would let one unrelated deferred
-      // consequence turn a routine stale-BUY cleanup into a cancel-all of every
-      // open BUY. Quarantine belongs to conditions that mean the ledger and the
-      // exchange genuinely disagree.
-      const disagreements = [
-        ...result.unexplained,
-        ...result.unresolved,
-        ...result.inventoryDiscrepancies,
-      ];
-      if (disagreements.length > 0) {
-        void this.quarantineNow(
-          `stale partial BUY settlement failed for ${row.clientOrderId}: ${disagreements.join("; ")}`,
-        );
-        return;
-      }
-      for (const miss of result.missedFills) {
-        const settled = this.#d.store.getOrder(miss.clientOrderId);
-        if (!settled) continue;
-        this.#d.onEvent(
-          "reconcile",
-          `stale partial BUY settled as ${miss.finalStatus} at ${miss.executedQty}; arming protective SELL`,
-        );
-        await this.#afterFill(settled);
-      }
+    }
+    if (queriedKnown.size === 0) return;
+
+    const stillOpen = [...queriedKnown.values()].filter(
+      (o): o is ExchangeOrder => o !== null && isOpenStatus(o.status),
+    );
+    const result = await reconcile(
+      this.#d.store,
+      {
+        openOrders: async () => stillOpen,
+        queryOrder: async (clientOrderId) =>
+          queriedKnown.has(clientOrderId)
+            ? (queriedKnown.get(clientOrderId) ?? null)
+            : this.#d.gateway.queryOrder(this.#d.config.symbol, clientOrderId),
+        tradesForOrder: (symbol, orderId) => this.#d.gateway.tradesForOrder(symbol, orderId),
+        ...(this.#d.gateway.accountBaseQty
+          ? { accountBaseQty: (baseAsset: string) => this.#d.gateway.accountBaseQty!(baseAsset) }
+          : {}),
+      },
+      {
+        filters: this.#d.filters,
+        gridLevels: this.levels,
+        environment: ledgerEnvironment(this.#d.config),
+        quoteAsset: this.#d.filters.quoteAsset,
+        feeRates: this.#feeRates,
+      },
+    );
+    this.#syncFeeIntegrityPause();
+    // NOT `!result.ok`. That is false whenever ANY open fatal fee gap or ANY
+    // pending deferred consequence exists anywhere in the ledger, and those
+    // are deliberately survivable states that pause buys and leave protective
+    // SELLs resting. Quarantining on them would let one unrelated deferred
+    // consequence turn a routine stale-BUY cleanup into a cancel-all of every
+    // open BUY. Quarantine belongs to conditions that mean the ledger and the
+    // exchange genuinely disagree.
+    const disagreements = [
+      ...result.unexplained,
+      ...result.unresolved,
+      ...result.inventoryDiscrepancies,
+    ];
+    if (disagreements.length > 0) {
+      void this.quarantineNow(
+        `stale partial BUY settlement failed for ${[...queriedKnown.keys()].join(", ")}: ` +
+          disagreements.join("; "),
+      );
+      return;
+    }
+    for (const miss of result.missedFills) {
+      const settled = this.#d.store.getOrder(miss.clientOrderId);
+      if (!settled) continue;
+      this.#d.onEvent(
+        "reconcile",
+        `stale partial BUY settled as ${miss.finalStatus} at ${miss.executedQty}; arming protective SELL`,
+      );
+      await this.#afterFill(settled);
+    }
+    for (const [clientOrderId, queried] of queriedKnown) {
       if (!isOpenStatus(queried?.status ?? "")) {
-        this.#partialBuyCancelAttemptAt.delete(row.clientOrderId);
+        this.#partialBuyCancelAttemptAt.delete(clientOrderId);
       }
     }
   }
