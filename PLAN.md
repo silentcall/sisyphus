@@ -521,16 +521,17 @@ required migration is incomplete.
 quantity/PnL uncertainty**. The non-fatal third-asset unvalued case still
 creates its consequence immediately, marked unvalued.
 
-## Recorded, deliberately NOT in this batch
+## Recorded, deliberately NOT in this batch — CLOSED by Batch A
 
 **A `PARTIALLY_FILLED` open BUY has acquired base with no representation.**
-`engine.ts:401` gates the consequence on `terminal &&`, so base acquired by a
-still-open partial BUY is neither resting SELL, nor obligation, nor dust — a
-genuine violation of the invariant, and 1.1 residue rather than 1.2/1.4 scope.
+The consequence is gated on `terminal &&`, so base acquired by a still-open
+partial BUY was neither resting SELL, nor obligation, nor dust — a genuine
+violation of the invariant, and 1.1 residue rather than 1.2/1.4 scope.
 
-Passing this batch's acceptance tests therefore **does not** satisfy the live
-inventory invariant. Quarantine and import do not repair the ordinary runtime
-path that causes it. Decide it as its own item before live.
+Batch A closed it: `PARTIAL_BUY_MAX_REST_MS` (engine.ts) bounds how long a
+partial BUY may rest, then `#cancelStalePartialBuys` cancels the remainder so
+reconciliation makes the acquired base terminal and creates the obligation.
+The bound is policy, not config. Nothing here is outstanding.
 
 ## Standing gates for both commits
 
