@@ -551,3 +551,114 @@ Phase 1 → Phase 2 → live micro stabilises → Phase 3 → Phase 4.1/4.2 → 
 Merging all of Phase 4 as one batch would make the review gate ceremonial. The
 money path reaches live and stabilises before authenticated Binance permission
 probing or keyless engine architecture is added.
+
+---
+
+# Build batch: 4.5 — keyless paper mode — DRAFT threat model (2026-08-21)
+
+**Status: proposal, NOT approved, NOT started.** PLAN 4.5 requires "its own
+reviewed batch with its own threat model" and Sequencing puts 4.5 after the
+money path reaches live and stabilises. This section exists so the review can
+happen on paper before any code moves. Nothing below has been implemented.
+
+## What the code actually does today (verified, not assumed)
+
+**Shadow mode is not keyless, and was never meant to be.** `loadCredentials`
+(config.ts:575) requires `BINANCE_API_KEY` and `BINANCE_API_SECRET`
+unconditionally — mode is not one of its inputs — and `BinanceRest` is built
+with them at index.ts:604, *before* any mode branch. Startup steps 3-5
+(exchangeInfo, bookTicker, klines) then run through that authenticated client
+in every mode. The comment at index.ts:676 is exact: the gateway "is the ONLY
+difference between shadow and real mode". Shadow mode withholds order
+placement; it does not withhold credentials.
+
+Consequences that shape this batch:
+
+- The signing boundary lives *inside* `BinanceRest`, not at its call sites:
+  `publicGet` (binanceRest.ts:112) requests auth `"none"`, and the
+  `X-MBX-APIKEY` header is attached whenever auth is not `"none"`
+  (binanceRest.ts:160). Key material is per-client. So a keyless client is
+  architecturally reachable — but **29 `.signed(` call sites across 7 modules**
+  (index 9, rotate 8, migration 5, import 3, flatten 2, credentials 1,
+  chaosDrill 1) must become provably unreachable, not merely unused. There is a
+  third auth level, `keyed` (binanceRest.ts:117) — API-key header, unsigned, for
+  the listenKey lifecycle. It currently has **no production call site**: Binance
+  returned 410 for those endpoints and index.ts:839 records that fills now
+  arrive without one. It still carries the key, so the split must place it on
+  the signed side, or delete it if it stays dead.
+- `FeeConverter` is constructed from `rest` for every non-shadow mode
+  (index.ts:673); `UserDataStream` only in the non-shadow branch (index.ts:837).
+- The database path keys off `shadowMode` alone (index.ts:635) — the hazard this
+  plan already records. Paper mode needs its own identity, or
+  `assertStartupLedgerReady` (index.ts:637) will let paper rows and testnet rows
+  share one file.
+
+## Requirements (not implementation freedom)
+
+1. **Mode becomes one discriminated value.** `useTestnet` × `shadowMode` is four
+   combinations, of which some are nonsense and one is now load-bearing for the
+   DB path. Derive `mode: "paper" | "shadow" | "testnet" | "live"` once, at
+   config load. The two booleans stay as derived, read-only accessors so
+   existing config files and the 62fe7a4 tighten-only rule keep working.
+2. **Absence, not refusal, at the type boundary.** Split the client: a
+   `PublicRest` with no credential fields at all, and a signed client that
+   *requires* credentials in its constructor. Paper mode receives `PublicRest`.
+   A signed method that throws is the wrong shape — the acceptance PLAN 4.5 asks
+   for is that no signed REST client, authenticated user stream, flatten, rotate
+   or live gateway can be *constructed*, so `PublicRest.signed` must not exist
+   and all 29 call sites must fail `tsc` when handed one.
+3. **A runtime assertion as well as the type one**, because `tsc` is not the
+   deployed artifact: in paper mode `creds` is `null`, and the API-key env vars
+   were never read. Assert on "not read", never by comparing values — CLAUDE.md
+   forbids reading or printing `.env` contents, and this batch must not become
+   the exception.
+4. **`loadCredentials` takes the mode** and returns `null` for paper without
+   touching the API variables. Telegram credentials are orthogonal and stay.
+5. **The other CLIs are the real exposure.** `flatten`, `rotate`, `import`,
+   `migration` and `chaosDrill` each call `loadCredentials` themselves and each
+   will still find real keys in `.env` on a box configured for paper. They must
+   refuse against a paper database, keyed on the **ledger environment stamp, not
+   the config flag** — the flag is what the operator just changed.
+6. **DB identity:** `gridbot.paper.db`, environment stamp `paper`, existing
+   startup mismatch refusal unchanged.
+7. **Market data stays real.** klines, bookTicker and the WS trade stream are
+   all keyless, so paper mode is a live-market simulation. Fills come only from
+   `ShadowGateway`; there is no user data stream to reconnect, so the
+   `#userStreamGap` machinery must be inert rather than merely unused.
+8. **Paper is labelled everywhere it surfaces** — alerts already prefix `mode`
+   (index.ts:700); reports, digests and the web UI must too.
+
+## Threats
+
+- **T1 — keys reach the exchange anyway** via a shared client constructed before
+  the mode branch. This is exactly today's shape. Closed by req 2 + 3.
+- **T2 — paper rows contaminate the real ledger.** Closed by req 6, using
+  machinery that already exists.
+- **T3 — an operator runs `flatten`/`rotate` on a paper box.** The keys are
+  present regardless of mode, so nothing in the *bot's* mode protects them. This
+  is the highest-severity threat in the batch and the one a flag cannot close;
+  see req 5, and [[one-api-key-one-bot]]: flatten cancels every order on the
+  symbol for that key.
+- **T4 — paper PnL read as real.** Closed by req 8.
+- **T5 — promotion reuses the paper DB.** Closed by the existing stamp refusal.
+- **T6 — the 4.4 credentials panel in paper mode.** It is a signed call; it must
+  report "unsupported in paper", never "safe".
+
+## Acceptance
+
+Type-level: a compile-fail fixture per signed entrypoint. Runtime: startup in
+paper mode makes zero authenticated requests (assert on a request recorder, not
+on env values); each CLI refuses a paper-stamped DB; a paper DB cannot be opened
+by a testnet/live start and vice versa.
+
+## Non-goals
+
+Paper mode is **not** a backtester and is **not** evidence for any Section 9
+phase gate. It buys operator rehearsal and a keyless demo, nothing about
+strategy validity.
+
+## Open for the operator
+
+- Is paper mode wanted before live at all? Sequencing currently puts it after.
+- Should `mode` be a config-file field (a fifth value the web UI must never be
+  able to widen) or CLI-only, so it cannot be set remotely at all?
