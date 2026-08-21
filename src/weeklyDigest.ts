@@ -12,7 +12,7 @@
 import { pathToFileURL } from "node:url";
 
 import { loadConfigFile, loadCredentials } from "./config.js";
-import { GridStore } from "./state.js";
+import { GridStore, ledgerDatabasePath } from "./state.js";
 import { TelegramAlerts } from "./alerts.js";
 import { buildWeeklyDigest, formatWeeklyDigest, type DigestDay, type WeeklyDigest } from "./digest.js";
 
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
   const force = process.argv.slice(2).includes("--force");
   const cfg = loadConfigFile();
   const creds = loadCredentials(cfg);
-  const store = new GridStore(cfg.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const store = new GridStore(ledgerDatabasePath(cfg));
   const alerts = new TelegramAlerts({
     enabled: cfg.telegramEnabled,
     botToken: creds.telegramBotToken,

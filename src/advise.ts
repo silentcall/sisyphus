@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
 import { BinanceRest } from "./binanceRest.js";
-import { GridStore } from "./state.js";
+import { GridStore, ledgerDatabasePath } from "./state.js";
 import { performScan, type SymbolReport } from "./scan.js";
 import { formatCandidateTable, formatRejectedSection } from "./scanReport.js";
 import { adviseSizing, formatSizingAdvice, isGate, GATES, type Gate, type SizingAdvice } from "./advisor.js";
@@ -212,7 +212,7 @@ async function main(): Promise<void> {
     apiSecret: creds.apiSecret,
     useTestnet: cfg.useTestnet,
   });
-  const store = new GridStore(cfg.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const store = new GridStore(ledgerDatabasePath(cfg));
   try {
     await runAdvise({ cfg, store, rest, out: (s) => console.log(s), args });
   } finally {

@@ -18,14 +18,58 @@ export type OrderStatus =
   | "REJECTED"
   | "EXPIRED";
 
-export type LedgerEnvironment = "live" | "testnet" | "shadow" | "unknown";
+/**
+ * `shadow` is shadow mode against TESTNET market data; `shadow-live` is shadow
+ * mode against LIVE market data (17.4(c)'s pre-live week). They are separate
+ * environments because their prices, and so their cycles and PnL, come from
+ * different markets — one ledger holding both would report a capture ratio
+ * measured across two instruments. `shadow` keeps its legacy meaning so
+ * existing stamped shadow ledgers stay readable without a migration.
+ */
+export type LedgerEnvironment = "live" | "testnet" | "shadow" | "shadow-live" | "unknown";
 export type ActiveLedgerEnvironment = Exclude<LedgerEnvironment, "unknown">;
 
-export function ledgerEnvironment(config: {
+export const ACTIVE_LEDGER_ENVIRONMENTS: readonly ActiveLedgerEnvironment[] = [
+  "live",
+  "testnet",
+  "shadow",
+  "shadow-live",
+];
+
+export interface LedgerModeConfig {
   useTestnet: boolean;
   shadowMode: boolean;
-}): ActiveLedgerEnvironment {
-  return config.shadowMode ? "shadow" : config.useTestnet ? "testnet" : "live";
+}
+
+export function ledgerEnvironment(config: LedgerModeConfig): ActiveLedgerEnvironment {
+  if (config.shadowMode) return config.useTestnet ? "shadow" : "shadow-live";
+  return config.useTestnet ? "testnet" : "live";
+}
+
+/** One environment, one ledger file — every CLI resolves the path here. */
+export function ledgerDatabasePath(config: LedgerModeConfig): string {
+  switch (ledgerEnvironment(config)) {
+    case "shadow":
+      return "gridbot.shadow.db";
+    case "shadow-live":
+      return "gridbot.shadow.live.db";
+    default:
+      return "gridbot.db";
+  }
+}
+
+/** The operator-facing name of the running mode. */
+export type ModeLabel = Uppercase<ActiveLedgerEnvironment>;
+
+const MODE_LABELS: Record<ActiveLedgerEnvironment, ModeLabel> = {
+  live: "LIVE",
+  testnet: "TESTNET",
+  shadow: "SHADOW",
+  "shadow-live": "SHADOW-LIVE",
+};
+
+export function modeLabel(config: LedgerModeConfig): ModeLabel {
+  return MODE_LABELS[ledgerEnvironment(config)];
 }
 
 export const OPEN_STATUSES: readonly OrderStatus[] = ["PENDING_NEW", "NEW", "PARTIALLY_FILLED"];
@@ -1955,7 +1999,7 @@ export class GridStore {
   assertLedgerEnvironment(environment: ActiveLedgerEnvironment): void {
     const stamped = this.getMeta("ledgerEnvironment");
     if (stamped !== undefined) {
-      if (!(["live", "testnet", "shadow"] as const).includes(stamped as ActiveLedgerEnvironment)) {
+      if (!ACTIVE_LEDGER_ENVIRONMENTS.includes(stamped as ActiveLedgerEnvironment)) {
         throw new Error(
           `database ledger environment is ${JSON.stringify(stamped)} but running config is ${environment.toUpperCase()} — ` +
             "repair or restore the database metadata before starting",

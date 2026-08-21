@@ -18,7 +18,7 @@ import {
 import { BinanceRest, BinanceApiError, isWouldMatchError, signQuery, accountBaseQty } from "./binanceRest.js";
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
-import { GridStore, ledgerEnvironment } from "./state.js";
+import { GridStore, ledgerDatabasePath, ledgerEnvironment, modeLabel } from "./state.js";
 import { reconcile, formatReconcileReport, type ExchangeOrder, type ExchangeView } from "./reconcile.js";
 import { FeeConverter } from "./feeConverter.js";
 import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
@@ -584,7 +584,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   const controlToken = resolveWebControlToken(config);
   const creds = loadCredentials(config);
   const fingerprint = configFingerprint(config);
-  const mode = config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE";
+  const mode = modeLabel(config);
   log(`starting ${mode} ${config.symbol} — config fingerprint ${fingerprint}`);
   if (process.env["SISYPHUS_FORCE_TESTNET"] === "true") {
     log("deployment testnet override asserted — effective useTestnet=true");
@@ -628,7 +628,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   log(`gate seeded with ${gate.candleCount} candles (${gate.requiredCandles} required)`);
 
   // State, alerts, risk.
-  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const dbPath = ledgerDatabasePath(config);
   const store = new GridStore(dbPath);
   assertStartupLedgerReady(store, config.symbol, ledgerEnvironment(config));
   store.setMeta("enginePid", String(process.pid));
@@ -1307,7 +1307,7 @@ async function runStageBRotation(plan: RotationPlan, store: GridStore, logger: F
 
 async function main(): Promise<void> {
   const initialConfig = loadConfigFile();
-  const dbPath = initialConfig.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const dbPath = ledgerDatabasePath(initialConfig);
   const lock = acquireDatabaseLock(dbPath);
   process.on("SIGINT", () => currentShutdown("SIGINT"));
   process.on("SIGTERM", () => currentShutdown("SIGTERM"));

@@ -6,7 +6,14 @@
 import { pathToFileURL } from "node:url";
 
 import { loadConfigFile, type GridBotConfig } from "./config.js";
-import { GridStore, ledgerEnvironment, type CycleRow, type OrderRow } from "./state.js";
+import {
+  GridStore,
+  ledgerDatabasePath,
+  ledgerEnvironment,
+  modeLabel,
+  type CycleRow,
+  type OrderRow,
+} from "./state.js";
 import { BinanceRest } from "./binanceRest.js";
 import { computeDailyStats, type DayKline, type DailyStats } from "./dailyStats.js";
 import { parseGateTransitions } from "./scan.js";
@@ -383,7 +390,7 @@ export function buildReportText(
   const cycles = store.allCycles({ symbol: config.symbol, environment });
   const getOrder = (id: string): OrderRow | undefined => store.getOrder(id);
   return formatReport({
-    mode: config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE",
+    mode: modeLabel(config),
     symbol: config.symbol,
     dbPath,
     nowMs,
@@ -415,7 +422,7 @@ export function buildWebReportText(
   const cycles = store.recentCycles(boundedLimit, { symbol: config.symbol, environment });
   const getOrder = (id: string): OrderRow | undefined => store.getOrder(id);
   return formatReport({
-    mode: config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE",
+    mode: modeLabel(config),
     symbol: config.symbol,
     nowMs,
     // A bounded tail must not masquerade as deployment-wide history or be
@@ -439,7 +446,7 @@ export function buildWebReportText(
 
 async function main(): Promise<void> {
   const config = loadConfigFile();
-  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const dbPath = ledgerDatabasePath(config);
   const store = new GridStore(dbPath);
   try {
     const allCycleBuckets = cyclesByLedgerBucket(store.allCycles());

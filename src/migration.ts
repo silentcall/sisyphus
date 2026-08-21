@@ -25,7 +25,7 @@ import {
   type ExchangeView,
   type ReconcileReport,
 } from "./reconcile.js";
-import { GridStore, ledgerEnvironment, type ActiveLedgerEnvironment } from "./state.js";
+import { GridStore, ledgerDatabasePath, ledgerEnvironment, type ActiveLedgerEnvironment } from "./state.js";
 
 const TRANSFER_META = "migrationTransfer";
 const TRANSFER_VERSION = 2;
@@ -589,7 +589,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const command = args[0];
   const config = loadConfigFile();
-  const dbPath = flag(args, "--db") ?? (config.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const dbPath = flag(args, "--db") ?? ledgerDatabasePath(config);
 
   if (command === "stamp") {
     const prompt = createInterface({ input: process.stdin, output: process.stdout });

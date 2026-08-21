@@ -9,7 +9,7 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text, render, useInput, useStdin, useStdout } from "ink";
 
-import type { OrderRow } from "./state.js";
+import type { ModeLabel, OrderRow } from "./state.js";
 import type { EventRow } from "./state.js";
 
 // ---------------------------------------------------------------------------
@@ -153,7 +153,7 @@ export function fmtClock(ts: number): string {
 // ---------------------------------------------------------------------------
 
 export interface DashboardModel {
-  mode: "TESTNET" | "LIVE" | "SHADOW";
+  mode: ModeLabel;
   symbol: string;
   bid: number;
   ask: number;
@@ -196,6 +196,8 @@ const MODE_COLOR: Record<DashboardModel["mode"], string> = {
   TESTNET: "yellow",
   LIVE: "red",
   SHADOW: "cyan",
+  // Live market data, no orders placed — not testnet-safe prices, not real money.
+  "SHADOW-LIVE": "magenta",
 };
 
 export function Dashboard({ model, onKillPress, onQuit }: DashboardProps): React.ReactElement {

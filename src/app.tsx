@@ -12,7 +12,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 import { loadConfigFile, type GridBotConfig } from "./config.js";
-import { GridStore, type EventRow } from "./state.js";
+import { GridStore, ledgerDatabasePath, modeLabel, type EventRow, type LedgerModeConfig } from "./state.js";
 import { fmtClock } from "./ui.js";
 
 // ---------------------------------------------------------------------------
@@ -28,12 +28,12 @@ export interface AppState {
   lastHalt: string | null;
 }
 
-export function dbPath(config: Pick<GridBotConfig, "shadowMode">): string {
-  return config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+export function dbPath(config: LedgerModeConfig): string {
+  return ledgerDatabasePath(config);
 }
 
-export function modeOf(config: Pick<GridBotConfig, "shadowMode" | "useTestnet">): string {
-  return config.shadowMode ? "SHADOW" : config.useTestnet ? "TESTNET" : "LIVE";
+export function modeOf(config: LedgerModeConfig): string {
+  return modeLabel(config);
 }
 
 export function describeConfig(s: AppState): string {

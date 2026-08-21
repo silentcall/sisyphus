@@ -423,7 +423,9 @@ mechanically prints a full diff and refuses to trade.
 
 With no TTY (e.g. `nohup`), the dashboard is skipped and a status line is logged
 every 30 s instead. State lives in `gridbot.db` (`gridbot.shadow.db` in shadow
-mode); deleting it is safe only while no orders are resting.
+mode on testnet data, `gridbot.shadow.live.db` in shadow mode on live data —
+they are separate ledgers because their prices come from different markets);
+deleting it is safe only while no orders are resting.
 
 **Troubleshooting**: everything the bot does is appended to `gridbot.log`
 (git-ignored) — startup checks, reconcile reports, every order/gate/risk/ws

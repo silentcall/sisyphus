@@ -6,7 +6,14 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
 
-import { GridStore, DEFAULT_BUSY_TIMEOUT_MS, REQUIRED_SCHEMA_VERSION } from "./state.js";
+import {
+  GridStore,
+  DEFAULT_BUSY_TIMEOUT_MS,
+  REQUIRED_SCHEMA_VERSION,
+  ledgerDatabasePath,
+  ledgerEnvironment,
+  modeLabel,
+} from "./state.js";
 
 function freshStore(): GridStore {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-state-"));
@@ -162,6 +169,50 @@ test("ledger inventory bounded recompute does not re-read full order history whe
   assert.ok(Math.abs(store.ledgerInventory("BTCUSDT", "testnet").inventoryBase - 0.00029) < 1e-12);
   assert.equal(store.ledgerInventoryRecomputations, 4, "an adjustment change invalidates the cache");
   store.close();
+});
+
+test("shadow on live data is a different environment, and a different ledger file, from shadow on testnet", () => {
+  const shadowTestnet = { shadowMode: true, useTestnet: true };
+  const shadowLive = { shadowMode: true, useTestnet: false };
+
+  assert.equal(ledgerEnvironment(shadowTestnet), "shadow");
+  assert.equal(ledgerEnvironment(shadowLive), "shadow-live");
+  assert.equal(ledgerEnvironment({ shadowMode: false, useTestnet: true }), "testnet");
+  assert.equal(ledgerEnvironment({ shadowMode: false, useTestnet: false }), "live");
+
+  // 17.4(c) runs shadow against the live market; its cycles must not land in
+  // the file holding testnet-priced shadow cycles.
+  assert.equal(ledgerDatabasePath(shadowTestnet), "gridbot.shadow.db");
+  assert.equal(ledgerDatabasePath(shadowLive), "gridbot.shadow.live.db");
+  assert.notEqual(ledgerDatabasePath(shadowLive), ledgerDatabasePath(shadowTestnet));
+  assert.equal(ledgerDatabasePath({ shadowMode: false, useTestnet: true }), "gridbot.db");
+  assert.equal(ledgerDatabasePath({ shadowMode: false, useTestnet: false }), "gridbot.db");
+
+  assert.equal(modeLabel(shadowLive), "SHADOW-LIVE", "the operator can see which market it is watching");
+  assert.equal(modeLabel(shadowTestnet), "SHADOW");
+});
+
+test("a shadow ledger and a shadow-live ledger refuse each other", () => {
+  const testnetShadow = freshStore();
+  testnetShadow.assertLedgerEnvironment("shadow");
+  assert.throws(
+    () => testnetShadow.assertLedgerEnvironment("shadow-live"),
+    /SHADOW.*SHADOW-LIVE.*refusing to mix ledgers/i,
+  );
+  // The legacy stamp keeps its old meaning, so ledgers written before the
+  // split still open under shadow-on-testnet without a migration.
+  testnetShadow.assertLedgerEnvironment("shadow");
+  testnetShadow.close();
+
+  const liveShadow = freshStore();
+  liveShadow.assertLedgerEnvironment("shadow-live");
+  assert.equal(liveShadow.getMeta("ledgerEnvironment"), "shadow-live");
+  assert.throws(
+    () => liveShadow.assertLedgerEnvironment("shadow"),
+    /SHADOW-LIVE.*SHADOW.*refusing to mix ledgers/i,
+  );
+  assert.throws(() => liveShadow.assertLedgerEnvironment("live"), /refusing to mix ledgers/i);
+  liveShadow.close();
 });
 
 test("a populated legacy ledger refuses automatic environment stamping", () => {

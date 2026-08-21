@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfigFile, loadCredentials, type GridBotConfig } from "./config.js";
 import { BinanceRest, type RequestParams } from "./binanceRest.js";
 import { parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
-import { GridStore, ledgerEnvironment } from "./state.js";
+import { GridStore, ledgerDatabasePath, ledgerEnvironment } from "./state.js";
 import { fetchAdvisories, formatAdvisories, incumbentWarning } from "./advisories.js";
 import { RiskMonitor } from "./risk.js";
 import {
@@ -479,7 +479,7 @@ async function main(): Promise<void> {
     apiSecret: creds.apiSecret,
     useTestnet: cfg.useTestnet,
   });
-  const store = new GridStore(cfg.shadowMode ? "gridbot.shadow.db" : "gridbot.db");
+  const store = new GridStore(ledgerDatabasePath(cfg));
   try {
     await performScan(cfg, store, (s) => console.log(s), rest);
   } finally {

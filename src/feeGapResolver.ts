@@ -12,9 +12,11 @@ import {
 } from "./exchangeFilters.js";
 import {
   GridStore,
+  ledgerDatabasePath,
   type CycleRow,
   type DeferredConsequenceRow,
   type FeeGapResolution,
+  type LedgerEnvironment,
   type OrderRow,
   type PendingPairInput,
 } from "./state.js";
@@ -40,7 +42,7 @@ interface ConsequencePayload {
   buy?: OrderRow;
   filters: SymbolFilters;
   gridLevels: readonly string[];
-  environment: "live" | "testnet" | "shadow" | "unknown";
+  environment: LedgerEnvironment;
 }
 
 function effectiveFeeDelta(
@@ -223,7 +225,7 @@ async function main(): Promise<void> {
     throw new Error("usage: npm run resolve-fee-gap -- <gap-key> --fee-quote N --fee-base N");
   }
   const config = loadConfigFile();
-  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const dbPath = ledgerDatabasePath(config);
   const lock = acquireDatabaseLock(dbPath);
   let store: GridStore | undefined;
   let rl: ReturnType<typeof createInterface> | undefined;

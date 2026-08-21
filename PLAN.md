@@ -662,3 +662,62 @@ strategy validity.
 - Is paper mode wanted before live at all? Sequencing currently puts it after.
 - Should `mode` be a config-file field (a fifth value the web UI must never be
   able to widen) or CLI-only, so it cannot be set remotely at all?
+
+## Answered by the operator (2026-08-22)
+
+- **Paper mode is NOT wanted before live.** 4.5 stays a reviewed paper
+  proposal; sequencing is unchanged — it comes after the money path reaches
+  live and stabilises. Nothing in 4.5 is started.
+- **`mode` will be a config-file field**, not CLI-only, when 4.5 is eventually
+  built. It therefore joins `useTestnet` and `shadowMode` in
+  `CONFIG_REFUSED_KEYS` on day one: the web control plane may never set it, in
+  either direction. The 62fe7a4 tighten-only rule does not help here — "paper"
+  is not orderable against the other modes on a risk scale, so the answer is
+  refusal, not comparison.
+
+---
+
+# Go-live readiness: 17.4 walked step by step (2026-08-22)
+
+17.4 is operations, not code, so this section records only what the code has to
+say about each step, and what it got wrong.
+
+## (c) — one week of shadow mode on LIVE data: FIXED, was broken
+
+`ledgerEnvironment` mapped BOTH shadow-on-testnet and shadow-on-live to
+`"shadow"`, and the database path keyed off `shadowMode` alone, so both wrote
+`gridbot.shadow.db`. Step (c) would therefore have opened the same ledger as
+every prior testnet shadow run, with the stamp refusal unable to tell them
+apart, and mixed testnet-priced cycles into the Phase 2 evidence week — the
+capture ratio and gate-red observations that (c) exists to produce would have
+been measured across two different markets.
+
+Now: `shadow-live` is its own environment with its own ledger file
+(`gridbot.shadow.live.db`), and the existing stamp refusal separates the two in
+both directions. `"shadow"` keeps its legacy meaning — shadow on testnet — so
+ledgers written before the split still open with no migration. Every CLI now
+resolves the path through one `ledgerDatabasePath`, and the mode label through
+one `modeLabel`, instead of eleven copies of the same ternary.
+
+## (c) vs (e) — an ordering conflict in the sequence itself
+
+(c) runs shadow against LIVE data, but shadow mode is **not keyless**:
+`loadCredentials` is unconditional and `BinanceRest` is constructed before the
+mode branch, so a live-data run needs a live API key. (e) — "create the live
+API key" — comes two steps later. Either (e) moves before (c), or (c) runs on a
+deliberately read-only live key created early. This is the operator's call; no
+code change is proposed for it. Note that a shadow-live run places no orders, so
+the key it needs is strictly weaker than the trading key (e) describes.
+
+## (d) — verifying the fee rate cannot complete before (f)
+
+(d) asks to enable the BNB discount on the account and verify
+`feePctPerSide: 0.00075` "against the first live fill's commission asset". There
+is no live fill until Phase 3 micro, which is (f). Enabling the discount is a
+(d) action; verifying it is an early-(f) reading, and `feeAudit` is the thing
+that reads it. Recorded so the sequence is not read as blocked.
+
+## (b) — the drills are ready
+
+`npm run chaos-drill` refuses anything but testnet with `shadowMode` off, which
+is what Phase 1 asks for. No code gap.

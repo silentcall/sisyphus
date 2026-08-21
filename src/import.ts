@@ -15,6 +15,7 @@ import { FileLogger } from "./logger.js";
 import type { ExchangeOrder, ExchangeTrade } from "./reconcile.js";
 import {
   GridStore,
+  ledgerDatabasePath,
   ledgerEnvironment,
   type ActiveLedgerEnvironment,
   type OrderStatus,
@@ -278,7 +279,7 @@ function values(args: readonly string[], flag: string): string[] {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const config = loadConfigFile();
-  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const dbPath = ledgerDatabasePath(config);
   const lock = acquireDatabaseLock(dbPath);
   const creds = loadCredentials({ telegramEnabled: false });
   const rest = new BinanceRest({

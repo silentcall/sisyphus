@@ -128,7 +128,8 @@ Dashboard keys: `k` twice within 3s = kill switch (cancel all, halt). `q` =
 graceful shutdown (open orders left resting).
 
 With no TTY, a status line logs to `gridbot.log` every 30s instead of the
-dashboard. State lives in `gridbot.db` (`gridbot.shadow.db` in shadow mode).
+dashboard. State lives in `gridbot.db` — `gridbot.shadow.db` in shadow mode on testnet
+data, and `gridbot.shadow.live.db` in shadow mode on live data.
 
 ## 8. Everyday operational commands
 

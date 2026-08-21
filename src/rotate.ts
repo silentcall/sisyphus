@@ -27,7 +27,14 @@ import {
   subtractBaseQuantities,
   type SymbolFilters,
 } from "./exchangeFilters.js";
-import { GridStore, isOpenStatus, ledgerEnvironment, type LedgerEnvironment, type OrderRow } from "./state.js";
+import {
+  GridStore,
+  isOpenStatus,
+  ledgerDatabasePath,
+  ledgerEnvironment,
+  type LedgerEnvironment,
+  type OrderRow,
+} from "./state.js";
 import { reconcile, formatReconcileReport, type ExchangeOrder, type ReconcileReport } from "./reconcile.js";
 import { runFlatten } from "./flatten.js";
 import { RiskMonitor } from "./risk.js";
@@ -846,7 +853,7 @@ async function main(): Promise<void> {
     throw new Error("--rerange keeps the current symbol; it cannot be combined with --to");
 
   const config = loadConfigFile();
-  const dbPath = config.shadowMode ? "gridbot.shadow.db" : "gridbot.db";
+  const dbPath = ledgerDatabasePath(config);
   const lock = acquireDatabaseLock(dbPath);
   const creds = loadCredentials({ telegramEnabled: false });
   const rest = new BinanceRest({

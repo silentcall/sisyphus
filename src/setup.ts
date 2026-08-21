@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url";
 
 import { buildConfig, configFingerprint, ConfigError, writeFileAtomic } from "./config.js";
 import { BinanceRest } from "./binanceRest.js";
+import { modeLabel } from "./state.js";
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -247,7 +248,7 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
   io.writeFile("gridbot.config.json", JSON.stringify(rawConfig, null, 2) + "\n");
   if (env) io.writeFile(".env", renderEnv(env), 0o600);
 
-  const mode = shadowMode ? "SHADOW" : useTestnet ? "TESTNET" : "LIVE";
+  const mode = modeLabel({ useTestnet, shadowMode });
   io.out(
     `\nwritten: gridbot.config.json (fingerprint ${fingerprint})${env ? " and .env (0600, secrets hidden)" : ""}`,
   );

@@ -42,7 +42,7 @@ test("modeOf and dbPath reflect shadow/testnet/live", () => {
   assert.equal(modeOf({ ...CONFIG, shadowMode: true }), "SHADOW");
   assert.equal(modeOf({ ...CONFIG, useTestnet: false }), "LIVE");
   assert.equal(dbPath(CONFIG), "gridbot.db");
-  assert.equal(dbPath({ shadowMode: true }), "gridbot.shadow.db");
+  assert.equal(dbPath({ shadowMode: true, useTestnet: true }), "gridbot.shadow.db");
 });
 
 test("describeConfig summarizes the deploy or says it's missing", () => {
