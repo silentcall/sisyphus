@@ -12,7 +12,7 @@ import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 
 import { sqliteSnapshot, verifySnapshot } from "./backup.js";
-import { BinanceApiError, BinanceRest } from "./binanceRest.js";
+import { BinanceApiError, BinanceRest, accountBaseQty } from "./binanceRest.js";
 import { configFingerprint, loadConfigFile, loadCredentials } from "./config.js";
 import { acquireDatabaseLock, type DatabaseLock } from "./exclusiveLock.js";
 import { computeGridLevels } from "./grid.js";
@@ -466,13 +466,7 @@ function exchangeFromRest(rest: BinanceRest, symbol: string): MigrationExchange 
         time: row.time,
       }));
     },
-    accountBaseQty: async (baseAsset) => {
-      const account = (await rest.signed("GET", "/api/v3/account")) as {
-        balances: Array<{ asset: string; free: string; locked: string }>;
-      };
-      const balance = account.balances.find((row) => row.asset === baseAsset);
-      return String(Number(balance?.free ?? 0) + Number(balance?.locked ?? 0));
-    },
+    accountBaseQty: (baseAsset) => accountBaseQty(rest, baseAsset),
     placementActivitySince: async (activitySymbol, since) => {
       const now = Date.now();
       const day = 86_400_000;

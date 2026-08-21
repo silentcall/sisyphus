@@ -13,6 +13,8 @@
 
 import { createHmac } from "node:crypto";
 
+import { addBaseQuantities } from "./exchangeFilters.js";
+
 export const BINANCE_LIVE_BASE = "https://api.binance.com";
 export const BINANCE_TESTNET_BASE = "https://testnet.binance.vision";
 
@@ -248,4 +250,41 @@ export class BinanceRest {
     }
     throw new BinanceApiError(429, null, "unreachable: attempt loop exhausted", path);
   }
+}
+
+/**
+ * Total base the account holds for one asset — free plus locked — as a
+ * canonical decimal string. The single producer for reconcile's and import's
+ * `accountBaseQty`, which four modules previously duplicated.
+ *
+ * Sums the exchange's own decimal strings instead of adding two `Number`s and
+ * calling `String`. That older shape had two defects: the float sum invents
+ * representation noise, and any total below 1e-6 renders in exponential
+ * notation ("1e-7"), which every decimal helper here rejects outright. It was
+ * survivable only because the sole consumer parses with `Number` — a latent
+ * trap for the next one that does not.
+ *
+ * An asset absent from the payload is zero: Binance omits assets the account
+ * has never held. A balance the exchange returns in a shape these helpers
+ * cannot read throws here, naming the value, instead of becoming a NaN that
+ * surfaces later as a bare "invalid account base balance".
+ *
+ * A free function rather than a method so it keeps the narrow
+ * `Pick<BinanceRest, "signed">` dependency its call sites already use.
+ */
+export async function accountBaseQty(
+  rest: Pick<BinanceRest, "signed">,
+  baseAsset: string,
+): Promise<string> {
+  // Typed optional deliberately: this is a cast over `unknown`, and the old
+  // shape tolerated an absent field via `?? 0`. Keep tolerating it — a missing
+  // component understates the balance, so the sufficiency test refuses rather
+  // than arms, whereas `undefined.trim()` inside the decimal parser would fail
+  // a startup path with an error naming nothing useful.
+  const account = (await rest.signed("GET", "/api/v3/account")) as {
+    balances: Array<{ asset: string; free?: string; locked?: string }>;
+  };
+  const balance = account.balances.find((row) => row.asset === baseAsset);
+  if (!balance) return "0";
+  return addBaseQuantities(balance.free ?? "0", balance.locked ?? "0");
 }

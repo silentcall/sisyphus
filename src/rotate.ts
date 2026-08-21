@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 
 import { loadConfigFile, loadCredentials, writeFileAtomic, type GridBotConfig } from "./config.js";
-import { BinanceRest, BinanceApiError, isWouldMatchError } from "./binanceRest.js";
+import { BinanceRest, BinanceApiError, isWouldMatchError, accountBaseQty } from "./binanceRest.js";
 import {
   addBaseQuantities,
   canonicalBaseQuantity,
@@ -767,13 +767,7 @@ export function makeRotateDeps(opts: {
               time: t.time,
             }));
           },
-          accountBaseQty: async (baseAsset) => {
-            const account = (await rest.signed("GET", "/api/v3/account")) as {
-              balances: Array<{ asset: string; free: string; locked: string }>;
-            };
-            const balance = account.balances.find((row) => row.asset === baseAsset);
-            return String(Number(balance?.free ?? 0) + Number(balance?.locked ?? 0));
-          },
+          accountBaseQty: (baseAsset) => accountBaseQty(rest, baseAsset),
         },
         {
           quoteAsset: opts.config.quoteAsset,

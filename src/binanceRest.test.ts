@@ -6,6 +6,7 @@ import {
   BinanceApiError,
   BinanceHaltError,
   signQuery,
+  accountBaseQty,
   BINANCE_TESTNET_BASE,
 } from "./binanceRest.js";
 
@@ -317,4 +318,29 @@ test("other 4xx Binance errors are NOT retried (e.g. -1121 invalid symbol)", asy
 test("live flag selects the live base URL", () => {
   const { client } = makeClient([], { useTestnet: false });
   assert.equal(client.baseUrl, "https://api.binance.com");
+});
+
+test("accountBaseQty sums the exchange's own decimals, never a float", async () => {
+  const rest = (balances: Array<{ asset: string; free: string; locked: string }>) => ({
+    signed: async () => ({ balances }),
+  });
+
+  // The defect this closes: String(5e-8 + 5e-8) is "1e-7", which every decimal
+  // helper in exchangeFilters rejects. Survivable only while the sole consumer
+  // parses with Number().
+  assert.equal(String(5e-8 + 5e-8), "1e-7", "the hazard is real, not hypothetical");
+  assert.equal(
+    await accountBaseQty(rest([{ asset: "BTC", free: "0.00000005", locked: "0.00000005" }]), "BTC"),
+    "0.0000001",
+  );
+
+  // Float addition invents noise the exchange never reported.
+  assert.equal(String(0.1 + 0.2), "0.30000000000000004");
+  assert.equal(
+    await accountBaseQty(rest([{ asset: "BTC", free: "0.1", locked: "0.2" }]), "BTC"),
+    "0.3",
+  );
+
+  // Binance omits assets the account has never held.
+  assert.equal(await accountBaseQty(rest([{ asset: "ETH", free: "1", locked: "0" }]), "BTC"), "0");
 });

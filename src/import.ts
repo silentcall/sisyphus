@@ -4,7 +4,7 @@
 
 import { pathToFileURL } from "node:url";
 
-import { BinanceRest } from "./binanceRest.js";
+import { BinanceRest, accountBaseQty } from "./binanceRest.js";
 import { loadConfigFile, loadCredentials } from "./config.js";
 import {
   addBaseQuantities,
@@ -323,13 +323,7 @@ async function main(): Promise<void> {
         time: row.time,
       }));
     },
-    accountBaseQty: async (baseAsset) => {
-      const account = (await rest.signed("GET", "/api/v3/account")) as {
-        balances: Array<{ asset: string; free: string; locked: string }>;
-      };
-      const balance = account.balances.find((row) => row.asset === baseAsset);
-      return String(Number(balance?.free ?? 0) + Number(balance?.locked ?? 0));
-    },
+    accountBaseQty: (baseAsset) => accountBaseQty(rest, baseAsset),
   };
   const sellOrigins = new Map<string, SellOrigin>();
   for (const spec of values(args, "--sell-origin")) {

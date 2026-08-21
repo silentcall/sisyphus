@@ -15,7 +15,7 @@ import {
   ConfigError,
   type GridBotConfig,
 } from "./config.js";
-import { BinanceRest, BinanceApiError, isWouldMatchError, signQuery } from "./binanceRest.js";
+import { BinanceRest, BinanceApiError, isWouldMatchError, signQuery, accountBaseQty } from "./binanceRest.js";
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
 import { GridStore, ledgerEnvironment } from "./state.js";
@@ -397,12 +397,8 @@ export class RestGateway implements OrderGateway {
     }));
   }
 
-  async accountBaseQty(baseAsset: string): Promise<string> {
-    const account = (await this.#rest.signed("GET", "/api/v3/account")) as {
-      balances: Array<{ asset: string; free: string; locked: string }>;
-    };
-    const balance = account.balances.find((row) => row.asset === baseAsset);
-    return String(Number(balance?.free ?? 0) + Number(balance?.locked ?? 0));
+  accountBaseQty(baseAsset: string): Promise<string> {
+    return accountBaseQty(this.#rest, baseAsset);
   }
 }
 
