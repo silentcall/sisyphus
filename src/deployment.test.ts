@@ -243,3 +243,18 @@ test("entrypoints let each Node process own the database-relative lock while fla
   assert.match(pkg.scripts["migrate"]!, /dist\/migration\.js/);
   assert.doesNotMatch(pkg.scripts["flatten"]!, /migrat|backup|lock|flock/);
 });
+
+test("every entrypoint that signs an exchange request loads .env", () => {
+  const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> };
+  // Each of these calls loadCredentials and builds a signed BinanceRest. A
+  // script missing the flag fails with "BINANCE_API_KEY is not set" on any
+  // host that keeps its keys in .env — which is the documented setup, so the
+  // command is simply unusable there. `migrate restore` shipped that way.
+  for (const name of ["bot", "flatten", "rotate", "import", "migrate", "scan", "advise", "digest"]) {
+    assert.match(
+      pkg.scripts[name]!,
+      /--env-file-if-exists=\.env/,
+      `${name} signs exchange requests but does not load .env`,
+    );
+  }
+});

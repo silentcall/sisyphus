@@ -31,7 +31,7 @@
     "backtest": "npm run build && node dist/backtest.js",
     "advise": "npm run build && node --env-file-if-exists=.env dist/advise.js",
     "backup": "npm run build && node dist/backup.js",
-    "migrate": "npm run build && node dist/migration.js",
+    "migrate": "npm run build && node --env-file-if-exists=.env dist/migration.js",
     "digest": "npm run build && node --env-file-if-exists=.env dist/weeklyDigest.js",
     "lint": "eslint .",
     "format": "prettier --write .",
