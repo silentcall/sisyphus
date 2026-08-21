@@ -366,7 +366,9 @@ npm run backtest   # replay historical 1m klines through the same variants
                    # (-- --days 30); ranks parameters incl. trend periods
 npm run advise     # pair + position-size recommendation with historical
                    # evidence (-- --balance 1000 --riskPct 12); see below
-npm run backup     # snapshot gridbot.db to backups/ and prune old snapshots
+npm run backup     # snapshot the ledger this config writes to backups/ and
+                   # prune old snapshots — shadow ledgers back up to their own
+                   # subdirectory, and --db/--dir override both
                    # (local runs only; VPS cron uses docker compose exec)
 npm run migrate -- export --snapshot PATH
 npm run migrate -- restore --snapshot PATH

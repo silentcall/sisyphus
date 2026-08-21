@@ -1,4 +1,4 @@
-// npm run backup — snapshot gridbot.db (BUILD_SPEC.md 19.3). Uses SQLite's
+// npm run backup — snapshot the configured ledger (BUILD_SPEC.md 19.3). Uses SQLite's
 // native online backup API, so a snapshot taken while the engine is mid-trade
 // is a consistent point-in-time copy: no torn WAL, no need to stop the bot.
 //
@@ -13,6 +13,9 @@ import Database from "better-sqlite3";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { loadConfigFile } from "./config.js";
+import { ledgerDatabasePath, ledgerEnvironment, type LedgerModeConfig } from "./state.js";
 
 export const BACKUP_DIR = "backups";
 const PREFIX = "gridbot-";
@@ -219,12 +222,30 @@ export function verifySnapshot(path: string): void {
   }
 }
 
+/**
+ * A backup follows the ledger the running config actually writes. Shadow
+ * ledgers get their own directory: retention prunes by filename within one
+ * directory, so two environments sharing it would prune each other's history.
+ */
+export function backupTargetFor(config: LedgerModeConfig): { dbPath: string; dir: string } {
+  const dbPath = ledgerDatabasePath(config);
+  return { dbPath, dir: dbPath === "gridbot.db" ? BACKUP_DIR : join(BACKUP_DIR, ledgerEnvironment(config)) };
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const dbIdx = args.indexOf("--db");
   const dirIdx = args.indexOf("--dir");
-  const dbPath = dbIdx >= 0 ? (args[dbIdx + 1] ?? "gridbot.db") : "gridbot.db";
-  const dir = dirIdx >= 0 ? (args[dirIdx + 1] ?? BACKUP_DIR) : BACKUP_DIR;
+  // An unreadable config must not stop a backup: fall back to the default
+  // ledger rather than leaving the operator with no snapshot at all.
+  let target = { dbPath: "gridbot.db", dir: BACKUP_DIR };
+  try {
+    target = backupTargetFor(loadConfigFile());
+  } catch {
+    // keep the default target
+  }
+  const dbPath = dbIdx >= 0 ? (args[dbIdx + 1] ?? target.dbPath) : target.dbPath;
+  const dir = dirIdx >= 0 ? (args[dirIdx + 1] ?? target.dir) : target.dir;
 
   const { mkdirSync } = await import("node:fs");
   mkdirSync(dir, { recursive: true });

@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 
 import {
   backupFileName,
+  backupTargetFor,
   parseBackupTime,
   planRetention,
   runBackup,
@@ -85,6 +86,28 @@ test("retention never removes a file it cannot prove it wrote", () => {
   assert.deepEqual(plan.ignored.sort(), ["README.md", "gridbot.db"]);
   assert.deepEqual(plan.remove, ["gridbot-20260101-000000.db"]);
   assert.deepEqual(plan.keep, [backupFileName(T0)]);
+});
+
+test("a backup follows the ledger the config writes, and shadow ledgers keep their own directory", () => {
+  assert.deepEqual(backupTargetFor({ shadowMode: false, useTestnet: true }), {
+    dbPath: "gridbot.db",
+    dir: "backups",
+  });
+  assert.deepEqual(backupTargetFor({ shadowMode: false, useTestnet: false }), {
+    dbPath: "gridbot.db",
+    dir: "backups",
+  });
+  // Retention prunes by filename within one directory, and both shadow
+  // ledgers produce identically-named snapshots — sharing "backups" would let
+  // one environment prune the other's history.
+  assert.deepEqual(backupTargetFor({ shadowMode: true, useTestnet: true }), {
+    dbPath: "gridbot.shadow.db",
+    dir: join("backups", "shadow"),
+  });
+  assert.deepEqual(backupTargetFor({ shadowMode: true, useTestnet: false }), {
+    dbPath: "gridbot.shadow.live.db",
+    dir: join("backups", "shadow-live"),
+  });
 });
 
 test("retention on an empty directory does nothing", () => {
