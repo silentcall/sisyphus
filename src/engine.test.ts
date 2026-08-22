@@ -2347,6 +2347,42 @@ test("a repeated halt awaits the in-flight cancel-all cleanup", async () => {
   store.close();
 });
 
+test("bug fix: a halt still cancels everything when preserving obligations throws", async () => {
+  const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
+  // addPendingPair throws by design on a non-equivalent obligation, and a
+  // legacy exponential dust string throws in toUnits. Either way the throw
+  // used to reject the cleanup promise BEFORE cancel-all — leaving every
+  // order resting through a hard halt.
+  store.openProtectiveSells = () => {
+    throw new Error("non-equivalent inventory obligation already exists");
+  };
+  const gateway = new TestGateway();
+  const events: string[] = [];
+  const alerts: string[] = [];
+  const engine = new Engine({
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate: stubGate(),
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
+    alert: (t) => alerts.push(t),
+    onEvent: (k, m) => events.push(`${k}: ${m}`),
+    haltCancelRetryDelaysMs: [1, 1],
+    sleepFn: async () => {},
+  });
+
+  await engine.haltNow("preservation failure drill");
+
+  assert.equal(gateway.cancelAllCalls, 1, "the safety action must run even when bookkeeping fails");
+  assert.ok(
+    events.some((e) => e.includes("preserving protective SELL obligations FAILED")),
+    "the failure is recorded, not swallowed",
+  );
+  assert.ok(alerts.some((a) => a.includes("HALT CLEANUP")), "and the operator is told");
+  store.close();
+});
+
 test("halt cleanup exhausting all retries alerts loudly with the flatten instruction", async () => {
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-engine-")), "test.db"));
   const gateway = new TestGateway();

@@ -402,7 +402,21 @@ export class Engine {
     this.#d.alert(`HARD HALT: ${reason}`);
     this.#haltCleanupPending = true;
     this.#haltCleanup = (async () => {
-      const preserved = this.#preserveProtectiveSellObligations();
+      // Preservation is best-effort bookkeeping; cancel-all is the safety
+      // action. `addPendingPair` throws by design on a non-equivalent existing
+      // obligation, and letting that reject the cleanup would leave every
+      // order resting through a hard halt — the one thing a halt exists to
+      // prevent. Record the failure loudly and go on to cancel.
+      let preserved = 0;
+      try {
+        preserved = this.#preserveProtectiveSellObligations();
+      } catch (e) {
+        const message =
+          `preserving protective SELL obligations FAILED: ${(e as Error).message} — ` +
+          "cancelling anyway; inventory will surface as unrepresented and reconcile must refuse unsafe repair";
+        this.#d.onEvent("halt", message);
+        this.#d.alert(`HALT CLEANUP: ${message}`);
+      }
       if (preserved > 0) {
         this.#d.onEvent(
           "halt",
