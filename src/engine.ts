@@ -749,6 +749,24 @@ export class Engine {
           void this.quarantineNow(`disposal scope mismatch for ${r.clientOrderId}`, r);
           return;
         }
+        // Same hole as the main report path, one branch over: `openDisposals`
+        // filters on the three open statuses, so writing an unrecognized one
+        // drops the row out of the open set with base that may never have
+        // sold. Reconcile already refuses unknown statuses on both of its
+        // disposal paths; this is the last writer that did not.
+        //
+        // Refusing means NOT writing: the row keeps its last known status and
+        // stays visible as an open disposal, which is the recoverable
+        // direction. Quarantine closes admission anyway, so nothing re-places
+        // it behind the operator's back.
+        if (!isExchangeOrderStatus(queried.status)) {
+          void this.quarantineNow(
+            `disposal ${r.clientOrderId} returned unrecognized status ${JSON.stringify(queried.status)} ` +
+              `(executed ${queried.executedQty}) — this build has no settlement rule for it`,
+            r,
+          );
+          return;
+        }
         this.#d.store.updateDisposal(
           r.clientOrderId,
           queried.status,

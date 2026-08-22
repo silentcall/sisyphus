@@ -2305,6 +2305,49 @@ test("a live disposal execution report dispatches to the disposal ledger without
   store.close();
 });
 
+test("bug fix: a disposal whose exchange status is unrecognized quarantines and keeps the row open", async () => {
+  const { engine, gateway, events, store } = build();
+  store.recordPendingDisposal({
+    clientOrderId: "rotDstream2",
+    planId: "rotation-live",
+    symbol: "BTCUSDT",
+    qty: "0.00016",
+    price: "56000.00",
+  });
+  const before = store.getDisposal("rotDstream2")!.status;
+  gateway.queryResult = {
+    clientOrderId: "rotDstream2",
+    orderId: 813,
+    symbol: "BTCUSDT",
+    side: "SELL",
+    price: "56000.00000000",
+    origQty: "0.00016000",
+    executedQty: "0.00004",
+    cummulativeQuoteQty: "2.24",
+    status: "EXPIRED_IN_MATCH",
+  };
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: "rotDstream2",
+      orderId: 813,
+      side: "SELL",
+      executionType: "EXPIRED",
+      status: "EXPIRED_IN_MATCH",
+      tradeId: -1,
+    }),
+  );
+
+  assert.equal(engine.quarantined, true);
+  // openDisposals() filters on the three open statuses, so writing the unknown
+  // one would drop this row out of the open set with base that never sold.
+  assert.equal(store.getDisposal("rotDstream2")?.status, before, "the unknown status is never stored");
+  assert.equal(store.openDisposals("BTCUSDT").length, 1, "the disposal stays visible for the operator");
+  assert.ok(events.some((e) => e.includes("unrecognized status") && e.includes("EXPIRED_IN_MATCH")));
+  await engine.stopForRotation();
+  store.close();
+});
+
 test("a non-TRADE execution type never records or applies a fee even with a trade id", async () => {
   const { engine, store, gateway } = build();
   await engine.start(55499, 55501);
