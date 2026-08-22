@@ -9,6 +9,7 @@ import {
   assertStartupLedgerReady,
   captureStagedConfigSnapshot,
   LIVE_WEB_CONTROL_WARNING,
+  postReconnectAction,
   prepareManualRotation,
   redactControlToken,
   resolveWebControlBindAddress,
@@ -19,6 +20,7 @@ import {
   stopQueuedMessage,
   synchronizeControlTokenAtStartup,
 } from "./index.js";
+import type { ReconcileReport } from "./reconcile.js";
 import { GridStore } from "./state.js";
 import { WebAuth } from "./webAuth.js";
 
@@ -279,4 +281,45 @@ test("startup refuses a database stamped for a different trading environment", (
     /database ledger environment is TESTNET.*running config is LIVE.*separate LIVE database.*refusing to mix/i,
   );
   store.close();
+});
+
+// ---- post-reconnect decision (a reconnect is not a reason to cancel BUYs) ----
+
+function reportWith(overrides: Partial<ReconcileReport>): ReconcileReport {
+  return {
+    ok: true,
+    adopted: [],
+    synced: [],
+    closedNeverPlaced: [],
+    missedFills: [],
+    unexplained: [],
+    feeGaps: [],
+    restoredObligations: [],
+    inventoryDiscrepancies: [],
+    notes: [],
+    unresolved: [],
+    ...overrides,
+  };
+}
+
+test("a reconnect quarantines only on a real ledger/exchange disagreement", () => {
+  assert.equal(postReconnectAction(reportWith({})), "resume");
+
+  // The bug this replaced: ok=false with nothing actually in disagreement is
+  // the fee-gated state the engine is already trading through with BUYs
+  // paused. Quarantining there cancels every open BUY because Binance
+  // dropped a socket, and blocks the restart afterwards.
+  assert.equal(postReconnectAction(reportWith({ ok: false })), "resume-deferred");
+  assert.equal(
+    postReconnectAction(reportWith({ ok: false, feeGaps: ["g1_B_L3: commission with no asset"] })),
+    "resume-deferred",
+  );
+
+  for (const disagreement of [
+    { unexplained: ["someone_elses_order"] },
+    { unresolved: ["g1_B_L3: unknown exchange status"] },
+    { inventoryDiscrepancies: ["ledger claims 0.0004 base the account does not hold"] },
+  ]) {
+    assert.equal(postReconnectAction(reportWith({ ok: false, ...disagreement })), "quarantine");
+  }
 });

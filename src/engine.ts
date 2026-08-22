@@ -31,7 +31,13 @@ import type { GateStatus, Candle } from "./regime.js";
 import type { RiskMonitor } from "./risk.js";
 import { isOpenStatus, ledgerEnvironment, type GridStore, type OrderRow } from "./state.js";
 import type { ExecutionReport } from "./binanceWs.js";
-import { reconcile, type ExchangeOrder, type ExchangeTrade, type MissedFill } from "./reconcile.js";
+import {
+  reconcile,
+  reconcileDisagreements,
+  type ExchangeOrder,
+  type ExchangeTrade,
+  type MissedFill,
+} from "./reconcile.js";
 import type { FeeRateSource } from "./feeConverter.js";
 
 /** Thrown by gateways when LIMIT_MAKER would immediately match (Binance -2010). */
@@ -661,18 +667,8 @@ export class Engine {
       },
     );
     this.#syncFeeIntegrityPause();
-    // NOT `!result.ok`. That is false whenever ANY open fatal fee gap or ANY
-    // pending deferred consequence exists anywhere in the ledger, and those
-    // are deliberately survivable states that pause buys and leave protective
-    // SELLs resting. Quarantining on them would let one unrelated deferred
-    // consequence turn a routine stale-BUY cleanup into a cancel-all of every
-    // open BUY. Quarantine belongs to conditions that mean the ledger and the
-    // exchange genuinely disagree.
-    const disagreements = [
-      ...result.unexplained,
-      ...result.unresolved,
-      ...result.inventoryDiscrepancies,
-    ];
+    // NOT `!result.ok` — see `reconcileDisagreements`.
+    const disagreements = reconcileDisagreements(result);
     if (disagreements.length > 0) {
       void this.quarantineNow(
         `stale partial BUY settlement failed for ${[...queriedKnown.keys()].join(", ")}: ` +

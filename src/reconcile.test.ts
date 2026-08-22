@@ -8,6 +8,7 @@ import { GridStore } from "./state.js";
 import {
   reconcile as reconcileWithOptions,
   formatReconcileReport,
+  reconcileDisagreements,
   type ExchangeOrder,
   type ExchangeView,
   type ReconcileOptions,
@@ -627,6 +628,61 @@ test("commission with no asset identity is fatal and defers the BUY consequence"
   assert.equal(report.ok, false);
   assert.equal(store.pendingPairs("BTCUSDT").length, 0);
   assert.equal(store.deferredConsequences().length, 1);
+  store.close();
+});
+
+test("a fee-gated report is not-ok but names NO disagreement, so a running engine never quarantines on it", async () => {
+  const store = freshStore();
+  const clientOrderId = "g1_B_L3_fee_gate_not_a_disagreement";
+  store.recordPendingNew({ ...BASE, clientOrderId });
+  store.ackOrder(clientOrderId, 4285);
+  const terminal = exchangeOrder({
+    clientOrderId,
+    orderId: 4285,
+    status: "FILLED",
+    executedQty: "0.00016",
+    cummulativeQuoteQty: "8.48",
+  });
+  const report = await reconcile(store, {
+    openOrders: async () => [],
+    queryOrder: async () => terminal,
+    tradesForOrder: async () => [{
+      symbol: "BTCUSDT",
+      orderId: 4285,
+      tradeId: 4926,
+      price: "53000.00",
+      qty: "0.00016",
+      quoteQty: "8.48",
+      commission: 0.000001,
+      commissionAsset: null,
+      time: 1234,
+    }],
+  });
+  // Startup still refuses on this: declining to begin is cheap.
+  assert.equal(report.ok, false);
+  assert.equal(store.deferredConsequences("PENDING").length, 1);
+  // A RUNNING engine must not: quarantine cancels every open BUY, and this
+  // state is the survivable one that only pauses them. The post-reconnect
+  // path and the stale-partial-BUY path both gate on exactly this list.
+  assert.deepEqual(reconcileDisagreements(report), []);
+  store.close();
+});
+
+test("an unexplained exchange order IS a disagreement", async () => {
+  const store = freshStore();
+  const foreign = exchangeOrder({
+    clientOrderId: "someone_elses_order",
+    orderId: 5285,
+    status: "NEW",
+  });
+  const report = await reconcile(store, {
+    openOrders: async () => [foreign],
+    queryOrder: async () => foreign,
+    tradesForOrder: async () => [],
+  });
+  assert.equal(report.ok, false);
+  assert.deepEqual(reconcileDisagreements(report), report.unexplained);
+  assert.equal(reconcileDisagreements(report).length > 0, true);
   store.close();
 });
 

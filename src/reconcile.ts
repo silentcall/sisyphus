@@ -78,7 +78,8 @@ export interface MissedFill {
 }
 
 export interface ReconcileReport {
-  /** false -> caller must refuse startup or enter quarantine. */
+  /** false -> the caller must refuse STARTUP. It is not a quarantine trigger:
+   *  see `reconcileDisagreements`. */
   ok: boolean;
   adopted: string[];
   synced: string[];
@@ -825,6 +826,25 @@ export async function reconcile(
     report.synced.push(...stagedConsequenceSynced);
   }
   return report;
+}
+
+/**
+ * The subset of a failed report that means the ledger and the exchange
+ * genuinely disagree — the only thing a RUNNING engine may quarantine on.
+ *
+ * `report.ok` is deliberately stricter: it is also false whenever any open
+ * fatal fee gap or any pending deferred consequence exists anywhere in the
+ * ledger. Those are survivable by design — they pause BUYs and leave
+ * protective SELLs resting — so an engine that quarantined on them would let
+ * one unrelated deferred consequence turn a routine reconnect into a
+ * cancel-all of every open BUY. Startup is the exception and still refuses on
+ * `!ok`: declining to begin trading is not the same as tearing down a book
+ * that is already standing.
+ *
+ * Both runtime callers go through here so the two cannot drift apart again.
+ */
+export function reconcileDisagreements(report: ReconcileReport): string[] {
+  return [...report.unexplained, ...report.unresolved, ...report.inventoryDiscrepancies];
 }
 
 /** Human-readable summary for logs/alerts (full diff on halt). */

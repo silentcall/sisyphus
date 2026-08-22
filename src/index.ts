@@ -19,7 +19,14 @@ import { BinanceRest, BinanceApiError, isWouldMatchError, signQuery, accountBase
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
 import { GridStore, ledgerDatabasePath, ledgerEnvironment, modeLabel } from "./state.js";
-import { reconcile, formatReconcileReport, type ExchangeOrder, type ExchangeView } from "./reconcile.js";
+import {
+  reconcile,
+  formatReconcileReport,
+  reconcileDisagreements,
+  type ExchangeOrder,
+  type ExchangeView,
+  type ReconcileReport,
+} from "./reconcile.js";
 import { FeeConverter } from "./feeConverter.js";
 import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
 import { Engine, WouldMatchRejection, type OrderGateway } from "./engine.js";
@@ -140,6 +147,23 @@ export function synchronizeControlTokenAtStartup(
     store.close();
   }
   if (config.webControlEnabled && removed) validateControlToken(raw);
+}
+
+export type PostReconnectAction = "quarantine" | "resume" | "resume-deferred";
+
+/**
+ * What a reconnect's reconciliation means for a RUNNING engine.
+ *
+ * A reconnect is routine, so only a genuine ledger/exchange disagreement may
+ * quarantine — that cancels every open BUY. `!report.ok` is also false for an
+ * unresolved fee gap or a pending deferred consequence, which the engine is
+ * already trading through with BUYs paused; escalating those to a cancel-all
+ * because Binance dropped a socket is the bug this function exists to prevent.
+ * Startup keeps the stricter `!ok` rule: refusing to begin is not a teardown.
+ */
+export function postReconnectAction(report: ReconcileReport): PostReconnectAction {
+  if (reconcileDisagreements(report).length > 0) return "quarantine";
+  return report.ok ? "resume" : "resume-deferred";
 }
 
 /** Refuse an environment mismatch before startup makes any exchange request. */
@@ -783,13 +807,21 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         environment: ledgerEnvironment(config),
       });
       logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
-      if (!report.ok) {
+      const action = postReconnectAction(report);
+      if (action === "quarantine") {
         onEvent(
           "reconcile",
           `post-reconnect reconciliation failed — halting:\n${formatReconcileReport(report)}`,
         );
         await engine.quarantineNow("post-reconnect reconciliation found unrepairable mismatches");
         return;
+      }
+      if (action === "resume-deferred") {
+        onEvent(
+          "reconcile",
+          "post-reconnect reconciliation agrees with the exchange, but consequences remain deferred " +
+            "behind unresolved fee evidence — resuming with BUYs paused (npm run resolve-fee-gap)",
+        );
       }
       if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
       await engine.resumeAfterStreamGap(epoch);
