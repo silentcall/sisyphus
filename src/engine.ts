@@ -705,8 +705,15 @@ export class Engine {
       );
       await this.#afterFill(settled);
     }
-    for (const [clientOrderId, queried] of queriedKnown) {
-      if (!isOpenStatus(queried?.status ?? "")) {
+    // Forget the throttle only once the LEDGER row is settled, not merely
+    // because the exchange snapshot is terminal. When the settlement is
+    // deferred behind a fee gap the row stays PARTIALLY_FILLED with an
+    // unchanged updatedAt, so it requalifies as a candidate immediately —
+    // dropping the throttle there bought another cancel, query and full
+    // reconcile every single candle until someone ran resolve-fee-gap.
+    for (const clientOrderId of queriedKnown.keys()) {
+      const local = this.#d.store.getOrder(clientOrderId);
+      if (!isOpenStatus(local?.status ?? "")) {
         this.#partialBuyCancelAttemptAt.delete(clientOrderId);
       }
     }

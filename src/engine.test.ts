@@ -499,6 +499,65 @@ test("several stale partial BUYs settle through ONE reconcile, not one per candi
   store.close();
 });
 
+test("bug fix: a stale partial BUY deferred behind a fee gap is retried on the throttle, not every candle", async () => {
+  let now = 1_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => now);
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.side === "BUY")!;
+  const orderId = 910;
+
+  // A commission with no asset identity is a FATAL fee gap: the terminal
+  // consequence is deferred, so the ledger row stays PARTIALLY_FILLED with an
+  // unchanged updatedAt even after the exchange says CANCELED.
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId,
+      status: "PARTIALLY_FILLED",
+      executedQty: "0.00010",
+      cummulativeQuoteQty: "5.50",
+      lastExecutedQty: "0.00010",
+      lastExecutedPrice: buy.price,
+      commission: 0.000002,
+      commissionAsset: null,
+    }),
+  );
+  gateway.queryResults.set(buy.clientOrderId, {
+    clientOrderId: buy.clientOrderId,
+    orderId,
+    symbol: "BTCUSDT",
+    side: "BUY",
+    price: buy.price,
+    origQty: buy.qty,
+    executedQty: "0.00010",
+    cummulativeQuoteQty: "5.50",
+    status: "CANCELED",
+  });
+
+  const attempts = (): number => gateway.canceled.filter((id) => id === buy.clientOrderId).length;
+  now += 2 * HOUR;
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+  assert.equal(attempts(), 1, "the stale remainder is cancelled once");
+  assert.equal(
+    store.getOrder(buy.clientOrderId)?.status,
+    "PARTIALLY_FILLED",
+    "settlement is deferred behind the fee gap",
+  );
+
+  // The bug: the throttle was cleared because the EXCHANGE status was
+  // terminal, so the still-PARTIALLY_FILLED row requalified immediately and
+  // bought another cancel, query and full reconcile every single candle.
+  now += 60_000;
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+  assert.equal(attempts(), 1, "a minute later it is still throttled");
+
+  // The throttle is a delay, not a latch: past the retry window it tries again.
+  now += 6 * 60_000;
+  await engine.onCandleClose(CANDLE_IN_RANGE);
+  assert.equal(attempts(), 2, "past PARTIAL_BUY_CANCEL_RETRY_MS the retry resumes");
+  store.close();
+});
+
 test("quarantine latching mid-cleanup still settles the BUY already canceled", async () => {
   let now = 1_000_000;
   const { engine, store, gateway } = build({}, undefined, () => now);
