@@ -184,6 +184,12 @@ test("load older exposes and disables a no-older-events terminal state", () => {
   assert.equal(button(20, true).text, "No older events");
   assert.equal(button(20, false).disabled, false);
   assert.equal(button(20, false).text, "Load older");
+  // At the cap the button greys out but history has NOT ended — saying
+  // "Load older" there is a lie the operator cannot see through.
+  assert.equal(button(500, false).disabled, true);
+  assert.equal(button(500, false).text, "Oldest 500 loaded");
+  assert.equal(button(10, false, 10).text, "Oldest 10 loaded");
+  assert.equal(button(0, false).disabled, true, "nothing loaded yet, nothing older to ask for");
   assert.match(jsCode, /incoming\.length < 100\) logsEndReached = true/);
 });
 

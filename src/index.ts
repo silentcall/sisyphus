@@ -166,6 +166,25 @@ export function postReconnectAction(report: ReconcileReport): PostReconnectActio
   return report.ok ? "resume" : "resume-deferred";
 }
 
+/**
+ * The exclusive lock names one ledger file for the life of the process. If a
+ * config edit between sessions would move the ledger, restart instead: taking
+ * a second lock here would leave the first one held for a file nobody is
+ * using, and continuing without one abandons single-writer safety entirely.
+ */
+export function assertLockedLedgerUnchanged(
+  lockedDatabasePath: string,
+  config: Pick<GridBotConfig, "useTestnet" | "shadowMode">,
+): void {
+  const wanted = ledgerDatabasePath(config);
+  if (wanted !== lockedDatabasePath) {
+    throw new Error(
+      `config now selects ${wanted} but this process holds the exclusive lock on ${lockedDatabasePath} — ` +
+        "stop the bot and start it again to move ledgers",
+    );
+  }
+}
+
 /** Refuse an environment mismatch before startup makes any exchange request. */
 export function assertLedgerEnvironmentAtStartup(
   databasePath: string,
@@ -1348,6 +1367,11 @@ async function main(): Promise<void> {
   try {
     for (;;) {
       const startupConfig = loadConfigFile();
+      // The lock was taken once, for one file. Config is reloaded every
+      // iteration, so a mode edit between rotations would point runSession at
+      // a ledger this process holds no lock for — and the environment
+      // assertion below would be reading the wrong database to check it.
+      assertLockedLedgerUnchanged(dbPath, startupConfig);
       assertLedgerEnvironmentAtStartup(lock.databasePath, startupConfig);
       synchronizeControlTokenAtStartup(lock.databasePath, startupConfig);
       const { plan, store } = await runSession();

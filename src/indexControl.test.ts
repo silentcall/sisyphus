@@ -9,6 +9,7 @@ import {
   assertStartupLedgerReady,
   captureStagedConfigSnapshot,
   LIVE_WEB_CONTROL_WARNING,
+  assertLockedLedgerUnchanged,
   postReconnectAction,
   prepareManualRotation,
   redactControlToken,
@@ -322,4 +323,22 @@ test("a reconnect quarantines only on a real ledger/exchange disagreement", () =
   ]) {
     assert.equal(postReconnectAction(reportWith({ ok: false, ...disagreement })), "quarantine");
   }
+});
+
+test("a mode edit between sessions is refused rather than run against an unlocked ledger", () => {
+  const testnet = { useTestnet: true, shadowMode: false };
+  assert.doesNotThrow(() => assertLockedLedgerUnchanged("gridbot.db", testnet));
+  assert.doesNotThrow(() =>
+    assertLockedLedgerUnchanged("gridbot.shadow.db", { useTestnet: true, shadowMode: true }),
+  );
+  // Editing shadowMode while the bot runs would have pointed the next session
+  // at gridbot.shadow.db while the process still held gridbot.db's lock.
+  assert.throws(
+    () => assertLockedLedgerUnchanged("gridbot.db", { useTestnet: true, shadowMode: true }),
+    /gridbot\.shadow\.db.*exclusive lock on gridbot\.db.*start it again/s,
+  );
+  assert.throws(
+    () => assertLockedLedgerUnchanged("gridbot.shadow.db", { useTestnet: false, shadowMode: true }),
+    /gridbot\.shadow\.live\.db/,
+  );
 });

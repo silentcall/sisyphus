@@ -45,9 +45,12 @@
   }
 
   function olderButtonState(eventCount, endReached, cap = LOG_PAGE_CAP) {
+    // Three reasons the button can be disabled, and the operator is entitled
+    // to know which. At the cap, history continues — the window does not.
+    const atCap = !endReached && eventCount >= cap;
     return {
       disabled: endReached || eventCount === 0 || eventCount >= cap,
-      text: endReached ? "No older events" : "Load older",
+      text: endReached ? "No older events" : atCap ? `Oldest ${cap} loaded` : "Load older",
     };
   }
 
