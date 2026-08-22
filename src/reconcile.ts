@@ -12,6 +12,7 @@
 
 import {
   GridStore,
+  isExchangeOrderStatus,
   isOpenStatus,
   type ActiveLedgerEnvironment,
   type FeeGapRow,
@@ -111,16 +112,8 @@ export interface ReconcileOptions {
   sleepFn?: (ms: number) => Promise<void>;
 }
 
-function isKnownStatus(s: string): s is OrderStatus {
-  return (
-    s === "NEW" ||
-    s === "PARTIALLY_FILLED" ||
-    s === "FILLED" ||
-    s === "CANCELED" ||
-    s === "REJECTED" ||
-    s === "EXPIRED"
-  );
-}
+/** One definition, shared with the live executionReport path in engine.ts. */
+const isKnownStatus = isExchangeOrderStatus;
 
 function toRowStatus(s: OrderStatus): OrderStatus {
   return s;

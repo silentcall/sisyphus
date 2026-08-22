@@ -29,7 +29,13 @@ import {
 import { buildClientOrderId, computeGridLevels, makeOrderIdSuffix, type OrderSide } from "./grid.js";
 import type { GateStatus, Candle } from "./regime.js";
 import type { RiskMonitor } from "./risk.js";
-import { isOpenStatus, ledgerEnvironment, type GridStore, type OrderRow } from "./state.js";
+import {
+  isExchangeOrderStatus,
+  isOpenStatus,
+  ledgerEnvironment,
+  type GridStore,
+  type OrderRow,
+} from "./state.js";
 import type { ExecutionReport } from "./binanceWs.js";
 import {
   reconcile,
@@ -786,9 +792,28 @@ export class Engine {
           });
         }
       }
+      // Reconcile refuses an unrecognized exchange status (step 26); the live
+      // report path must too, and for a sharper reason. `statusRank[unknown]`
+      // is undefined, `undefined < n` is false, so the monotonicity guard
+      // waves it through, `terminal` is false, and the raw string lands in
+      // orders.status. That row is then neither open nor terminal: invisible
+      // to openOrders() and to reconcile, and carrying no protective SELL for
+      // base it may already have acquired. EXPIRED_IN_MATCH (self-trade
+      // prevention) is exactly this shape and only fires on live.
+      if (!isExchangeOrderStatus(r.status)) {
+        // `void`, not `await`: quarantineNow returns #queue, and this task is
+        // running inside it — awaiting deadlocks. Same shape as the
+        // more-executed-quantity branch below.
+        void this.quarantineNow(
+          `executionReport for ${r.clientOrderId} carries unrecognized status ${JSON.stringify(r.status)} ` +
+            `(executed ${r.executedQty}) — this build has no settlement rule for it`,
+          r,
+        );
+        return;
+      }
       const state = {
         clientOrderId: r.clientOrderId,
-        status: r.status as OrderRow["status"],
+        status: r.status,
         executedQty: r.executedQty,
         cummulativeQuoteQty: r.cummulativeQuoteQty,
         exchangeOrderId: r.orderId,
@@ -808,7 +833,7 @@ export class Engine {
       const currentTerminal = statusRank[current.status] === 3;
       const stateRegressed =
         (currentTerminal && r.status !== current.status) ||
-        statusRank[r.status as OrderRow["status"]] < statusRank[current.status] ||
+        statusRank[r.status] < statusRank[current.status] ||
         Number(r.executedQty) < Number(current.executedQty) ||
         Number(r.cummulativeQuoteQty) < Number(current.cummulativeQuoteQty);
       if (stateRegressed) {

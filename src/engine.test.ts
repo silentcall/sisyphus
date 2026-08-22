@@ -2115,6 +2115,41 @@ test("unknown executionReport persists evidence and quarantines while protective
   store.close();
 });
 
+test("bug fix: an unrecognized exchange status quarantines instead of landing in the ledger", async () => {
+  const { engine, gateway, events, store } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.side === "BUY")!;
+  const before = store.getOrder(buy.clientOrderId)!.status;
+
+  // Self-trade prevention. statusRank has no entry, so the monotonicity guard
+  // passes it, `terminal` is false, and the raw string used to be written
+  // straight into orders.status — a row neither open nor terminal, invisible
+  // to openOrders() and holding no protective SELL for the base it acquired.
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      orderId: 4242,
+      status: "EXPIRED_IN_MATCH",
+      executedQty: "0.00008",
+      cummulativeQuoteQty: "4.24",
+    }),
+  );
+
+  assert.equal(engine.quarantined, true);
+  assert.equal(store.getOrder(buy.clientOrderId)!.status, before, "the unknown status is never stored");
+  assert.ok(events.some((e) => e.includes("unrecognized status") && e.includes("EXPIRED_IN_MATCH")));
+  assert.equal(gateway.cancelAllCalls, 0, "quarantine cancels known BUYs, never symbol-wide");
+  assert.equal(
+    store.unknownExecutionReports().some((row) => row.status === "EXPIRED_IN_MATCH"),
+    true,
+    "the raw report is durable evidence",
+  );
+  // The quarantine cleanup is privileged queued work; let it finish before
+  // the store closes under it.
+  await engine.stopForRotation();
+  store.close();
+});
+
 test("unknown-report quarantine queries order and trades for every lifecycle shape, including disappeared fills", async () => {
   const cases = [
     { name: "new", status: "NEW", executionType: "NEW", executedQty: "0", queryStatus: "NEW" },

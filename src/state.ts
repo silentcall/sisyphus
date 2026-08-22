@@ -72,6 +72,29 @@ export function modeLabel(config: LedgerModeConfig): ModeLabel {
   return MODE_LABELS[ledgerEnvironment(config)];
 }
 
+/**
+ * The statuses the EXCHANGE may report. `PENDING_NEW` is local-only — it is
+ * written ahead of the REST call and never comes back from Binance.
+ *
+ * Anything outside this set (`EXPIRED_IN_MATCH` from self-trade prevention,
+ * `PENDING_CANCEL`, whatever Binance adds next) is a status this build has no
+ * settlement rule for, and must be refused rather than stored: a row holding
+ * an unrecognized status is neither open nor terminal, so it is invisible to
+ * `openOrders()` AND produces no cycle or protective obligation.
+ */
+export const EXCHANGE_ORDER_STATUSES: readonly OrderStatus[] = [
+  "NEW",
+  "PARTIALLY_FILLED",
+  "FILLED",
+  "CANCELED",
+  "REJECTED",
+  "EXPIRED",
+];
+
+export function isExchangeOrderStatus(s: string): s is OrderStatus {
+  return (EXCHANGE_ORDER_STATUSES as readonly string[]).includes(s);
+}
+
 export const OPEN_STATUSES: readonly OrderStatus[] = ["PENDING_NEW", "NEW", "PARTIALLY_FILLED"];
 
 export function isOpenStatus(s: string): boolean {
