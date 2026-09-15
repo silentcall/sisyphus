@@ -13,6 +13,11 @@
  *  point, and this module refuses to print one (22.5). */
 export const MIN_OBS = 30;
 
+/** The label of the synthetic origin point `riskAdjusted` prepends. It can
+ *  surface as a drawdown's peak day, so it must read as words, not as a
+ *  sentinel: "peak window start to trough 2026-09-05". */
+export const ORIGIN_DAY = "window start";
+
 /** Trading days per year. 365, not 252: crypto has no weekends. */
 export const PERIODS_PER_YEAR = 365;
 
@@ -246,7 +251,9 @@ export function riskAdjusted(
   originEquityQuote?: number,
 ): RiskAdjusted {
   const series =
-    originEquityQuote === undefined ? points : [{ day: "start", equityQuote: originEquityQuote }, ...points];
+    originEquityQuote === undefined
+      ? points
+      : [{ day: ORIGIN_DAY, equityQuote: originEquityQuote }, ...points];
   const returns = dailyReturns(series, totalQuoteCapital);
   const first = series[0]?.equityQuote ?? 0;
   const last = series.at(-1)?.equityQuote ?? 0;
@@ -285,6 +292,7 @@ export function buyAndHoldCurve(args: {
   entryPrice: number | null;
   closes: readonly { day: string; close: number }[];
   totalQuoteCapital: number;
+  /** A fraction (0.00075 = 0.075%), exactly as `config.feePctPerSide`. */
   feePctPerSide: number;
 }): BenchmarkCurve {
   const { entryPrice, closes, totalQuoteCapital, feePctPerSide } = args;
@@ -294,7 +302,10 @@ export function buyAndHoldCurve(args: {
   if (!(totalQuoteCapital > 0)) return { ok: false, reason: "totalQuoteCapital is not positive" };
   if (closes.length === 0) return { ok: false, reason: "no closing prices in this window" };
 
-  const deployed = totalQuoteCapital * (1 - feePctPerSide / 100);
+  // feePctPerSide is a FRACTION throughout the codebase (0.001 = 0.1%),
+  // never a percent. Dividing by 100 here once credited the benchmark an
+  // entry fee 100x too small, flattering buy-and-hold in every head-to-head.
+  const deployed = totalQuoteCapital * (1 - feePctPerSide);
   const units = deployed / entryPrice;
   return {
     ok: true,

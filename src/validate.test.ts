@@ -37,7 +37,7 @@ test("a short window prints the refusal in place of both ratios", () => {
     closes: closes(5, () => 100),
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(a.ok && a.bot);
   const text = formatRiskAdjusted("bot", a.bot);
@@ -58,7 +58,7 @@ test("a window missing one day's mark refuses the whole window", () => {
     closes: closes(MIN_OBS + 1, () => 100),
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.equal(a.ok, false);
   assert.match(a.reason ?? "", /no end-of-day inventory mark/);
@@ -71,7 +71,7 @@ test("a blocked benchmark reports why, and the bot's own metrics still print", (
     closes: closes(MIN_OBS + 1, () => 100),
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
     benchmarkBlockedReason: "window spans generations 3, 4",
   });
   assert.ok(a.ok);
@@ -87,7 +87,7 @@ test("the benchmark is computed on the same capital and scored the same way", ()
     closes: closes(n, (i) => 100 - i), // a falling market
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(a.ok && a.benchmark && a.bot);
   assert.equal(a.benchmark.n, a.bot.n, "both curves span the same observations");
@@ -116,7 +116,7 @@ test("riskAdjusted on a rising market still reports the equity drawdown it had",
     closes: closes(MIN_OBS + 1, () => 100),
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(a.ok && a.points);
   assert.equal(riskAdjusted(a.points, 1000).drawdown.troughDay, day(10));
@@ -197,7 +197,7 @@ test("a benchmark day without a close blocks the comparison instead of shifting 
     closes: holey,
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(a.ok && a.bot);
   assert.equal(a.benchmark, undefined);
@@ -211,7 +211,7 @@ test("extra closes outside the window do not stretch the benchmark", () => {
     closes: closes(n + 40, () => 100), // 40 days the bot has no data for
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(a.ok && a.benchmark && a.bot);
   assert.equal(a.benchmark.n, a.bot.n);
@@ -224,7 +224,7 @@ test("review (22) finding 2: analyseWindow applies a known origin to BOTH curves
     closes: closes(n, (i) => 100 - i),
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
     originEquityQuote: 0,
   });
   assert.ok(withOrigin.ok && withOrigin.bot && withOrigin.benchmark);
@@ -236,7 +236,7 @@ test("review (22) finding 2: analyseWindow applies a known origin to BOTH curves
     closes: closes(n, (i) => 100 - i),
     entryPrice: 100,
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(without.ok && without.bot && without.benchmark);
   assert.equal(without.originKnown, false);

@@ -1237,7 +1237,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         const today = store.realizedSince(utcMidnight(now), scope);
         const allTime = store.realizedSince(0, scope);
         const unrealized = risk.unrealized(mid);
-        const open = store.openOrders();
+        // Symbol-scoped: a ledger that rotated keeps the old symbol's rows.
+        const open = store.openOrders().filter((o) => o.symbol === config.symbol);
         const start = store.generationStart(generation, config.symbol, environment);
         // 62 rows: a re-range day carries two, and the builder keeps 30 days.
         const rows = store.dailyStatsRows({ symbol: config.symbol, source: dailyLedger.source, limit: 62 });
@@ -1268,6 +1269,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           upperBound: config.upperBound,
           fills: store
             .recentFills(60)
+            .filter((o) => o.symbol === config.symbol)
             .map((o) => ({ ts: o.updatedAt, side: o.side, price: Number(o.price) }))
             .reverse(),
         });

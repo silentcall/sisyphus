@@ -148,3 +148,32 @@ test("amendment 2026-09-15: flatten refuses inside the paper container, before a
     "the refusal runs before the key is loaded",
   );
 });
+
+test("ultrareview 2026-09-15: runFlatten itself refuses under the paper pin, so rotate cannot bypass it", async () => {
+  let calls = 0;
+  const rest = {
+    signed: async () => {
+      calls += 1;
+      return [];
+    },
+  } as unknown as Parameters<typeof runFlatten>[0]["rest"];
+  const lines: string[] = [];
+  await assert.rejects(
+    () =>
+      runFlatten({
+        rest,
+        symbol: "BTCUSDT",
+        out: (l) => lines.push(l),
+        env: { SISYPHUS_FORCE_SHADOW: "true" },
+      }),
+    /flatten refused/,
+  );
+  assert.equal(calls, 0, "no exchange call is made");
+  assert.match(lines[0] ?? "", /paper instance/);
+  const src = readFileSync("src/rotate.ts", "utf8");
+  assert.match(
+    src,
+    /runFlatten\(\{ rest, symbol, out \}\)/,
+    "rotate reaches cancel-all only through runFlatten",
+  );
+});

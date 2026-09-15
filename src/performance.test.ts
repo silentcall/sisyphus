@@ -53,7 +53,7 @@ function inputs(over: Partial<PerformanceInputs> = {}): PerformanceInputs {
     entryPrice: 100,
     totalQuoteCapital: 1000,
     maxUnrealizedLossQuote: 50,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
     realizedAllQuote: 30,
     realizedTodayQuote: 2,
     cyclesAll: 40,

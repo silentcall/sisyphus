@@ -1221,3 +1221,20 @@ in the page. README carries the operator runbook. Branch merged to `main`.
 
 **Never run:** no container has been built from this tree, no live key
 exists in any file I have seen, and the paper service has never started.
+
+### Ultrareview round on the whole session (`review-base-2026-09-15`..`e32727b`) — 4 found, ALL FIXED
+
+1. **The buy-and-hold entry fee was 100× too small.** `feePctPerSide` is a
+   FRACTION everywhere (0.00075 = 0.075%); `buyAndHoldCurve` divided it by
+   100 again. On a 1000 allocation the benchmark paid 0.0075 instead of 0.75,
+   flattering "doing nothing" in every head-to-head, CLI and web. The tests
+   had used 0.1 meaning 0.1% and passed. Fixed; fixtures now use fractions.
+2. **`rotate` bypassed the paper-pin flatten refusal** — it calls
+   `runFlatten` directly, and the guard lived only in flatten's CLI main.
+   The guard now lives inside `runFlatten`, so every entry point refuses.
+3. The synthetic origin point's label `"start"` leaked into drawdown
+   output as a "day". It is now `"window start"`, which reads as words.
+4. The performance snapshot's fills and resting-order counts were not
+   symbol-scoped, so a rotated ledger drew the old symbol's fills. Scoped.
+
+Every finding has a regression test. 861 tests.

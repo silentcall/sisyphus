@@ -196,7 +196,7 @@ test("buy-and-hold deploys the whole allocation at the entry price, one fee", ()
       { day: day(1), close: 110 },
     ],
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(bh.ok);
   // 999 quote buys 9.99 units; at 100 that is 999 (the fee is the -1).
@@ -209,7 +209,7 @@ test("a missing entry price is not computable — never guessed, never zero", ()
     entryPrice: null,
     closes: [{ day: day(0), close: 100 }],
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.equal(bh.ok, false);
   assert.ok(!bh.ok);
@@ -221,7 +221,7 @@ test("a non-positive entry price is refused the same way", () => {
     entryPrice: 0,
     closes: [{ day: day(0), close: 100 }],
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.equal(bh.ok, false);
 });
@@ -269,7 +269,19 @@ test("review (22) finding 2: with a known origin the first day's own move counts
   // A drawdown from the origin is seen too.
   const dd = riskAdjusted(points([-30, -10, 0]), 1000, 0, 0).drawdown;
   assert.equal(dd.quote, 30);
-  assert.equal(dd.peakDay, "start");
+  assert.equal(dd.peakDay, "window start");
+});
+
+test("the entry fee is a fraction of the allocation, as config.feePctPerSide is", () => {
+  // Ultrareview 2026-09-15: /100 credited a $0.0075 fee on $1000 at 0.00075.
+  const bh = buyAndHoldCurve({
+    entryPrice: 100,
+    closes: [{ day: day(0), close: 100 }],
+    totalQuoteCapital: 1000,
+    feePctPerSide: 0.00075,
+  });
+  assert.ok(bh.ok);
+  assert.ok(Math.abs(bh.originEquityQuote - -0.75) < 1e-9, `${bh.originEquityQuote}`);
 });
 
 test("review (22) finding 2: the benchmark exposes its entry so the fee and day one count", () => {
@@ -277,7 +289,7 @@ test("review (22) finding 2: the benchmark exposes its entry so the fee and day 
     entryPrice: 100,
     closes: [{ day: day(0), close: 90 }],
     totalQuoteCapital: 1000,
-    feePctPerSide: 0.1,
+    feePctPerSide: 0.001,
   });
   assert.ok(bh.ok);
   assert.ok(Math.abs(bh.originEquityQuote - -1) < 1e-9, "at entry the equity is exactly minus the fee");

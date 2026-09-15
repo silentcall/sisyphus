@@ -20,6 +20,8 @@ interface ExchangeOpenOrder {
 }
 
 export interface FlattenDeps {
+  /** Test seam for the paper-pin refusal; defaults to process.env. */
+  env?: Record<string, string | undefined>;
   rest: Pick<BinanceRest, "signed">;
   symbol: string;
   out: (line: string) => void;
@@ -29,6 +31,14 @@ export interface FlattenDeps {
 /** Cancel everything open on the symbol. Returns how many orders were canceled. */
 export async function runFlatten(deps: FlattenDeps): Promise<number> {
   const { rest, symbol, out } = deps;
+  // The guard lives HERE, not only in flatten's CLI main: rotate.ts reaches
+  // cancel-all through this same function, and the paper container must
+  // refuse on every entry point (ultrareview 2026-09-15).
+  const refusal = flattenRefusalUnderPaperPin(deps.env);
+  if (refusal !== null) {
+    out(refusal);
+    throw new Error(refusal);
+  }
 
   const open = (await rest.signed("GET", "/api/v3/openOrders", { symbol })) as ExchangeOpenOrder[];
   if (!Array.isArray(open)) throw new Error("unexpected openOrders response shape");
