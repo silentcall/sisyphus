@@ -914,3 +914,193 @@ The original questions, as asked:
    backtest-only? Live requires storing the entry price at generation start;
    the backtest path has the klines in hand already.
 
+
+---
+
+# Interface and decision data — re-review, market survey, DRAFT amendment (2026-09-15)
+
+**Status: PROPOSAL. Not approved, not started.** Argue-first half of 18.4. The
+operator asked for three things on 2026-09-15: re-review the Section 22 work,
+a better interface with more data to decide on, and a check against what the
+market ships in 2026. The stated aim is to make money. This section answers
+all three, then says exactly what it proposes and what it refuses.
+
+## A. Re-review of `ddc4b90` (second pass, fresh eyes)
+
+Read again end to end, harness and CLI. Findings beyond the five already
+recorded in the commit:
+
+1. **`totalReturnPct` is last-minus-first, so it excludes the first day's own
+   PnL.** The window's first equity point already contains that day's net and
+   mark; there is no "equity before the window" to difference against unless
+   the window starts at the generation's birth. For a 30-day window that is a
+   1/30 truncation; for a 5-day one it is material. Fix when built into the
+   UI: define the baseline as the previous day's persisted equity when it
+   exists and as 0 only at generation start. Recorded, not yet fixed.
+2. **`npm run validate` writes `daily_stats` as it computes** (it reuses
+   `buildDailyStats`, which persists). Same as `npm run report`, so
+   precedented and safe alongside a running bot, but the `--source` default is
+   `live` even on a shadow ledger — again identical to `report`. Harmless
+   (shadow ledgers are separate files) but worth a shared default derived from
+   the ledger environment. Recorded.
+3. **Nothing in Section 22 has run against a populated ledger or a real
+   backtest sweep.** Unit-level only. The first real run is itself a test.
+4. Nothing else. The equity-not-realized rule, NULL propagation, the restart
+   guard on `generation_starts`, day alignment, and the walk-forward ranking
+   all re-read correctly. The disclaimer is asserted by test.
+
+## B. What the market ships in 2026 (verified 2026-09-15)
+
+Sources: Altrady's 2026 grid-bot comparison, 3Commas' grid monitoring help
+page, Binance's Spot Grid "Trailing Up" announcement, Bybit/Bitunix P&L
+definitions, Hummingbot dashboard docs, Neutralis market-making research.
+
+| Capability | Pionex | 3Commas | Bitsgap | Binance | OKX | Altrady | Hummingbot / Gainium | **Sisyphus** |
+|---|---|---|---|---|---|---|---|---|
+| Trailing range (up) | no | yes | paid tier | yes (spot) | yes | yes | n/a | **no** — RERANGE (13.3) is manual, operator-triggered |
+| Geometric spacing | yes | yes | yes | yes | yes | yes | yes | **no** — Section 2 says evenly spaced |
+| AI / auto parameters | recommender | yes | yes | AI modes | yes | wizard | no | scanner + `optimalStep` + `deriveRange` + `advise` (deterministic, not "AI") |
+| Backtest | none | yes | 365d | none | AI only | yes | yes (HB) | yes, + walk-forward (22) — **ahead** |
+| Stop-loss / take-profit | yes | yes | paid | yes | yes | yes | yes | loss brakes + daily-loss halt; no take-profit (bank sweep instead) |
+| Maker-only, fee-aware spacing | no | no | no | no | no | no | partial | **yes** — unique |
+| Regime gate that pauses buys | no | no | COMBO/DCA | no | no | no | no | **yes** (Section 3) — unique |
+| Headline metric | grid profit + APR | Profit = realized + unrealized − fees, ROI, avg daily | same | grid profit, APR | same | same | PnL | **net today / net all time (realized) + unrealized, separately** |
+| Equity / PnL chart | yes | yes (TradingView) | yes | yes | yes | yes | yes | **none** — ladder only |
+| Fees paid, run duration, ROI on investment | yes | yes | yes | yes | yes | yes | yes | **none** in UI (fees in `npm run report` only) |
+| Buy-and-hold comparison | no | no | no | no | no | no | HB backtest | yes (22, CLI only) — **ahead**, not surfaced |
+| Drawdown / risk-adjusted | no | no | no | no | no | no | HB backtest | yes (22, CLI only) — **ahead**, not surfaced |
+| Remote control | app | app | app | app | app | app | dashboard | web, tightening-only config — **unique** |
+| Shadow mode, chaos drills, reconcile strictness | no | no | no | no | no | no | paper mode | **yes** |
+
+Two things the survey settles:
+
+- **The industry headline is the number Section 22 calls a fiction.** "Grid
+  profit" and "Grid APR" are realized-only. Bybit and Bitunix both document
+  that Total PnL = grid profit + unrealized and that a bot can show +150 grid
+  profit and −50 total. 3Commas is the exception: its headline "Profit" is
+  realized + unrealized − fees. Sisyphus already refuses the fiction; it just
+  does not yet show the honest number as one figure.
+- **Where competitors are genuinely ahead is presentation and range
+  management, not risk control.** Every product shows a PnL curve, a price
+  chart with the grid drawn on it, fees, duration, and a return on the
+  investment. Most trail the range upward automatically. None of them has a
+  regime gate, maker-only economics, fee-aware spacing, or a reconcile layer.
+
+On "we have the best strategy to make money": the research is not on the side
+of any plain grid. Neutralis (2026) finds a plain grid with no trend detection
+has near-zero expected return before fees, that the edge is regime awareness,
+and that market making outperformed a passive hold in roughly 27 of 44 months
+between 2021 and mid-2024 — the flat and falling ones. That is exactly the
+bet Sections 2+3 make. It is a sound bet with a real edge in the right regime
+and a known cost in the wrong one. It is not a guarantee, and 18.5 forbids
+this project from ever presenting it as one. The measured evidence that the
+edge exists on THIS bot is still zero live days, which is why 17.4 exists.
+
+## C. What is proposed — Section 23, "Decision data in the interface"
+
+Measured results only (18.5). Nothing here changes a live decision path.
+
+### C.1 One honest headline
+
+Replace the Result card's two separate figures with a single **Total PnL =
+realized net − fees already netted + unrealized mark**, sign-colored, with
+realized and unrealized shown beneath it as components (3Commas' "composite /
+split" view, but composite by default). "Grid profit" never becomes the
+headline here. **Return on allocation** beneath it: Total PnL ÷
+`totalQuoteCapital`, as a plain % over the run, no annualization (18.3's
+"net yield per 30 days" is the sanctioned form; an APR extrapolated from 9
+days is 18.5's forbidden forecast in disguise).
+
+### C.2 The figures every competitor shows and we do not
+
+Fees paid (run total and today, from the fills ledger); run duration
+(`firstOrderTsForGeneration`); active orders (buys / sells resting);
+completed cycles (already shown); capture ratio, last 7 days (18.3's skill
+KPI, already persisted in `daily_stats`); drawdown budget used (18.3's
+survival KPI: worst inventory mark ÷ Layer-2 limit, as a %).
+
+### C.3 Two charts, inline SVG, no dependency
+
+1. **Equity curve** from `daily_stats` (22.1's `inventoryMtmQuote` makes
+   this possible for the first time), with the buy-and-hold line beside it
+   when `generation_starts` has an entry price, and the equity max-drawdown
+   band shaded. Days with a NULL mark break the line and are labelled, never
+   interpolated.
+2. **Price with the grid on it**: last N days of daily closes, the ladder's
+   levels as horizontal rules, `lowerBound`/`upperBound` shaded, fills as
+   dots. This is the chart every product has and the one that makes
+   out-of-range and re-range decisions obvious at a glance.
+
+### C.4 Daily table
+
+Last 14 rows of `daily_stats`: day, cycles, net, capture ratio, offered
+reversals, out-of-range %, gate-red %, end-of-day mark. This is the data
+18.4's "weekly: read the daily ledger" cadence needs and currently gets only
+from `npm run report`.
+
+### C.5 Section 22 in the UI, under Section 22's rules
+
+Equity drawdown and buy-and-hold head-to-head appear (they are valid at any
+n). Sharpe/Sortino appear **only** with `n` beside them, only at n ≥ 30, and
+only with the disclaimer in the same card — 22.5's standing rule applies to
+the UI exactly as to the CLI. Below `MIN_OBS` the card prints the refusal.
+
+### C.6 Data path and constraints
+
+- A new persisted **performance snapshot** built by the existing daily-stats
+  background job (the same one that feeds `/api/report`), served at
+  `/api/performance` by explicit allow-list. Rule 11 stands: endpoints serve
+  persisted snapshots, never compute per request.
+- 22.6 stands: the web server does not import `validation.ts`. The snapshot
+  builder in `index.ts`'s job path may — it is offline work on persisted
+  rows, not a decision path. Add this to the 22.6 import test.
+- No new runtime dependency. Charts are inline SVG built in `app.js`; the
+  CSP already forbids external scripts.
+- Fix A.1 (equity baseline) as part of this, since the UI is the first
+  consumer that will notice.
+- Section 21's tests extend: snapshot allow-list, no-key-material, NULL day
+  rendering, MIN_OBS refusal rendering, disclaimer presence asserted in the
+  DOM.
+
+### C.7 Non-goals
+
+No APR, no projected yield, no "expected daily profit" (18.5). No
+TradingView or any external chart library (dependency lock, CSP). No new
+control actions — this is Overview = watch; Config = act, unchanged. No
+per-request computation.
+
+## D. Strategy amendments worth arguing (separately, not in this batch)
+
+Each is a Section 2/16 question and needs its own draft, its own refusal
+reasoning re-read, and the operator's explicit approval. Listed so they are
+not lost, in the order of evidence for them:
+
+1. **Automated trailing re-range (up).** The one feature every competitor
+   has that we lack. RERANGE (13.3) already exists as the sanctioned
+   mechanism; Section 16 forbids only grids that move orders *without* the
+   full stop-flatten-reconcile cycle. An automated trigger (out-of-range-up
+   persistence beyond a threshold) that runs the existing full cycle is
+   inside the rules. Cost: realizes inventory at the top on every trail;
+   Binance's own version carries the same cost. Needs the 13.3 exit
+   conditions re-read.
+2. **Geometric spacing.** Universal elsewhere; Section 2 says "evenly
+   spaced". Equal-percentage steps keep the fee-multiple invariant constant
+   across the ladder, which arithmetic spacing does not (the bottom rungs
+   are a larger % step than the top). Small change, but it is a Section 2
+   amendment and must be argued as one.
+3. **The already-unlocked Section 2 items** — downtrend exposure reduction,
+   order-book depth gate, account-level exposure caps — remain queued.
+
+Refused without further argument: DCA/COMBO modes (17.3, martingale by
+another name), futures grids, leverage, and any "AI" parameter mode that
+would replace the deterministic scanner with an opaque one.
+
+## E. Sequencing
+
+1. Operator decides C (build now or not) and which of D to argue first.
+2. If C is approved: Section 23 into BUILD_SPEC.md, then build order steps
+   52–56 (snapshot + endpoint, headline figures, equity chart, price chart,
+   daily table + 22 card), each strict-clean and tested, each diff-read.
+3. `/code-review` after, as always. This touches no order state, so it is
+   a UI/data review, not a money-path one — still asked for.
+4. Chaos drills (step 24) remain the unmet go-live blocker regardless.
