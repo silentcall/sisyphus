@@ -1520,3 +1520,96 @@ test("a ledger written by a newer build is refused, not silently downgraded", ()
   // not understand.
   assert.throws(() => new GridStore(dbPath), /newer than this build understands/);
 });
+
+test("a daily_stats row written without an end-of-day mark stays NULL, not 0", () => {
+  const store = freshStore();
+  const stats = {
+    cycles: 1,
+    grossQuote: 1,
+    feeQuote: 0,
+    netQuote: 1,
+    medianCycleMin: null,
+    medianFillLatencyMin: null,
+    gateRedPct: 0,
+    outOfRangePct: 0,
+    inventoryPctTW: 0,
+    inventoryDrawdownQuote: 0,
+    zigzagReversals: 0,
+    captureRatio: null,
+  };
+  // No inventoryMtmQuote at all — the shape a pre-22.1 caller writes.
+  store.upsertDailyStats({ day: "2026-09-01", generation: 1, symbol: "BTCUSDT", stats, now: 1 });
+  assert.equal(store.listDailyStats()[0]!["inventoryMtmQuote"], null);
+
+  // An explicit null is preserved too, and a real mark round-trips.
+  store.upsertDailyStats({
+    day: "2026-09-02",
+    generation: 1,
+    symbol: "BTCUSDT",
+    stats: { ...stats, inventoryMtmQuote: null },
+    now: 1,
+  });
+  store.upsertDailyStats({
+    day: "2026-09-03",
+    generation: 1,
+    symbol: "BTCUSDT",
+    stats: { ...stats, inventoryMtmQuote: -42.5 },
+    now: 1,
+  });
+  const rows = store.listDailyStats();
+  assert.equal(rows[1]!["inventoryMtmQuote"], null);
+  assert.equal(rows[2]!["inventoryMtmQuote"], -42.5);
+  store.close();
+});
+
+test("the inventoryMtmQuote migration leaves existing rows NULL", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gridbot-state-"));
+  const path = join(dir, "old.db");
+  // Build the pre-22.1 shape by hand, populate it, then let GridStore migrate.
+  const legacy = new Database(path);
+  legacy.exec(`
+    CREATE TABLE daily_stats (
+      day TEXT NOT NULL, generation INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT 'live', symbol TEXT NOT NULL,
+      cycles INTEGER NOT NULL, grossQuote REAL NOT NULL, feeQuote REAL NOT NULL,
+      netQuote REAL NOT NULL, medianCycleMin REAL, medianFillLatencyMin REAL,
+      gateRedPct REAL NOT NULL, outOfRangePct REAL NOT NULL,
+      inventoryPctTW REAL NOT NULL, inventoryDrawdownQuote REAL NOT NULL,
+      zigzagReversals INTEGER NOT NULL, captureRatio REAL, computedAt INTEGER NOT NULL,
+      PRIMARY KEY (day, generation, source)
+    )`);
+  legacy
+    .prepare(
+      `INSERT INTO daily_stats VALUES ('2026-08-01', 1, 'live', 'BTCUSDT', 1, 1, 0, 1, NULL, NULL, 0, 0, 0, 0, 0, NULL, 1)`,
+    )
+    .run();
+  legacy.close();
+
+  const store = new GridStore(path);
+  const row = store.listDailyStats()[0]!;
+  assert.equal(row["day"], "2026-08-01");
+  assert.equal(row["inventoryMtmQuote"], null, "a pre-migration day is unknown, never flat");
+  store.close();
+});
+
+test("a generation start price is written once and never updated", () => {
+  const store = freshStore();
+  const row = {
+    generation: 4,
+    symbol: "BTCUSDT",
+    environment: "testnet",
+    startedAt: 1_000,
+    entryPrice: "61000.00",
+  };
+  assert.equal(store.recordGenerationStart(row), true);
+  assert.equal(store.recordGenerationStart({ ...row, startedAt: 2_000, entryPrice: "99999.00" }), false);
+  assert.deepEqual(store.generationStart(4, "BTCUSDT", "testnet"), row);
+
+  // Different generation, symbol or environment is a different row.
+  assert.equal(store.recordGenerationStart({ ...row, generation: 5 }), true);
+  assert.equal(store.recordGenerationStart({ ...row, symbol: "LINKUSDT" }), true);
+  assert.equal(store.recordGenerationStart({ ...row, environment: "live" }), true);
+  assert.equal(store.generationStart(4, "BTCUSDT", "live")?.environment, "live");
+  assert.equal(store.generationStart(9, "BTCUSDT", "testnet"), null);
+  store.close();
+});

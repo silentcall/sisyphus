@@ -67,6 +67,12 @@ export interface DailyStats {
   inventoryPctTW: number;
   /** Worst intraday mark-to-market on bot-held inventory (≤ 0). */
   inventoryDrawdownQuote: number;
+  /** End-of-day unrealized mark on bot-held inventory, signed (22.1). The
+   *  equity curve every Section 22 metric is built from is cumulative realized
+   *  net PnL PLUS this — realized PnL alone is almost always positive because
+   *  the drawdown lives in unsold inventory. `null` means "cannot compute"
+   *  (no klines to mark against); it must never be read as "flat". */
+  inventoryMtmQuote: number | null;
   zigzagReversals: number;
   /** cycles / Z; null when the market offered no reversals to catch. */
   captureRatio: number | null;
@@ -147,6 +153,21 @@ export function computeDailyStats(i: DailyStatsInputs): DailyStats {
       ? (weightedCost / i.klines.length / i.totalQuoteCapital) * 100
       : 0;
 
+  // End-of-day mark (22.1): inventory held at the close of the observed
+  // window, marked at the last kline's close. No klines means no mark price,
+  // which is "cannot compute" — NOT zero, which would claim the bot was flat.
+  // Held quantity is sampled at dayEndMs while the price comes from the last
+  // kline: with a complete 1m series those are the same instant, and with a
+  // gappy one a fill after the last candle is marked at a slightly stale
+  // price. Including it stale beats excluding inventory the bot really holds,
+  // which is the understatement 22.0 exists to prevent.
+  const lastClose = i.klines.at(-1)?.close;
+  let inventoryMtmQuote: number | null = null;
+  if (lastClose !== undefined && lastClose > 0) {
+    const endHeld = heldAt(timeline, i.dayEndMs);
+    inventoryMtmQuote = endHeld.base > 0 ? endHeld.base * lastClose - endHeld.costQuote : 0;
+  }
+
   const z = closes.length > 1 ? zigzagReversals(closes, i.stepFraction) : 0;
 
   return {
@@ -160,6 +181,7 @@ export function computeDailyStats(i: DailyStatsInputs): DailyStats {
     outOfRangePct: i.klines.length > 0 ? (outOfRange / i.klines.length) * 100 : 0,
     inventoryPctTW,
     inventoryDrawdownQuote: worstMtm,
+    inventoryMtmQuote,
     zigzagReversals: z,
     captureRatio: z > 0 ? dayCycles.length / z : null,
   };

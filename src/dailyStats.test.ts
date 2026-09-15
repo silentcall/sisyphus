@@ -120,3 +120,64 @@ test("computeDailyStats: overnight inventory carried into the day counts from kl
   assert.equal(stats.inventoryPctTW, 20, "200 cost held through all 4 klines on 1000 capital");
   assert.equal(stats.inventoryDrawdownQuote, 2 * 98 - 200, "marked against the day's low");
 });
+
+test("end-of-day mark is the inventory held at the close, marked at that close", () => {
+  const klines = dayKlines();
+  // Buy 1 base at 100 early; still held at day end, when the close is 110.
+  const fills: DayFill[] = [{ ts: D + H, side: "BUY", qtyBase: 1, quote: 100, createdAt: D }];
+  const s = computeDailyStats({
+    dayStartMs: D,
+    dayEndMs: D + 24 * H,
+    cycles: [],
+    fills,
+    gateTransitions: [],
+    klines,
+    stepFraction: 0.01,
+    lowerBound: 90,
+    upperBound: 120,
+    totalQuoteCapital: 1000,
+  });
+  assert.equal(s.inventoryMtmQuote, 10); // 1 x 110 - 100
+  // The intraday drawdown metric is a DIFFERENT reading: worst mark, not last.
+  assert.equal(s.inventoryDrawdownQuote, -1); // the h2 low of 99
+});
+
+test("a flat book at the close marks at zero, but no klines marks as null", () => {
+  const base = {
+    dayStartMs: D,
+    dayEndMs: D + 24 * H,
+    cycles: [],
+    gateTransitions: [],
+    stepFraction: 0.01,
+    lowerBound: 90,
+    upperBound: 120,
+    totalQuoteCapital: 1000,
+  };
+  const roundTrip: DayFill[] = [
+    { ts: D + H, side: "BUY", qtyBase: 1, quote: 100, createdAt: D },
+    { ts: D + 2 * H, side: "SELL", qtyBase: 1, quote: 103 },
+  ];
+  assert.equal(computeDailyStats({ ...base, fills: roundTrip, klines: dayKlines() }).inventoryMtmQuote, 0);
+
+  // No klines means no mark price. That is "cannot compute", and it must NOT
+  // be reported as a flat zero (22.1).
+  assert.equal(computeDailyStats({ ...base, fills: roundTrip, klines: [] }).inventoryMtmQuote, null);
+});
+
+test("inventory bought after the last kline still counts against the day's close", () => {
+  const klines = dayKlines();
+  const late: DayFill[] = [{ ts: D + 23.5 * H, side: "BUY", qtyBase: 2, quote: 220, createdAt: D + 23 * H }];
+  const s = computeDailyStats({
+    dayStartMs: D,
+    dayEndMs: D + 24 * H,
+    cycles: [],
+    fills: late,
+    gateTransitions: [],
+    klines,
+    stepFraction: 0.01,
+    lowerBound: 90,
+    upperBound: 120,
+    totalQuoteCapital: 1000,
+  });
+  assert.equal(s.inventoryMtmQuote, 0); // 2 x 110 - 220
+});

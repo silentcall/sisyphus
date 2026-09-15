@@ -1478,9 +1478,13 @@ import it.
   risk-free rate 0 by default and printed as a stated assumption. 365, not
   252: crypto has no weekends.
 - **Sortino** — same numerator; denominator is downside deviation about a
-  target of 0 computed over **all n observations**, not only the losing ones
-  (dividing by the count of negatives is the common error and inflates the
-  figure). With no losing day the result is `null`, never `Infinity`: "no
+  target of 0 computed over **all n observations**, not only the losing ones.
+  Dividing by the count of negatives is the common error; the same sum of
+  squared shortfalls over a smaller count makes the denominator larger and the
+  ratio *smaller*, so it is not a conservative variant but an undocumented
+  statistic that cannot be compared with anyone else's Sortino. (The
+  2026-08-25 draft asserted the opposite direction; the draft was wrong.)
+  With no losing day the result is `null`, never `Infinity`: "no
   downside observed in n days" is the honest output, and a bot that has never
   had a losing day has reported a short sample, not zero risk.
 - **Buy-and-hold benchmark** — `totalQuoteCapital` deployed at the generation's

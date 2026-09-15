@@ -126,6 +126,9 @@ export async function runBacktest(opts: {
   log?: (s: string) => void;
   /** Keeps the per-variant artifact DBs after the run (default: removed). */
   keepDbs?: boolean;
+  /** Receives the replayed candles (Section 22 builds its buy-and-hold
+   *  benchmark from them rather than fetching the same history twice). */
+  onHistory?: (replayKlines: readonly BacktestKline[]) => void;
 }): Promise<BacktestRun[]> {
   const log = opts.log ?? (() => {});
   const endMs = Date.now();
@@ -136,6 +139,7 @@ export async function runBacktest(opts: {
   const seed = history.slice(0, SEED_CANDLES);
   const replayKlines = history.slice(SEED_CANDLES);
   log(`[backtest] ${replayKlines.length} candles to replay (${seed.length} seed the gate)`);
+  opts.onHistory?.(replayKlines);
 
   let virtualNow = seed[seed.length - 1]!.openTime + MIN_MS;
   const dbPaths: string[] = [];

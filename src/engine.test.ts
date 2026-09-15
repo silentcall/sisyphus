@@ -2516,7 +2516,10 @@ test("bug fix: a halt still cancels everything when preserving obligations throw
     events.some((e) => e.includes("preserving protective SELL obligations FAILED")),
     "the failure is recorded, not swallowed",
   );
-  assert.ok(alerts.some((a) => a.includes("HALT CLEANUP")), "and the operator is told");
+  assert.ok(
+    alerts.some((a) => a.includes("HALT CLEANUP")),
+    "and the operator is told",
+  );
   store.close();
 });
 
@@ -2587,5 +2590,67 @@ test("bug fix: an engine error awaits halt cleanup — the call does not resolve
   assert.equal(resolved, true);
   assert.equal(engine.halted, true);
   assert.ok(events.some((e) => e.includes("halt") && e.includes("boom")));
+  store.close();
+});
+
+test("arming records the generation's entry price once, from the mid", async () => {
+  const { engine, store } = build({}, 7);
+  await engine.start(55499, 55501);
+  const row = store.generationStart(7, "BTCUSDT", "testnet");
+  assert.ok(row, "the first arming records a start row");
+  assert.equal(row.entryPrice, "55500.00"); // mid of the book, rounded to tick
+  assert.equal(row.generation, 7);
+
+  // Re-arming does not rewrite it: the generation entered once.
+  const before = row.startedAt;
+  await engine.onCandleClose({
+    openTime: Date.now(),
+    open: 55500,
+    high: 55600,
+    low: 55400,
+    close: 55500,
+    closeTime: Date.now() + 1,
+  } as Candle);
+  assert.equal(store.generationStart(7, "BTCUSDT", "testnet")?.startedAt, before);
+  store.close();
+});
+
+test("a failed entry-price capture never blocks arming", async () => {
+  const { engine, store, gateway, events } = build({}, 8);
+  const original = store.recordGenerationStart.bind(store);
+  store.recordGenerationStart = () => {
+    throw new Error("disk full");
+  };
+  await engine.start(55499, 55501);
+  assert.ok(gateway.placed.length > 0, "BUYs were still placed");
+  assert.ok(
+    events.some((e) => e.includes("generation start price not recorded")),
+    `events were ${events.join(" | ")}`,
+  );
+  assert.equal(
+    original({ generation: 8, symbol: "BTCUSDT", environment: "testnet", startedAt: 1, entryPrice: "1.00" }),
+    true,
+    "no row had been written",
+  );
+  store.close();
+});
+
+test("a generation that already placed orders gets no entry price at all", async () => {
+  // The restart case: this build arms a generation that started days ago. The
+  // price right now is not that generation's market entry, so recording it
+  // would anchor the benchmark to the restart. It must stay unrecorded.
+  const { engine, store } = build({}, 9);
+  store.recordPendingNew({
+    clientOrderId: "g9_B_L2_old",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 9,
+    level: 2,
+    price: "52000.00",
+    origQty: "0.00020",
+    now: Date.now() - 3 * HOUR,
+  });
+  await engine.start(55499, 55501);
+  assert.equal(store.generationStart(9, "BTCUSDT", "testnet"), null);
   store.close();
 });

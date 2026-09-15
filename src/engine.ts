@@ -22,6 +22,7 @@ import {
   decimalsEqual,
   floorToStep,
   qtyForQuote,
+  roundPriceToTick,
   sellableBuyObligation,
   subtractBaseQuantities,
   validateOrder,
@@ -145,6 +146,8 @@ export class Engine {
   readonly #partialBuyCancelAttemptAt = new Map<string, number>();
   #queue: Promise<void> = Promise.resolve();
   #started = false;
+  /** 22.3: one generation-start capture attempt per process. */
+  #generationStartRecorded = false;
   #acceptingWork = true;
 
   constructor(deps: EngineDeps) {
@@ -473,17 +476,17 @@ export class Engine {
     this.#d.store.transaction(() => {
       for (const sell of this.#d.store.openProtectiveSells(this.#d.config.symbol)) {
         if (
-          this.#d.store.pendingPairs(sell.symbol).some(
-            (pending) =>
-              pending.sourceClientOrderId === sell.clientOrderId ||
-              pending.replacementClientOrderId === sell.clientOrderId,
-          )
+          this.#d.store
+            .pendingPairs(sell.symbol)
+            .some(
+              (pending) =>
+                pending.sourceClientOrderId === sell.clientOrderId ||
+                pending.replacementClientOrderId === sell.clientOrderId,
+            )
         ) {
           continue;
         }
-        const sourceBuy = sell.pairClientOrderId
-          ? this.#d.store.getOrder(sell.pairClientOrderId)
-          : undefined;
+        const sourceBuy = sell.pairClientOrderId ? this.#d.store.getOrder(sell.pairClientOrderId) : undefined;
         if (!sourceBuy || sourceBuy.side !== "BUY" || !(Number(sourceBuy.executedQty) > 0)) {
           this.#d.onEvent(
             "halt",
@@ -508,7 +511,7 @@ export class Engine {
           qty: Number(sellable) >= Number(this.#d.filters.minQty) ? sellable : "0",
           dustQty: Number(sellable) >= Number(this.#d.filters.minQty) ? dust : remainder,
           replacementClientOrderId: sell.clientOrderId,
-          costBasisQuote: acquired > 0 ? cost * Number(remainder) / acquired : 0,
+          costBasisQuote: acquired > 0 ? (cost * Number(remainder)) / acquired : 0,
           createdAt: this.#d.nowFn(),
         });
         preserved++;
@@ -655,10 +658,7 @@ export class Engine {
           `${row.clientOrderId}: stale partial BUY cancel outcome unknown (${(e as Error).message}); querying exchange truth`,
         );
       }
-      queriedKnown.set(
-        row.clientOrderId,
-        await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId),
-      );
+      queriedKnown.set(row.clientOrderId, await this.#d.gateway.queryOrder(row.symbol, row.clientOrderId));
     }
     if (queriedKnown.size === 0) return;
 
@@ -1400,6 +1400,35 @@ export class Engine {
 
   // ---- grid arming ---------------------------------------------------------
 
+  /** 22.3: record the market price this generation armed at, once, so the
+   *  buy-and-hold benchmark exists for a real ledger too. This sits ON the
+   *  money path, so it may never throw and never block arming: a failure
+   *  leaves the row missing, and a missing row means the benchmark is simply
+   *  not computable for this generation (never guessed, never back-filled). */
+  #recordGenerationStart(): void {
+    if (this.#generationStartRecorded) return;
+    this.#generationStartRecorded = true; // one attempt per process, win or lose
+    try {
+      // A generation that already placed orders started before this process
+      // did, so "the price right now" is NOT its entry — recording it would
+      // anchor the benchmark to a restart instead of to the generation, which
+      // is the guessing 22.3 forbids. Leave the row missing and let the
+      // harness say the benchmark is not computable.
+      if (this.#d.store.firstOrderTsForGeneration(this.#d.generation) !== null) return;
+      const mark = this.currentPrice > 0 ? this.currentPrice : this.#lastBid;
+      if (!(mark > 0)) return;
+      this.#d.store.recordGenerationStart({
+        generation: this.#d.generation,
+        symbol: this.#d.config.symbol,
+        environment: ledgerEnvironment(this.#d.config),
+        startedAt: Date.now(),
+        entryPrice: roundPriceToTick(mark, this.#d.filters),
+      });
+    } catch (e) {
+      this.#d.onEvent("validation", `generation start price not recorded: ${(e as Error).message}`);
+    }
+  }
+
   /** Place BUYs at every unoccupied level strictly below price (cold start and re-arm). */
   async #armGrid(): Promise<void> {
     if (
@@ -1412,6 +1441,7 @@ export class Engine {
       return;
     const bid = this.#lastBid;
     if (!(bid > 0)) return;
+    this.#recordGenerationStart();
 
     for (let level = this.levels.length - 1; level >= 0; level--) {
       if (this.#userStreamGapEpoch !== null) return;

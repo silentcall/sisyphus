@@ -169,7 +169,8 @@ export function formatReport(input: {
       : null;
 
   lines.push(
-    `GridBot report — ${input.mode} ${input.symbol}` + (input.dbPath === undefined ? "" : ` (${input.dbPath})`),
+    `GridBot report — ${input.mode} ${input.symbol}` +
+      (input.dbPath === undefined ? "" : ` (${input.dbPath})`),
   );
   if (days !== null)
     lines.push(`period: ${new Date(input.firstActivityMs!).toISOString()} -> now (${days.toFixed(1)} days)`);
@@ -221,7 +222,10 @@ export function formatReport(input: {
   // way a wrong one ever surfaces.
   lines.push(
     formatFeeAudit(
-      auditFees(input.cycles.filter((c) => !c.unvalued), input.feePctPerSide),
+      auditFees(
+        input.cycles.filter((c) => !c.unvalued),
+        input.feePctPerSide,
+      ),
       makerRejectStats(input.orderCounts, input.symbol),
     ),
   );
@@ -271,7 +275,7 @@ export function formatDailyStats(rows: { day: string; generation: number; stats:
 }
 
 /** Fetch one UTC day of 1m klines (two chunks — the API caps at 1000). */
-async function dayKlines(
+export async function dayKlines(
   rest: BinanceRest,
   symbol: string,
   dayStartMs: number,
@@ -350,12 +354,14 @@ export async function buildDailyStats(
     const stats = computeDailyStats({
       dayStartMs: dayStart,
       dayEndMs: dayEnd,
-      cycles: cycles.filter((c) => !c.unvalued).map((c) => ({
-        closedAt: c.closedAt,
-        pnlQuote: c.pnlQuote,
-        feeQuote: c.feeQuote,
-        buyCreatedAt: store.getOrder(c.buyClientOrderId)?.createdAt ?? null,
-      })),
+      cycles: cycles
+        .filter((c) => !c.unvalued)
+        .map((c) => ({
+          closedAt: c.closedAt,
+          pnlQuote: c.pnlQuote,
+          feeQuote: c.feeQuote,
+          buyCreatedAt: store.getOrder(c.buyClientOrderId)?.createdAt ?? null,
+        })),
       fills,
       gateTransitions: gates,
       klines,

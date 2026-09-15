@@ -681,8 +681,27 @@ CREATE TABLE IF NOT EXISTS daily_stats (
   inventoryDrawdownQuote REAL    NOT NULL,
   zigzagReversals        INTEGER NOT NULL,
   captureRatio           REAL,
+  -- 22.1: end-of-day unrealized mark, signed. NULLABLE on purpose — rows
+  -- written before this column existed have no mark, and NULL must reach the
+  -- validation harness as "cannot compute", never as zero (which would claim
+  -- the bot was flat on precisely the days we have no data for).
+  inventoryMtmQuote      REAL,
   computedAt             INTEGER NOT NULL,
   PRIMARY KEY (day, generation, source)
+);
+
+-- 22.3: the market price when a generation first armed its grid, so the
+-- buy-and-hold benchmark can be computed for a real ledger and not only for a
+-- backtest that still has its klines. Written once, best-effort, never
+-- updated; a missing row means the benchmark is not computable for that
+-- generation and is never back-filled by guessing.
+CREATE TABLE IF NOT EXISTS generation_starts (
+  generation  INTEGER NOT NULL,
+  symbol      TEXT    NOT NULL,
+  environment TEXT    NOT NULL,
+  startedAt   INTEGER NOT NULL,
+  entryPrice  TEXT    NOT NULL,
+  PRIMARY KEY (generation, symbol, environment)
 );
 
 -- 21.3: web control sessions. The id column is the SHA-256 of the cookie
@@ -732,10 +751,7 @@ export const REQUIRED_SCHEMA_VERSION = 14;
 
 export class GridStore {
   readonly #db: Database.Database;
-  readonly #inventoryCache = new Map<
-    string,
-    { revision: number; snapshot: LedgerInventorySnapshot }
-  >();
+  readonly #inventoryCache = new Map<string, { revision: number; snapshot: LedgerInventorySnapshot }>();
   #ledgerInventoryRecomputations = 0;
 
   constructor(path: string, busyTimeoutMs: number = DEFAULT_BUSY_TIMEOUT_MS) {
@@ -760,8 +776,7 @@ export class GridStore {
    */
   #assertSchemaNotNewer(): void {
     const raw = this.#db.prepare(`SELECT value FROM meta WHERE key = 'schemaVersion'`).get() as
-      | { value: string }
-      | undefined;
+      { value: string } | undefined;
     const found = raw === undefined ? null : Number(raw.value);
     if (found !== null && Number.isFinite(found) && found > REQUIRED_SCHEMA_VERSION) {
       throw new Error(
@@ -907,6 +922,14 @@ export class GridStore {
       throw new Error(
         `database migration refused: clientOrderId ${collision.clientOrderId} exists in both authorized ledgers`,
       );
+    }
+    const dailyStatsCols = this.#db.prepare(`PRAGMA table_info(daily_stats)`).all() as {
+      name: string;
+    }[];
+    if (!dailyStatsCols.some((c) => c.name === "inventoryMtmQuote")) {
+      // No DEFAULT: existing rows must stay NULL. A default of 0 here would
+      // silently fabricate a flat inventory for every pre-migration day (22.1).
+      this.#db.exec(`ALTER TABLE daily_stats ADD COLUMN inventoryMtmQuote REAL`);
     }
     const bankCols = this.#db.prepare(`PRAGMA table_info(bank)`).all() as { name: string }[];
     if (!bankCols.some((c) => c.name === "environment")) {
@@ -1369,9 +1392,7 @@ export class GridStore {
   }
 
   removePendingPairForSource(sourceClientOrderId: string): void {
-    this.#db
-      .prepare(`DELETE FROM pending_pairs WHERE sourceClientOrderId = ?`)
-      .run(sourceClientOrderId);
+    this.#db.prepare(`DELETE FROM pending_pairs WHERE sourceClientOrderId = ?`).run(sourceClientOrderId);
   }
 
   removePendingPairForReplacement(replacementClientOrderId: string): void {
@@ -2069,10 +2090,7 @@ export class GridStore {
    * quantities (plus explicit imported inventory); orders and obligations are
    * measured separately as protection of that ownership.
    */
-  ledgerInventory(
-    symbol: string,
-    environment: ActiveLedgerEnvironment,
-  ): LedgerInventorySnapshot {
+  ledgerInventory(symbol: string, environment: ActiveLedgerEnvironment): LedgerInventorySnapshot {
     this.assertLedgerEnvironment(environment);
     const revisionRow = this.#db
       .prepare(`SELECT revision FROM inventory_revisions WHERE symbol = ?`)
@@ -2095,7 +2113,11 @@ export class GridStore {
     const adjustments = this.inventoryAdjustments(symbol);
     for (const adjustment of adjustments) {
       if (adjustment.kind === "MANUAL_INVENTORY") {
-        lots.push({ id: `adjustment:${adjustment.id}`, qty: Number(adjustment.qty), cost: adjustment.costBasisQuote });
+        lots.push({
+          id: `adjustment:${adjustment.id}`,
+          qty: Number(adjustment.qty),
+          cost: adjustment.costBasisQuote,
+        });
       }
     }
 
@@ -2138,7 +2160,7 @@ export class GridStore {
       dustRows.reduce((sum, row) => sum + row.costBasisQuote, 0) +
       pendingDust.reduce((sum, row) => {
         const totalQty = Number(row.qty) + Number(row.dustQty);
-        return sum + (totalQty > 0 ? row.costBasisQuote * Number(row.dustQty) / totalQty : 0);
+        return sum + (totalQty > 0 ? (row.costBasisQuote * Number(row.dustQty)) / totalQty : 0);
       }, 0);
     inventoryBase = Math.max(0, inventoryBase - trackedDustBase);
     costQuote = Math.max(0, costQuote - trackedDustCost);
@@ -2451,6 +2473,7 @@ export class GridStore {
       inventoryDrawdownQuote: number;
       zigzagReversals: number;
       captureRatio: number | null;
+      inventoryMtmQuote?: number | null;
     };
     now?: number;
   }): void {
@@ -2459,8 +2482,8 @@ export class GridStore {
       .prepare(
         `INSERT INTO daily_stats (day, generation, source, symbol, cycles, grossQuote, feeQuote, netQuote,
            medianCycleMin, medianFillLatencyMin, gateRedPct, outOfRangePct, inventoryPctTW,
-           inventoryDrawdownQuote, zigzagReversals, captureRatio, computedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           inventoryDrawdownQuote, zigzagReversals, captureRatio, inventoryMtmQuote, computedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (day, generation, source) DO UPDATE SET
            symbol = excluded.symbol, cycles = excluded.cycles, grossQuote = excluded.grossQuote,
            feeQuote = excluded.feeQuote, netQuote = excluded.netQuote,
@@ -2468,6 +2491,7 @@ export class GridStore {
            gateRedPct = excluded.gateRedPct, outOfRangePct = excluded.outOfRangePct,
            inventoryPctTW = excluded.inventoryPctTW, inventoryDrawdownQuote = excluded.inventoryDrawdownQuote,
            zigzagReversals = excluded.zigzagReversals, captureRatio = excluded.captureRatio,
+           inventoryMtmQuote = excluded.inventoryMtmQuote,
            computedAt = excluded.computedAt`,
       )
       .run(
@@ -2487,8 +2511,47 @@ export class GridStore {
         s.inventoryDrawdownQuote,
         s.zigzagReversals,
         s.captureRatio,
+        s.inventoryMtmQuote ?? null,
         r.now ?? Date.now(),
       );
+  }
+
+  /** 22.3: record the market price a generation armed at. Written once and
+   *  never updated — a re-range is a new generation and therefore a new row.
+   *  Returns whether this call created the row. */
+  recordGenerationStart(r: {
+    generation: number;
+    symbol: string;
+    environment: string;
+    startedAt: number;
+    entryPrice: string;
+  }): boolean {
+    const info = this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO generation_starts (generation, symbol, environment, startedAt, entryPrice)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(r.generation, r.symbol, r.environment, r.startedAt, r.entryPrice);
+    return info.changes > 0;
+  }
+
+  generationStart(
+    generation: number,
+    symbol: string,
+    environment: string,
+  ): {
+    generation: number;
+    symbol: string;
+    environment: string;
+    startedAt: number;
+    entryPrice: string;
+  } | null {
+    const row = this.#db
+      .prepare(`SELECT * FROM generation_starts WHERE generation = ? AND symbol = ? AND environment = ?`)
+      .get(generation, symbol, environment) as
+      | { generation: number; symbol: string; environment: string; startedAt: number; entryPrice: string }
+      | undefined;
+    return row ?? null;
   }
 
   listDailyStats(source = "live"): Record<string, unknown>[] {
@@ -2634,9 +2697,9 @@ export class GridStore {
 
   countWebSessionIps(hashedId: string): number {
     return (
-      this.#db
-        .prepare(`SELECT COUNT(*) AS n FROM web_session_ips WHERE sessionId = ?`)
-        .get(hashedId) as { n: number }
+      this.#db.prepare(`SELECT COUNT(*) AS n FROM web_session_ips WHERE sessionId = ?`).get(hashedId) as {
+        n: number;
+      }
     ).n;
   }
 

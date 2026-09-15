@@ -40,7 +40,8 @@
     "rotate": "npm run build && node --env-file-if-exists=.env dist/rotate.js",
     "import": "npm run build && node --env-file-if-exists=.env dist/import.js",
     "resolve-fee-gap": "npm run build && node dist/feeGapResolver.js",
-    "chaos-drill": "npm run build && node --env-file-if-exists=.env dist/chaosDrill.js"
+    "chaos-drill": "npm run build && node --env-file-if-exists=.env dist/chaosDrill.js",
+    "validate": "npm run build && node dist/validate.js"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",
