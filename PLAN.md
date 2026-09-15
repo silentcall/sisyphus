@@ -721,3 +721,196 @@ that reads it. Recorded so the sequence is not read as blocked.
 
 `npm run chaos-drill` refuses anything but testnet with `shadowMode` off, which
 is what Phase 1 asks for. No code gap.
+
+---
+
+# Validation harness — spec amendment (drafted 2026-08-25, APPROVED 2026-09-15)
+
+**Status: APPROVED by the operator 2026-09-15 and merged into BUILD_SPEC.md as
+Section 22 (steps 47–51).** This was the argue-first half of the 18.4
+change-control workflow; the four open questions below were answered and the
+answers are recorded at the bottom of this section. BUILD_SPEC Section 22 is
+now authoritative — where it and this draft disagree, Section 22 wins.
+
+## Why this is not already in the spec
+
+Section 12 measures **operations**: capture ratio, cycles, fees, out-of-range,
+inventory drawdown. Every one of those answers "is the machine doing its job".
+None of them answers the two questions an outside reader asks first:
+
+1. **Was the return worth the risk taken to get it?** (risk-adjusted return)
+2. **Would doing nothing have beaten it?** (buy-and-hold benchmark)
+
+And the backtester (12.3) can sweep a parameter matrix but has no defence
+against the sweep itself: pick the best of 12 variants over one 60-day window
+and you have selected for luck. Nothing in the spec currently makes that
+mistake visible, and 12.2's decision rule (≥14 days AND ≥30 cycles) governs
+adopting a LAB variant on live data — it does not govern ranking a backtest.
+
+## What the ledger can and cannot support today (verified, not assumed)
+
+- `computeDailyStats` (dailyStats.ts:115) already builds an `inventoryTimeline`
+  from the fill stream with average-cost accounting, and already marks it to
+  market against each kline low for `inventoryDrawdownQuote`.
+- **`DailyStats` records no end-of-day inventory mark-to-market.** It has
+  `inventoryPctTW` (cost basis, time-weighted) and the worst intraday MtM. There
+  is no field from which an equity curve can be reconstructed.
+- `daily_stats` (state.ts:667) is `PRIMARY KEY (day, generation, source)` with
+  `source` already `live|shadow|backtest`. Adding a column is precedented and
+  cheap — `#migrate()` has ~12 additive `ALTER TABLE ... DEFAULT` migrations.
+- `runBacktest` (backtest.ts:119) already returns per-variant `rows` of exactly
+  these stats plus `netQuote`/`cycles`/`halted`, and `advise.ts` already reuses
+  it. A harness has a caller-shaped seam to attach to; nothing needs rewriting.
+
+## Requirement 0 — the equity curve, and why every other metric depends on it
+
+This is the whole amendment. Get it wrong and the rest is decoration.
+
+A grid bot's realized PnL series is **almost always positive**: it books a
+profit on every completed cycle and books nothing at all on the inventory it is
+underwater on. Computing Sharpe from `netQuote` per day would produce a
+spectacular and entirely fictional number — the drawdown lives in the unsold
+inventory, which that series never touches. A published Sharpe built that way
+is not a flattering metric, it is a false one.
+
+So: **the return series is the change in total equity, not realized PnL.**
+
+    equity(day d) = cumulative realized net PnL through d
+                  + (base held at d's close × d's close price − its cost basis)
+
+The second term is signed and usually negative during exactly the periods the
+first term looks best. Requires one new `DailyStats` field,
+`inventoryMtmQuote` (end-of-day unrealized, may be either sign), computed from
+the timeline that already exists — `heldAt(timeline, lastKline.openTime)` and
+the day's closing price. One new nullable `REAL` column on `daily_stats`.
+
+Existing rows migrate as `NULL`, and **`NULL` must propagate to "cannot
+compute", never to zero.** A pre-migration row is not a row with no inventory;
+treating it as flat would silently fabricate a clean equity curve out of the
+one period we have no data for.
+
+Denominator for returns: `totalQuoteCapital` (config, constant, operator-set).
+Not deployed capital — a bot that deploys 10% of its capital and earns 1% of it
+has not earned 10%, and the operator's risk is the whole allocation.
+
+## Requirement 1 — the four metrics
+
+All computed from the daily equity series above, in one pure module
+(`validation.ts`), no I/O:
+
+- **Max drawdown**: worst peak-to-trough decline of the equity curve, as quote
+  and as % of `totalQuoteCapital`, plus the trough date and days-to-recovery
+  (`null` if never recovered in-window). This is a **different metric from the
+  existing `inventoryDrawdownQuote`**, which is one day's worst intraday
+  inventory mark. Different name, different unit, and the report must never
+  print them adjacent without labels that distinguish them.
+- **Sharpe**: `mean(r) / stdev(r) × √365`, sample stdev (n−1), risk-free 0 by
+  default and printed as an assumption. 365 not 252 — crypto has no weekends.
+- **Sortino**: same numerator, denominator = downside deviation about a target
+  of 0, computed over **all n observations** (not just the losing ones — the
+  common divide-by-count-of-negatives error inflates it). `null`, never
+  `Infinity`, when there are no losing days: "no downside observed in n days"
+  is the honest output, and a bot that has never had a losing day has told you
+  the sample is too short, not that the risk is zero.
+- **Buy-and-hold benchmark**: same `totalQuoteCapital` deployed at the first
+  replay candle's open, held to the last candle's close, charged one entry fee
+  at `feePctPerSide`. Reported as its own equity curve so it gets the same
+  Sharpe/Sortino/max-drawdown treatment, plus the head-to-head difference. This
+  is the number that will most often be unflattering, which is precisely why it
+  belongs in the output and not in a footnote.
+
+## Requirement 2 — walk-forward, the anti-curve-fit gate
+
+`npm run validate -- --matrix lab.config.json --days 180 --folds 4`
+
+Split the window into K contiguous folds. For each fold: rank variants on the
+in-sample first half, then report the winner's **out-of-sample** second-half
+metrics. Print in-sample vs out-of-sample side by side.
+
+The output that matters is not the winning variant. It is the **IS/OOS decay**
+and whether the same variant wins across folds. A matrix where the winner
+changes every fold has told you the sweep is fitting noise, and the harness must
+say so in words, not leave it to be inferred from a table.
+
+Explicitly: this harness **ranks and disqualifies. It never adopts.** No
+parameter change reaches a running bot through it. 12.2's decision rule stays
+the only adoption path, and 13.x's tuning bounds still apply on top.
+
+## Requirement 3 — sample-size honesty, enforced in code
+
+An annualized Sharpe from 20 daily observations is noise with a decimal point.
+The harness must:
+
+- refuse to print Sharpe or Sortino below `MIN_OBS = 30` daily observations,
+  emitting `insufficient data (n=…, need 30)` instead of a number;
+- print `n` next to every risk-adjusted figure it does print;
+- carry a fixed disclaimer in the same output, on the 20.3 precedent — and the
+  same rule applies: **any future change that prints these figures without the
+  disclaimer in the same output has crossed a line and must be reverted, not
+  iterated on.** Backtest fills are already documented as optimistic
+  (backtest.ts:12); a Sharpe computed on optimistic fills inherits that and must
+  say so on the same screen.
+
+## Where it plugs in
+
+- `validation.ts` — pure metrics. No DB, no REST, no clock.
+- `dailyStats.ts` — one new computed field.
+- `state.ts` — one additive column + migration.
+- `validate.ts` — CLI, composing `runBacktest` (unchanged) for the backtest
+  path and reading persisted `daily_stats` for the live/shadow path.
+- `report.ts` — the metrics join `npm run report` for real ledgers, subject to
+  the same `MIN_OBS` refusal.
+
+No new runtime dependency. All four metrics are ~40 lines of arithmetic; pulling
+in a stats library would break the dependency lock for no benefit.
+
+## Non-goals
+
+No forecasting or extrapolation (18.5 — 20.3's disclaimed line is the single
+sanctioned exception and this amendment does not widen it). No auto-adoption of
+parameters. No optimizer, no search beyond the operator's own matrix. No
+Sharpe/Sortino **target** anywhere in config, UI, or alerts — these are readings,
+and a threshold on a reading becomes a goal to game. No change to Section 2, to
+scanner scoring, or to any live decision path: the harness is offline and
+read-only, and nothing in a running bot may ever import it.
+
+## Honest limitations to state in the output
+
+- Backtest fills are optimistic (no queue, no spread, zero slippage). Every
+  metric derived from them inherits that bias, and the bias is not uniform:
+  it flatters cycle-dense variants — exactly the ones a sweep selects for.
+- Testnet charges no commission ([[fee-assumption-unverifiable-on-testnet]]),
+  so a testnet-sourced Sharpe is computed on a fee assumption, not a fee.
+- The buy-and-hold benchmark ignores the operator's actual tax and custody
+  situation. It is a market-exposure comparison, not investment advice.
+- Daily granularity: a max drawdown computed on daily closes understates an
+  intraday one. `inventoryDrawdownQuote` remains the finer-grained reading.
+
+## Open for the operator — ANSWERED 2026-09-15
+
+1. **Section 22**, not 12.4 — Section 12 is "build first, everything depends on
+   it" and this depends on 12 rather than the reverse.
+2. **`MIN_OBS = 30`.** Conventional floor; `n` printed beside every figure.
+3. **Offline command only.** `npm run report` does NOT print these — 18.3
+   deliberately did not make them a live KPI.
+4. **Both paths.** The live/shadow ledger gets the benchmark too, via a
+   recorded generation-start entry price (BUILD_SPEC 22.3): best-effort write
+   on first arming, never throws into the money path, missing row = "not
+   computable", never back-filled by guessing.
+
+The original questions, as asked:
+
+1. **Does this need to be Section 22, or does it belong inside Section 12** as
+   12.4? It is measurement, which is Section 12's charter — but 12 is described
+   as "build first, everything depends on it", and this depends on 12 rather
+   than the reverse.
+2. **`MIN_OBS = 30` — right number?** 30 daily observations is the conventional
+   floor and still a wide confidence interval. Higher is more honest and makes
+   the harness silent on most windows we can currently produce.
+3. **Should `npm run report` show these at all**, or is the harness strictly a
+   separate offline command? Putting Sharpe on the daily operational report
+   risks it being read as a live KPI, which 18.3 deliberately did not make it.
+4. **Is the buy-and-hold benchmark in scope for the live ledger too**, or
+   backtest-only? Live requires storing the entry price at generation start;
+   the backtest path has the klines in hand already.
+
