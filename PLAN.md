@@ -1117,3 +1117,34 @@ Stage B is testnet-only until 11.14 unlocks it on live. Neither is a build.
 No amendment is drafted; the survey table's "no" for Sisyphus is corrected
 to "yes, governed, Stage B". Geometric spacing (D.2) remains the only
 strategy amendment with something to argue, and it is not argued here.
+
+### /code-review round on `79fd36d` (2026-09-15) — 7 found, ALL FIXED
+
+1. **Coverage guard froze a day's row after one dropped candle.** The guard
+   compared a ratio (observed ÷ elapsed), which a single lost candle drives
+   permanently below its previous value; the end-of-day row was then never
+   written. Now compares the observed candle COUNT (`klineCount` column),
+   which only grows for a continuously observing process. Reproduced by test.
+2. **A past day the process died before the close of stood as complete.**
+   Its mark was the crash-time price. `standsForDayEnd` (coverage ≥ 0.97 or
+   no coverage recorded, today exempt) turns such a day into a gap in the
+   equity curve, nulls its close for the benchmark, and flags it `partial`
+   in the table.
+3. **Per-pass cost grew with run length.** `buildDailyStats` looked up every
+   cycle's BUY order for every day, and `computeDailyStats` walked the whole
+   fill timeline per kline. Now: window cycles only, one lookup each, before
+   the day loop; and a two-pointer sweep, O(klines + fills).
+4. **First snapshot built before any book tick** marked inventory at price 0
+   (the whole cost basis as a loss) for up to 30 s after every restart. The
+   build is skipped without a mid; the route serves 503 or the last good one.
+   *Not covered by a unit test — the wiring lives in `index.ts`.*
+5. **Source tag parity was claimed, not true**: the CLI report always wrote
+   `live`. One rule (`dailyStatsSourceFor` in report.ts) now serves the CLI,
+   the in-process ledger and `npm run validate` (closes A.2 above).
+6. **Fill marks and the drawdown span were specified and not drawn.** Drawn.
+7. **Equity ignored realized PnL from before the fetched rows.**
+   `realizedBeforeRowsQuote` (one SQL sum) seeds the accumulation so the
+   curve's level against zero is the run's; the row fetch is 62 to survive
+   re-range days carrying two rows.
+
+Still true: nothing has run in a browser or against a populated ledger.

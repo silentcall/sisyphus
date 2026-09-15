@@ -245,8 +245,23 @@
     const y = scale(lo, hi, height, pad);
     const path = seriesPath(closes, width, height, pad, { min: lo, max: hi });
     const rule = (price) => (height - y(price)).toFixed(1);
+    // Fills as marks (23.4): x is the index of the fill's UTC day among the
+    // closes, y its price. A fill on a day outside the window is not drawn.
+    const dayIndex = new Map();
+    if (Array.isArray(chart?.closes)) chart.closes.forEach((c, idx) => dayIndex.set(c?.day, idx));
+    const x = scale(0, Math.max(1, closes.length - 1), width, pad);
+    const fills = Array.isArray(chart?.fills)
+      ? chart.fills
+          .map((f) => {
+            const idx = dayIndex.get(new Date(f?.ts ?? 0).toISOString().slice(0, 10));
+            if (idx === undefined || typeof f?.price !== "number") return null;
+            return { x: x(idx).toFixed(1), y: rule(f.price), side: f.side === "SELL" ? "SELL" : "BUY" };
+          })
+          .filter((m) => m !== null)
+      : [];
     return {
       path: path.d,
+      fills,
       levelYs: levels.map(rule),
       lowerY: typeof chart?.lowerBound === "number" ? rule(chart.lowerBound) : null,
       upperY: typeof chart?.upperBound === "number" ? rule(chart.upperBound) : null,
@@ -259,6 +274,20 @@
             (typeof chart?.upperBound === "number" && c > chart.upperBound)),
       ).length,
     };
+  }
+
+  /** The equity chart's max-drawdown span (23.4): x-extent from peak day to
+   *  trough day among the points, or null when there is no drawdown. */
+  function drawdownSpan(points, drawdown, width, pad = 6) {
+    if (!drawdown || !Array.isArray(points) || !(drawdown.quote > 0)) return null;
+    const idx = (day) => points.findIndex((p) => p?.day === day);
+    const a = idx(drawdown.peakDay);
+    const b = idx(drawdown.troughDay);
+    if (a < 0 || b < 0) return null;
+    const x = scale(0, Math.max(1, points.length - 1), width, pad);
+    const left = x(Math.min(a, b));
+    const right = x(Math.max(a, b));
+    return { x: left.toFixed(1), width: Math.max(1, right - left).toFixed(1) };
   }
 
   function credentialRowPresentation(property, ageMs) {
@@ -284,6 +313,7 @@
     LOG_PAGE_CAP,
     configValueState,
     credentialRowPresentation,
+    drawdownSpan,
     duration,
     equityPresentation,
     mergeEvents,

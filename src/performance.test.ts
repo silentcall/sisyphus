@@ -38,6 +38,7 @@ function row(n: number, over: Partial<DailyStatsRow> = {}): DailyStatsRow {
     inventoryMtmQuote: -2,
     lastClose: 100,
     klineCoverage: 1,
+    klineCount: 1440,
     computedAt: T0,
     ...over,
   };
@@ -64,6 +65,7 @@ function inputs(over: Partial<PerformanceInputs> = {}): PerformanceInputs {
     restingBuys: 5,
     restingSells: 2,
     rows: [row(2), row(1), row(0)],
+    realizedBeforeRowsQuote: 0,
     levels: [90, 95, 100, 105, 110],
     lowerBound: 90,
     upperBound: 110,
@@ -215,4 +217,36 @@ test("a re-range day with two generation rows counts once, and blocks the benchm
   assert.equal(s.days.length, 3);
   assert.equal(s.equity.buyAndHold.ok, false);
   assert.match(s.equity.buyAndHold.reason ?? "", /spans generations 1, 2/);
+});
+
+test("review finding 2: a past day the process did not see out is a gap, not a point", () => {
+  const s = buildPerformanceSnapshot(
+    inputs({
+      rows: [
+        row(2),
+        row(1, { klineCoverage: 0.5, klineCount: 720, lastClose: 77 }),
+        row(0, { klineCoverage: 0.1 }),
+      ],
+    }),
+  );
+  assert.equal(s.equity.points[1]!.equityQuote, null, "a crash-time mark is not an end-of-day mark");
+  assert.deepEqual(s.equity.missingDays, [day(1)]);
+  assert.equal(s.equity.ok, false);
+  assert.equal(s.days[1]!.partial, true);
+  assert.equal(s.days[2]!.partial, false, "today is in progress by nature, never 'partial'");
+  assert.equal(s.chart.closes[1]!.close, null, "its close is the crash-time price, not the day's");
+  // A row with no coverage recorded (REST-built, or pre-column) stands.
+  const legacy = buildPerformanceSnapshot(
+    inputs({ rows: [row(1, { klineCoverage: null, klineCount: null }), row(0)] }),
+  );
+  assert.equal(legacy.equity.ok, true);
+});
+
+test("review finding 7: the curve's level against zero includes realized PnL from before the rows", () => {
+  const s = buildPerformanceSnapshot(inputs({ rows: [row(1), row(0)], realizedBeforeRowsQuote: 80 }));
+  // 80 carried in, +1 +1 realized, -2 mark → 80.
+  assert.equal(s.equity.points.at(-1)!.equityQuote, 80);
+  // No prior row: the baseline is the carried-in realized PnL, so the
+  // window's return is the window's own change and not "from zero".
+  assert.equal(s.equity.totalReturnPct, ((80 - 80) / 1000) * 100);
 });

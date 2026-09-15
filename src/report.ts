@@ -12,6 +12,7 @@ import {
   ledgerEnvironment,
   modeLabel,
   type CycleRow,
+  type LedgerEnvironment,
   type OrderRow,
 } from "./state.js";
 import { BinanceRest } from "./binanceRest.js";
@@ -300,6 +301,13 @@ export async function dayKlines(
 }
 
 /** The config slice the ledger needs — the lab report passes a stored subset. */
+/** The daily_stats `source` tag a ledger environment writes under. ONE rule
+ *  for the CLI report, the in-process ledger and the validation harness, so
+ *  their rows are the same rows (23.3). */
+export function dailyStatsSourceFor(environment: LedgerEnvironment): "live" | "shadow" {
+  return environment === "shadow" || environment === "shadow-live" ? "shadow" : "live";
+}
+
 export type LedgerConfig = Pick<
   GridBotConfig,
   "symbol" | "lowerBound" | "upperBound" | "numGrids" | "totalQuoteCapital" | "useTestnet" | "shadowMode"
@@ -315,11 +323,13 @@ export interface BuildDailyStatsOptions {
   /** Explicit window start (backtests know theirs; default = first DB activity). */
   firstActivityMs?: number;
   /** 23.3: decide whether a computed day may overwrite what is persisted.
-   *  `coverage` is observed klines ÷ elapsed minutes of that day. The in-
-   *  process ledger uses this so a restart's hour of candles never replaces
-   *  a row built from the whole day. Default: always persist (REST paths
-   *  fetch complete history). */
-  shouldPersist?: (day: string, coverage: number) => boolean;
+   *  `observed` is the number of klines this pass saw for the day, and
+   *  `coverage` that count ÷ the day's elapsed minutes. The in-process ledger
+   *  compares on the COUNT: it only grows for a continuously observing
+   *  process (a dropped candle cannot lower it, where it would lower the
+   *  ratio for the rest of the day), and a restart's hour can never exceed a
+   *  whole day's. Default: always persist (REST paths fetch full history). */
+  shouldPersist?: (day: string, observed: { klines: number; coverage: number }) => boolean;
 }
 
 /** Compute, persist, and return the last `maxDays` UTC days of stats. Kline
@@ -330,7 +340,7 @@ export async function buildDailyStats(
   config: LedgerConfig,
   opts: BuildDailyStatsOptions = {},
 ): Promise<{ day: string; generation: number; stats: DailyStats }[]> {
-  const { maxDays = 7, nowMs = Date.now(), source = "live" } = opts;
+  const { maxDays = 7, nowMs = Date.now(), source = dailyStatsSourceFor(ledgerEnvironment(config)) } = opts;
   const rest = new BinanceRest({ apiKey: "", apiSecret: "", useTestnet: config.useTestnet });
   const klinesFor = opts.klinesFor ?? ((symbol, s, e) => dayKlines(rest, symbol, s, e));
   const gates = parseGateTransitions(store.eventsByKind("gate", 1_000_000));
@@ -351,23 +361,29 @@ export async function buildDailyStats(
     opts.firstActivityMs ?? Math.min(...fills.map((f) => f.ts), ...cycles.map((c) => c.closedAt), nowMs);
   const firstDay = Math.max(utcMidnight(firstActivity), utcMidnight(nowMs) - (maxDays - 1) * DAY_MS);
 
+  // This runs every five minutes inside the trading process (23.3), so the
+  // per-pass work must not grow with run length: only cycles inside the
+  // window are looked up, each BUY order once, before the day loop.
+  const windowCycles = cycles.filter((c) => c.closedAt >= firstDay && c.closedAt < nowMs);
+  const dayCycleInputs = windowCycles
+    .filter((c) => !c.unvalued)
+    .map((c) => ({
+      closedAt: c.closedAt,
+      pnlQuote: c.pnlQuote,
+      feeQuote: c.feeQuote,
+      buyCreatedAt: store.getOrder(c.buyClientOrderId)?.createdAt ?? null,
+    }));
+
   const rows: { day: string; generation: number; stats: DailyStats }[] = [];
   for (let dayStart = firstDay; dayStart < nowMs; dayStart += DAY_MS) {
     const dayEnd = Math.min(dayStart + DAY_MS, nowMs);
     const klines = await klinesFor(config.symbol, dayStart, dayEnd);
     if (klines.length === 0) continue;
-    const dayCycles = cycles.filter((c) => c.closedAt >= dayStart && c.closedAt < dayEnd);
+    const dayCycles = windowCycles.filter((c) => c.closedAt >= dayStart && c.closedAt < dayEnd);
     const stats = computeDailyStats({
       dayStartMs: dayStart,
       dayEndMs: dayEnd,
-      cycles: cycles
-        .filter((c) => !c.unvalued)
-        .map((c) => ({
-          closedAt: c.closedAt,
-          pnlQuote: c.pnlQuote,
-          feeQuote: c.feeQuote,
-          buyCreatedAt: store.getOrder(c.buyClientOrderId)?.createdAt ?? null,
-        })),
+      cycles: dayCycleInputs,
       fills,
       gateTransitions: gates,
       klines,
@@ -379,7 +395,10 @@ export async function buildDailyStats(
     const generation = dayCycles.at(-1)?.generation ?? currentGen;
     const day = new Date(dayStart).toISOString().slice(0, 10);
     const klineCoverage = Math.min(1, klines.length / Math.max(1, (dayEnd - dayStart) / 60_000));
-    if (opts.shouldPersist === undefined || opts.shouldPersist(day, klineCoverage)) {
+    if (
+      opts.shouldPersist === undefined ||
+      opts.shouldPersist(day, { klines: klines.length, coverage: klineCoverage })
+    ) {
       store.upsertDailyStats({
         day,
         generation,
@@ -387,6 +406,7 @@ export async function buildDailyStats(
         symbol: config.symbol,
         stats,
         klineCoverage,
+        klineCount: klines.length,
         now: nowMs,
       });
     }

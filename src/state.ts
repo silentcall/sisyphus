@@ -263,6 +263,7 @@ export interface DailyStatsRow {
   inventoryMtmQuote: number | null;
   lastClose: number | null;
   klineCoverage: number | null;
+  klineCount: number | null;
   computedAt: number;
 }
 
@@ -715,6 +716,7 @@ CREATE TABLE IF NOT EXISTS daily_stats (
   -- in-process ledger never lets a lower-coverage pass overwrite a higher one,
   -- so a restart's hour of candles cannot rewrite a whole day's capture ratio.
   klineCoverage          REAL,
+  klineCount             INTEGER,
   computedAt             INTEGER NOT NULL,
   PRIMARY KEY (day, generation, source)
 );
@@ -965,6 +967,9 @@ export class GridStore {
     }
     if (!dailyStatsCols.some((c) => c.name === "klineCoverage")) {
       this.#db.exec(`ALTER TABLE daily_stats ADD COLUMN klineCoverage REAL`);
+    }
+    if (!dailyStatsCols.some((c) => c.name === "klineCount")) {
+      this.#db.exec(`ALTER TABLE daily_stats ADD COLUMN klineCount INTEGER`);
     }
     const bankCols = this.#db.prepare(`PRAGMA table_info(bank)`).all() as { name: string }[];
     if (!bankCols.some((c) => c.name === "environment")) {
@@ -2512,6 +2517,7 @@ export class GridStore {
       lastClose?: number | null;
     };
     klineCoverage?: number | null;
+    klineCount?: number | null;
     now?: number;
   }): void {
     const s = r.stats;
@@ -2520,8 +2526,8 @@ export class GridStore {
         `INSERT INTO daily_stats (day, generation, source, symbol, cycles, grossQuote, feeQuote, netQuote,
            medianCycleMin, medianFillLatencyMin, gateRedPct, outOfRangePct, inventoryPctTW,
            inventoryDrawdownQuote, zigzagReversals, captureRatio, inventoryMtmQuote, lastClose,
-           klineCoverage, computedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           klineCoverage, klineCount, computedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (day, generation, source) DO UPDATE SET
            symbol = excluded.symbol, cycles = excluded.cycles, grossQuote = excluded.grossQuote,
            feeQuote = excluded.feeQuote, netQuote = excluded.netQuote,
@@ -2530,7 +2536,7 @@ export class GridStore {
            inventoryPctTW = excluded.inventoryPctTW, inventoryDrawdownQuote = excluded.inventoryDrawdownQuote,
            zigzagReversals = excluded.zigzagReversals, captureRatio = excluded.captureRatio,
            inventoryMtmQuote = excluded.inventoryMtmQuote, lastClose = excluded.lastClose,
-           klineCoverage = excluded.klineCoverage,
+           klineCoverage = excluded.klineCoverage, klineCount = excluded.klineCount,
            computedAt = excluded.computedAt`,
       )
       .run(
@@ -2553,19 +2559,30 @@ export class GridStore {
         s.inventoryMtmQuote ?? null,
         s.lastClose ?? null,
         r.klineCoverage ?? null,
+        r.klineCount ?? null,
         r.now ?? Date.now(),
       );
   }
 
-  /** Highest recorded kline coverage for a day across generations, null when
-   *  the day has no row or its rows predate the column. */
-  dailyStatsCoverage(day: string, source: string, symbol: string): number | null {
+  /** Most klines any row for this day was built from, across generations;
+   *  null when the day has no row or its rows predate the column. */
+  dailyStatsKlineCount(day: string, source: string, symbol: string): number | null {
+    const r = this.#db
+      .prepare(`SELECT MAX(klineCount) AS n FROM daily_stats WHERE day = ? AND source = ? AND symbol = ?`)
+      .get(day, source, symbol) as { n: number | null };
+    return r.n;
+  }
+
+  /** Realized net PnL of valued cycles closed BEFORE `untilMs` (23.6: the
+   *  equity a window carries in from days older than the rows it holds). */
+  realizedBefore(untilMs: number, scope: CycleScope = {}): number {
+    const { clause, params } = cycleScopeSql(scope, true);
     const r = this.#db
       .prepare(
-        `SELECT MAX(klineCoverage) AS coverage FROM daily_stats WHERE day = ? AND source = ? AND symbol = ?`,
+        `SELECT COALESCE(SUM(pnlQuote), 0) AS pnlQuote FROM cycles WHERE closedAt < ? AND unvalued = 0${clause}`,
       )
-      .get(day, source, symbol) as { coverage: number | null };
-    return r.coverage;
+      .get(untilMs, ...params) as { pnlQuote: number };
+    return r.pnlQuote;
   }
 
   /** Typed daily_stats rows for one symbol and source, newest LAST, capped.
@@ -2575,7 +2592,7 @@ export class GridStore {
       .prepare(
         `SELECT day, generation, source, symbol, cycles, grossQuote, feeQuote, netQuote, gateRedPct,
                 outOfRangePct, inventoryPctTW, inventoryDrawdownQuote, zigzagReversals, captureRatio,
-                inventoryMtmQuote, lastClose, klineCoverage, computedAt
+                inventoryMtmQuote, lastClose, klineCoverage, klineCount, computedAt
          FROM daily_stats WHERE symbol = ? AND source = ? ORDER BY day DESC, generation DESC LIMIT ?`,
       )
       .all(scope.symbol, scope.source, scope.limit) as DailyStatsRow[];

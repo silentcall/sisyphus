@@ -172,7 +172,7 @@ test("a row written before the coverage column existed is overwritten by any obs
     },
     now: 1,
   });
-  assert.equal(store.dailyStatsCoverage("2026-09-14", "live", "BTCUSDT"), null);
+  assert.equal(store.dailyStatsKlineCount("2026-09-14", "live", "BTCUSDT"), null);
   const now = D0 + 60 * MIN;
   const job = new DailyLedgerJob({ store, config: CONFIG, nowFn: () => now });
   for (let m = 0; m < 10; m++) job.onCandle(candle(D0 + m * MIN, 50000));
@@ -180,5 +180,84 @@ test("a row written before the coverage column existed is overwritten by any obs
   const row = store.dailyStatsRows({ symbol: "BTCUSDT", source: "live", limit: 5 })[0]!;
   assert.notEqual(row.zigzagReversals, 99);
   assert.ok(row.klineCoverage !== null);
+  store.close();
+});
+
+test("review finding 1: a dropped candle does not freeze the day's row", async () => {
+  const store = fresh();
+  let now = D0 + 1000 * MIN;
+  const job = new DailyLedgerJob({ store, config: CONFIG, nowFn: () => now });
+  for (let m = 0; m < 1000; m++) job.onCandle(candle(D0 + m * MIN, 50000));
+  await job.tick();
+  const before = store.dailyStatsRows({ symbol: "BTCUSDT", source: "live", limit: 5 })[0]!;
+  assert.equal(before.klineCount, 1000);
+
+  // A reconnect loses minute 1000. Every later pass has a LOWER ratio than
+  // before (n = T - 1), which the old ratio guard read as "worse coverage"
+  // for the rest of the day. The count still grows, so the row keeps moving.
+  for (let m = 1001; m < 1439; m++) job.onCandle(candle(D0 + m * MIN, 50000 + m));
+  now = D0 + 1439 * MIN;
+  await job.tick();
+  const after = store.dailyStatsRows({ symbol: "BTCUSDT", source: "live", limit: 5 })[0]!;
+  assert.equal(after.klineCount, 1438, "the end-of-day pass was written");
+  assert.equal(after.lastClose, 50000 + 1438);
+  assert.ok((after.klineCoverage ?? 1) < 1 && (after.klineCoverage ?? 0) > 0.99);
+  store.close();
+});
+
+test("review finding 5: the CLI report, the ledger and the harness write the same source tag", async () => {
+  const store = fresh();
+  const shadow = buildConfig({ lowerBound: 50000, upperBound: 60000, symbol: "BTCUSDT", shadowMode: true });
+  const now = D0 + 60 * MIN;
+  const job = new DailyLedgerJob({ store, config: shadow, nowFn: () => now });
+  for (let m = 0; m < 10; m++) job.onCandle(candle(D0 + m * MIN, 50000));
+  await job.tick();
+  assert.equal(job.source, "shadow");
+  assert.equal(store.dailyStatsRows({ symbol: "BTCUSDT", source: "shadow", limit: 5 }).length, 1);
+  // The CLI path, given no explicit source, lands on the SAME tag.
+  const { buildDailyStats } = await import("./report.js");
+  const rows = await buildDailyStats(store, shadow, {
+    nowMs: now,
+    maxDays: 1,
+    klinesFor: () => Promise.resolve([{ openTime: D0, high: 1, low: 1, close: 1 }]),
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(store.dailyStatsRows({ symbol: "BTCUSDT", source: "shadow", limit: 5 }).length, 1);
+  assert.equal(store.dailyStatsRows({ symbol: "BTCUSDT", source: "live", limit: 5 }).length, 0);
+  store.close();
+});
+
+test("review finding 3: a pass looks up only the window's cycles, each once", async () => {
+  const store = fresh();
+  const env = "testnet" as const;
+  const cycle = (n: number, closedAt: number) =>
+    store.recordCycle({
+      symbol: "BTCUSDT",
+      environment: env,
+      generation: 1,
+      level: n,
+      qty: "0.001",
+      buyClientOrderId: `g1_B_L${n}_c`,
+      sellClientOrderId: `g1_S_L${n}_c`,
+      buyQuote: 50,
+      sellQuote: 51,
+      feeQuote: 0,
+      pnlQuote: 1,
+      unvalued: 0,
+      closedAt,
+    });
+  for (let n = 0; n < 40; n++) cycle(n, D0 - (10 + n) * DAY); // old history, outside any 2-day window
+  cycle(100, D0 + 30 * MIN); // today
+  let lookups = 0;
+  const original = store.getOrder.bind(store);
+  store.getOrder = (id: string) => {
+    lookups += 1;
+    return original(id);
+  };
+  const now = D0 + 60 * MIN;
+  const job = new DailyLedgerJob({ store, config: CONFIG, nowFn: () => now });
+  for (let m = 0; m < 30; m++) job.onCandle(candle(D0 + m * MIN, 50000));
+  await job.tick();
+  assert.equal(lookups, 1, "one lookup for the one cycle inside the window, not 41 per day");
   store.close();
 });

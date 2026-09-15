@@ -21,6 +21,7 @@ const {
   LOG_PAGE_CAP,
   configValueState,
   credentialRowPresentation,
+  drawdownSpan,
   duration,
   equityPresentation,
   mergeEvents,
@@ -309,6 +310,13 @@ function renderEquity(snap) {
       { viewBox: `0 0 ${CHART_W} ${CHART_H}`, preserveAspectRatio: "none" },
       "chart-svg",
     );
+    // The max-drawdown span, peak day to trough day, behind the lines (23.4).
+    const span = drawdownSpan(points, equity.maxDrawdown, CHART_W);
+    if (span) {
+      canvas.appendChild(
+        svg("rect", { x: span.x, y: 0, width: span.width, height: CHART_H }, "chart-drawdown"),
+      );
+    }
     const zero = seriesPath([0, 0], CHART_W, CHART_H, 6, range);
     canvas.appendChild(svg("path", { d: zero.d }, "chart-zero"));
     if (bh.length > 0) {
@@ -369,11 +377,17 @@ function renderPriceChart(snap) {
   for (const y of geo.levelYs)
     canvas.appendChild(svg("line", { x1: 0, x2: CHART_W, y1: y, y2: y }, "chart-level"));
   canvas.appendChild(svg("path", { d: geo.path }, "chart-price"));
+  for (const f of geo.fills) {
+    canvas.appendChild(
+      svg("circle", { cx: f.x, cy: f.y, r: 2.5 }, f.side === "SELL" ? "chart-fill-sell" : "chart-fill-buy"),
+    );
+  }
   host.appendChild(canvas);
   const levels = Array.isArray(chart.levels) ? chart.levels.length : 0;
   $("price-summary").textContent =
     `${closes.length} daily close(s) between ${geo.lo} and ${geo.hi}; ${levels} grid level(s) ` +
-    `from ${chart.lowerBound} to ${chart.upperBound}; ${geo.outOfRangeDays} close(s) outside the range.`;
+    `from ${chart.lowerBound} to ${chart.upperBound}; ${geo.outOfRangeDays} close(s) outside the range; ` +
+    `${geo.fills.length} fill(s) marked.`;
 }
 
 function renderDays(snap) {
@@ -384,8 +398,10 @@ function renderDays(snap) {
   show($("days-empty"), days.length === 0);
   const pct = (n) => (typeof n === "number" ? `${n.toFixed(0)}%` : "—");
   for (const d of [...days].reverse()) {
-    const tr = el("tr");
-    tr.appendChild(el("th", null, d.day)).setAttribute("scope", "row");
+    const tr = el("tr", d.partial ? "day-partial" : null);
+    // A partial past day: the process was not running at its close, so its
+    // mark and close are not that day's. Said in the row, not hidden.
+    tr.appendChild(el("th", null, d.partial ? `${d.day} (partial)` : d.day)).setAttribute("scope", "row");
     tr.appendChild(el("td", null, d.cycles));
     tr.appendChild(
       el("td", typeof d.netQuote === "number" && d.netQuote < 0 ? "num-down" : null, money(d.netQuote)),

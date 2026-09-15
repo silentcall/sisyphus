@@ -46,8 +46,12 @@ export interface PerformanceInputs {
   inventoryBase: number;
   restingBuys: number;
   restingSells: number;
-  /** Persisted rows for this symbol/source, oldest first, at most ~30. */
+  /** Persisted rows for this symbol/source, oldest first (more than the
+   *  window may be supplied; a re-range day can carry two). */
   rows: readonly DailyStatsRow[];
+  /** Realized net PnL of cycles closed BEFORE the first row's day (23.6):
+   *  the equity the window carries in. 0 at the run's start. */
+  realizedBeforeRowsQuote: number;
   levels: readonly number[];
   lowerBound: number;
   upperBound: number;
@@ -85,6 +89,10 @@ export interface PerformanceSnapshot {
   };
   days: {
     day: string;
+    /** A past day whose row was built from an incomplete candle set (the
+     *  process was not running at its close). Its net is real; its mark and
+     *  close are NOT that day's, and the equity curve breaks there. */
+    partial: boolean;
     cycles: number;
     netQuote: number;
     captureRatio: number | null;
@@ -137,12 +145,33 @@ function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/** Equity per day, allowing NULL days: the chart breaks the line there. */
-function equityWithGaps(rows: readonly DailyStatsRow[]): { day: string; equityQuote: number | null }[] {
-  let realized = 0;
+/** Coverage below which a PAST day's row is treated as not that day's close
+ *  (23.3): the process died before the day ended and no later pass could
+ *  repair it. Today is always in progress and is never judged by this. */
+export const COMPLETE_DAY_COVERAGE = 0.97;
+
+/** A row that can stand for its day's END: today (in progress by nature), a
+ *  row with no coverage recorded (REST-built or pre-column), or a row whose
+ *  candles cover essentially the whole day. */
+function standsForDayEnd(r: DailyStatsRow, today: string): boolean {
+  if (r.day >= today) return true;
+  if (r.klineCoverage === null) return true;
+  return r.klineCoverage >= COMPLETE_DAY_COVERAGE;
+}
+
+/** Equity per day, allowing NULL days: the chart breaks the line there. A
+ *  past day the process did not see out has a mark at some intraday price,
+ *  which is not an end-of-day mark; it becomes a gap rather than a point. */
+function equityWithGaps(
+  rows: readonly DailyStatsRow[],
+  realizedBefore: number,
+  today: string,
+): { day: string; equityQuote: number | null }[] {
+  let realized = realizedBefore;
   return rows.map((r) => {
     realized += r.netQuote;
-    return { day: r.day, equityQuote: r.inventoryMtmQuote === null ? null : realized + r.inventoryMtmQuote };
+    const usable = r.inventoryMtmQuote !== null && standsForDayEnd(r, today);
+    return { day: r.day, equityQuote: usable ? realized + r.inventoryMtmQuote! : null };
   });
 }
 
@@ -160,6 +189,7 @@ function oneRowPerDay(rows: readonly DailyStatsRow[]): DailyStatsRow[] {
 export function buildPerformanceSnapshot(i: PerformanceInputs): PerformanceSnapshot {
   const deduped = oneRowPerDay(i.rows);
   const rows = deduped.slice(-PERFORMANCE_DAYS);
+  const today = utcDay(i.nowMs);
   const totalPnl = i.realizedAllQuote + i.unrealizedQuote;
   const cap = i.totalQuoteCapital;
 
@@ -174,19 +204,26 @@ export function buildPerformanceSnapshot(i: PerformanceInputs): PerformanceSnaps
     i.maxUnrealizedLossQuote > 0 ? (Math.max(0, -lossQuote) / i.maxUnrealizedLossQuote) * 100 : 0;
 
   // ---- 23.6 equity, under Section 22's rules -----------------------------
-  // Realized PnL accumulates over EVERY persisted row we were given, so the
-  // window's first point carries the run's history; the window itself is the
-  // last PERFORMANCE_DAYS. The return baseline (fixes PLAN.md A.1) is the
-  // equity of the day BEFORE the window when that day exists and has a mark,
-  // 0 when the window starts at the run's first row, and unavailable
-  // otherwise — never silently zero.
-  const allPoints = equityWithGaps(deduped);
+  // Realized PnL starts from what the run earned BEFORE the first row we
+  // hold (`realizedBeforeRowsQuote`) and accumulates over every row, so the
+  // curve's level against the zero line is the run's, not the window's; the
+  // window itself is the last PERFORMANCE_DAYS. The return baseline (fixes
+  // PLAN.md A.1) is the equity of the day BEFORE the window when that day
+  // exists and has a usable mark; the carried-in realized PnL alone when no
+  // such row exists; and unavailable when the prior row exists but its mark
+  // does not — never silently zero.
+  const allPoints = equityWithGaps(deduped, i.realizedBeforeRowsQuote, today);
   const windowPoints = allPoints.slice(-rows.length);
   const priorPoint = allPoints[allPoints.length - rows.length - 1];
   const baseline: number | null =
-    priorPoint === undefined ? 0 : priorPoint.equityQuote === null ? null : priorPoint.equityQuote;
+    priorPoint === undefined
+      ? i.realizedBeforeRowsQuote
+      : priorPoint.equityQuote === null
+        ? null
+        : priorPoint.equityQuote;
   const missingDays = windowPoints.filter((p) => p.equityQuote === null).map((p) => p.day);
-  const closes = rows.map((r) => ({ day: r.day, close: r.lastClose }));
+  // A partial past day's close is the crash-time price, not the day's.
+  const closes = rows.map((r) => ({ day: r.day, close: standsForDayEnd(r, today) ? r.lastClose : null }));
   const baseBuyAndHold = {
     ok: false,
     reason: null as string | null,
@@ -296,6 +333,7 @@ export function buildPerformanceSnapshot(i: PerformanceInputs): PerformanceSnaps
     },
     days: rows.slice(-PERFORMANCE_TABLE_DAYS).map((r) => ({
       day: r.day,
+      partial: !standsForDayEnd(r, today),
       cycles: r.cycles,
       netQuote: r.netQuote,
       captureRatio: r.captureRatio,

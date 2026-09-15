@@ -141,12 +141,21 @@ export function computeDailyStats(i: DailyStatsInputs): DailyStats {
   const outOfRange = i.klines.filter((k) => k.close < i.lowerBound || k.close > i.upperBound).length;
 
   // Inventory timeline sampled at each kline: time-weighted deployment and
-  // worst mark-to-market against the kline low (conservative).
+  // worst mark-to-market against the kline low (conservative). Both series
+  // are time-ordered, so one sweep with a cursor into the timeline is
+  // O(klines + fills); the previous per-kline scan was O(klines × fills)
+  // and this now runs every five minutes inside the trading process (23.3).
   const timeline = inventoryTimeline(i.fills);
+  const orderedKlines = [...i.klines].sort((a, b) => a.openTime - b.openTime);
   let weightedCost = 0;
   let worstMtm = 0;
-  for (const k of i.klines) {
-    const held = heldAt(timeline, k.openTime);
+  let cursor = 0;
+  let held = { base: 0, costQuote: 0 };
+  for (const k of orderedKlines) {
+    while (cursor < timeline.length && timeline[cursor]!.ts <= k.openTime) {
+      held = { base: timeline[cursor]!.base, costQuote: timeline[cursor]!.costQuote };
+      cursor += 1;
+    }
     weightedCost += held.costQuote;
     if (held.base > 0) {
       worstMtm = Math.min(worstMtm, held.base * k.low - held.costQuote);

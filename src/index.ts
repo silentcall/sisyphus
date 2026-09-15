@@ -1201,11 +1201,18 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         const environment = ledgerEnvironment(config);
         const scope = { symbol: config.symbol, environment };
         const mid = lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : 0;
+        // No book yet (the first seconds after start): an unrealized mark at
+        // price 0 is the whole cost basis as a loss. Serve nothing (503) or
+        // the last good snapshot rather than that.
+        if (!(mid > 0)) return;
         const today = store.realizedSince(utcMidnight(now), scope);
         const allTime = store.realizedSince(0, scope);
         const unrealized = risk.unrealized(mid);
         const open = store.openOrders();
         const start = store.generationStart(generation, config.symbol, environment);
+        // 62 rows: a re-range day carries two, and the builder keeps 30 days.
+        const rows = store.dailyStatsRows({ symbol: config.symbol, source: dailyLedger.source, limit: 62 });
+        const firstRowDayMs = rows.length > 0 ? Date.parse(`${rows[0]!.day}T00:00:00Z`) : now;
         performanceSnapshot.current = buildPerformanceSnapshot({
           nowMs: now,
           symbol: config.symbol,
@@ -1225,7 +1232,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           inventoryBase: unrealized.inventoryBase,
           restingBuys: open.filter((o) => o.side === "BUY").length,
           restingSells: open.filter((o) => o.side === "SELL").length,
-          rows: store.dailyStatsRows({ symbol: config.symbol, source: dailyLedger.source, limit: 31 }),
+          rows,
+          realizedBeforeRowsQuote: store.realizedBefore(firstRowDayMs, scope),
           levels: engine.levels.map(Number),
           lowerBound: config.lowerBound,
           upperBound: config.upperBound,

@@ -598,7 +598,19 @@ interface Section23Logic {
     chart: unknown,
     width: number,
     height: number,
-  ) => { path: string; levelYs: string[]; lo: number; hi: number; outOfRangeDays: number } | null;
+  ) => {
+    path: string;
+    levelYs: string[];
+    lo: number;
+    hi: number;
+    outOfRangeDays: number;
+    fills: { x: string; y: string; side: string }[];
+  } | null;
+  drawdownSpan: (
+    points: { day: string }[],
+    drawdown: { quote: number; peakDay: string | null; troughDay: string | null },
+    width: number,
+  ) => { x: string; width: string } | null;
 }
 
 function section23(): Section23Logic {
@@ -711,6 +723,47 @@ test("23.4: the price chart carries every grid level and counts closes outside t
   assert.equal(geo.hi, 130, "the y-range covers closes AND the whole ladder");
   assert.equal(geo.outOfRangeDays, 2);
   assert.equal(section23().priceChartGeometry({ closes: [], levels: [] }, 320, 120), null);
+});
+
+test("review finding 6: fills are marks on the price chart and the drawdown span is on the equity chart", () => {
+  const l = section23();
+  const dayB = Date.UTC(2026, 8, 2, 13);
+  const geo = l.priceChartGeometry(
+    {
+      closes: [
+        { day: "2026-09-01", close: 100 },
+        { day: "2026-09-02", close: 105 },
+        { day: "2026-09-03", close: 95 },
+      ],
+      levels: [90, 110],
+      lowerBound: 90,
+      upperBound: 110,
+      fills: [
+        { ts: dayB, side: "BUY", price: 101 },
+        { ts: dayB + 1000, side: "SELL", price: 104 },
+        { ts: Date.UTC(2026, 7, 1), side: "BUY", price: 100 }, // outside the window: not drawn
+      ],
+    },
+    320,
+    120,
+  );
+  assert.ok(geo);
+  assert.equal(geo.fills.length, 2);
+  assert.deepEqual([...geo.fills.map((f) => f.side)], ["BUY", "SELL"]);
+  assert.equal(geo.fills[0]!.x, geo.fills[1]!.x, "both fills sit on day two's x");
+  assert.match(jsCode, /svg\("circle", \{ cx: f\.x, cy: f\.y/);
+  assert.match(css, /\.chart-fill-buy/);
+
+  const span = l.drawdownSpan(
+    [{ day: "a" }, { day: "b" }, { day: "c" }, { day: "d" }],
+    { quote: 5, peakDay: "b", troughDay: "d" },
+    320,
+  );
+  assert.ok(span);
+  assert.ok(Number(span.width) > 0);
+  assert.equal(l.drawdownSpan([{ day: "a" }], { quote: 0, peakDay: "a", troughDay: null }, 320), null);
+  assert.match(jsCode, /"chart-drawdown"/);
+  assert.match(jsCode, /\$\{d\.day\} \(partial\)/, "a partial past day says so in its row");
 });
 
 test("23.4: charts are built with the SVG namespace constructor and no markup sink", () => {

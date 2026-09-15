@@ -808,6 +808,24 @@ body {
   fill: var(--slab-hi);
 }
 
+.chart-drawdown {
+  fill: var(--alarm);
+  fill-opacity: 0.12;
+}
+
+.chart-fill-buy {
+  fill: var(--buy);
+}
+
+.chart-fill-sell {
+  fill: var(--sell);
+}
+
+.day-partial th {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
 .chart-level {
   stroke: var(--line-soft);
   stroke-width: 1;

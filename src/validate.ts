@@ -20,7 +20,7 @@ import { type BacktestKline, runBacktest } from "./backtest.js";
 import { buildConfig, loadConfigFile } from "./config.js";
 import { parseSymbolFilters } from "./exchangeFilters.js";
 import { parseMatrix, type LabVariant } from "./lab.js";
-import { buildDailyStats, dayKlines, type LedgerConfig } from "./report.js";
+import { buildDailyStats, dailyStatsSourceFor, dayKlines, type LedgerConfig } from "./report.js";
 import { GridStore, ledgerDatabasePath, ledgerEnvironment, modeLabel } from "./state.js";
 import type { DayKline } from "./dailyStats.js";
 import {
@@ -177,8 +177,9 @@ function dailyCloses(klines: readonly DayKline[]): { day: string; close: number 
 // Ledger path
 // ---------------------------------------------------------------------------
 
-async function validateLedger(days: number, source: string): Promise<void> {
+async function validateLedger(days: number, sourceOverride: string | undefined): Promise<void> {
   const config = loadConfigFile();
+  const source = sourceOverride ?? dailyStatsSourceFor(ledgerEnvironment(config));
   const dbPath = ledgerDatabasePath(config);
   const store = new GridStore(dbPath);
   try {
@@ -371,7 +372,7 @@ async function main(): Promise<void> {
 
   const matrix = arg("--matrix");
   if (matrix !== undefined) await validateMatrix(matrix, days, folds);
-  else await validateLedger(days, arg("--source") ?? "live");
+  else await validateLedger(days, arg("--source"));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

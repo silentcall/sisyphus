@@ -17,17 +17,13 @@
 
 import type { Candle } from "./regime.js";
 import type { DayKline } from "./dailyStats.js";
-import { buildDailyStats, type LedgerConfig } from "./report.js";
-import { ledgerEnvironment, type GridStore, type LedgerEnvironment } from "./state.js";
+import { buildDailyStats, dailyStatsSourceFor, type LedgerConfig } from "./report.js";
+import { ledgerEnvironment, type GridStore } from "./state.js";
 import { utcMidnight } from "./risk.js";
 
 const DAY_MS = 86_400_000;
 
-/** The daily_stats `source` tag a ledger environment writes under — the same
- *  mapping `npm run report` and the lab use, so rows are comparable. */
-export function dailyStatsSourceFor(environment: LedgerEnvironment): "live" | "shadow" {
-  return environment === "shadow" || environment === "shadow-live" ? "shadow" : "live";
-}
+export { dailyStatsSourceFor };
 
 export class DailyLedgerJob {
   readonly #store: GridStore;
@@ -88,11 +84,14 @@ export class DailyLedgerJob {
         // A restart mid-day sees only the candles since the restart. Its
         // cycles are still the whole day's (they come from the DB), so a
         // row built from that hour would divide a full day's cycles by an
-        // hour's reversals. Never let a lower-coverage pass overwrite a
-        // higher one; a REST-built row (coverage 1) always stands.
-        shouldPersist: (day, coverage) => {
-          const existing = this.#store.dailyStatsCoverage(day, this.#source, this.#config.symbol);
-          return existing === null || coverage >= existing;
+        // hour's reversals. Never let a pass that saw FEWER candles overwrite
+        // one that saw more. The count, not the ratio: a dropped candle
+        // lowers the ratio for the rest of the day and would freeze the row,
+        // while the count only ever grows for a continuously observing
+        // process. A REST-built row (a full day of klines) always stands.
+        shouldPersist: (day, observed) => {
+          const existing = this.#store.dailyStatsKlineCount(day, this.#source, this.#config.symbol);
+          return existing === null || observed.klines >= existing;
         },
       });
     } catch (e) {
