@@ -68,6 +68,13 @@
         <a id="nav-config" class="nav-item" href="#/config">Config</a>
         <a id="nav-credentials" class="nav-item" href="#/credentials">Credentials</a>
         <a id="nav-logs" class="nav-item" href="#/logs">Logs</a>
+        <!-- Sibling instances (Amendment 2026-09-15). Each is its own process,
+           its own ledger and its own login; these are plain links, and their
+           href is set only from a server-validated https URL. -->
+        <a id="nav-paper" class="nav-item nav-item-peer" href="#" rel="noopener" hidden>Paper ↗</a>
+        <a id="nav-live" class="nav-item nav-item-peer nav-item-live" href="#" rel="noopener" hidden
+          >Live ↗</a
+        >
       </nav>
 
       <!-- Safety controls stay outside routed panels so an incident can be

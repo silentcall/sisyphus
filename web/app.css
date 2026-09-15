@@ -288,6 +288,19 @@ body {
   border-bottom: 2px solid transparent;
 }
 
+.nav-item-peer {
+  margin-left: auto;
+  color: var(--text-dim);
+}
+
+.nav-item-peer + .nav-item-peer {
+  margin-left: 0;
+}
+
+.nav-item-live {
+  color: var(--live);
+}
+
 .nav-item:hover,
 .nav-item[aria-current="page"] {
   color: var(--text);

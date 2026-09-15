@@ -63,7 +63,29 @@ export async function runFlatten(deps: FlattenDeps): Promise<number> {
   return n;
 }
 
+/**
+ * Amendment 2026-09-15: the paper container has no exchange orders of its own
+ * to brake, and the only orders its key could reach are the LIVE bot's on the
+ * same symbol. Flatten is cancel-all by design, so under the paper pin it
+ * refuses before loading a key. The read-only key is the second guard.
+ */
+export function flattenRefusalUnderPaperPin(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  if (env["SISYPHUS_FORCE_SHADOW"] !== "true") return null;
+  return (
+    "flatten refused: SISYPHUS_FORCE_SHADOW is set, so this is the paper instance — it places no orders, " +
+    "and cancel-all here could only reach the live bot's orders on the same symbol. Run flatten in the live container."
+  );
+}
+
 async function main(): Promise<void> {
+  const refusal = flattenRefusalUnderPaperPin();
+  if (refusal !== null) {
+    console.error(refusal);
+    process.exitCode = 2;
+    return;
+  }
   const config = loadConfigFile();
   const creds = loadCredentials({ telegramEnabled: false }); // flatten needs only the API keys
   const rest = new BinanceRest({

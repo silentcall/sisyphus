@@ -246,6 +246,9 @@ export interface WebServerDeps {
    * reads this prebuilt value and therefore cannot trigger SQLite history
    * scans. Omitted = the route 404s rather than existing half-wired. */
   reportSnapshot?: { current: { text: string; capturedAtMs: number } };
+  /** Validated https links to sibling instances, or null. Rendered as nav
+   *  links; validated at startup (resolvePeerLinks), never from a request. */
+  peerLinks?: { paper: string | null; live: string | null };
   /** 23.7: prebuilt performance snapshot. The heartbeat owns the build; a
    *  request reads the current value and nothing else. Omitted = 404. */
   performanceSnapshot?: { current: unknown };
@@ -306,9 +309,14 @@ export function parseJsonBody(raw: string | null): Record<string, unknown> | nul
 }
 
 /** The read-only projection of the dashboard model, plus session metadata. */
-export function statusPayload(model: DashboardModel, phase: ControlPhase): Record<string, unknown> {
+export function statusPayload(
+  model: DashboardModel,
+  phase: ControlPhase,
+  peerLinks: { paper: string | null; live: string | null } = { paper: null, live: null },
+): Record<string, unknown> {
   return {
     phase,
+    links: { paper: peerLinks.paper, live: peerLinks.live },
     mode: model.mode,
     symbol: model.symbol,
     bid: model.bid,
@@ -394,7 +402,7 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
   if (path === "/api/status") {
     if (method !== "GET") return errorResponse(405, "method not allowed");
     return json(200, {
-      ...statusPayload(deps.status(), deps.phase()),
+      ...statusPayload(deps.status(), deps.phase(), deps.peerLinks),
       session: { ip: session.ip, expiresAtMs: session.lastSeenAtMs + SESSION_TTL_MS },
     });
   }

@@ -613,7 +613,27 @@ function renderCandidates(payload) {
   }
 }
 
+/** Sibling-instance links. The href comes from the server's validated value
+ *  and is accepted here a second time: https only, or the link stays hidden. */
+function renderPeerLinks(links) {
+  for (const [key, id] of [
+    ["paper", "nav-paper"],
+    ["live", "nav-live"],
+  ]) {
+    const node = $(id);
+    const url = typeof links?.[key] === "string" && links[key].startsWith("https://") ? links[key] : null;
+    if (url === null) {
+      node.setAttribute("href", "#");
+      show(node, false);
+      continue;
+    }
+    node.setAttribute("href", url);
+    show(node, true);
+  }
+}
+
 function renderStatus(status) {
+  renderPeerLinks(status.links);
   const mode = $("mode");
   mode.textContent = status.mode ?? "";
   mode.className = status.mode === "LIVE" ? "mode mode-live" : "mode";

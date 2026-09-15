@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  applyShadowOverride,
   applyTestnetOverride,
   assertStartupLedgerReady,
+  resolvePeerLinks,
   captureStagedConfigSnapshot,
   LIVE_WEB_CONTROL_WARNING,
   assertLockedLedgerUnchanged,
@@ -146,6 +148,36 @@ test("the deployment testnet override makes a mutable live config unable to run 
     () => applyTestnetOverride(live, { SISYPHUS_FORCE_TESTNET: "false" }),
     /SISYPHUS_FORCE_TESTNET must be exactly "true"/,
   );
+});
+
+test("the deployment shadow override makes a mutable paper config unable to place orders", () => {
+  const trader = { shadowMode: false, useTestnet: false };
+  assert.equal(applyShadowOverride(trader, {}).shadowMode, false);
+  const forced = applyShadowOverride(trader, { SISYPHUS_FORCE_SHADOW: "true" });
+  assert.equal(forced.shadowMode, true);
+  assert.equal(trader.shadowMode, false, "the parsed config object is not mutated");
+  assert.ok(Object.isFrozen(forced));
+  assert.throws(
+    () => applyShadowOverride(trader, { SISYPHUS_FORCE_SHADOW: "yes" }),
+    /SISYPHUS_FORCE_SHADOW must be exactly "true"/,
+  );
+});
+
+test("peer links accept https only — an href on a money page is never a javascript: or bare value", () => {
+  assert.deepEqual(resolvePeerLinks({}), { paper: null, live: null });
+  assert.deepEqual(resolvePeerLinks({ WEB_LINK_PAPER: " https://vps.tail.ts.net:8444/ " }), {
+    paper: "https://vps.tail.ts.net:8444/",
+    live: null,
+  });
+  for (const bad of [
+    "javascript:alert(1)",
+    "http://vps:8789/",
+    "vps:8789",
+    "data:text/html,x",
+    "https://u:p@vps/",
+  ]) {
+    assert.equal(resolvePeerLinks({ WEB_LINK_LIVE: bad }).live, null, bad);
+  }
 });
 
 test("the control token cannot appear in startup text, auth serialization, or event rows", async () => {

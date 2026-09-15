@@ -1411,6 +1411,44 @@ allow-list, never deny-list.
 
 ---
 
+## Amendment 2026-09-15 — Go-live decisions (amends 17.1, 17.4 and 14)
+
+Operator decisions, recorded verbatim in effect, with the standing reasoning
+they override left in place above so the trade-off stays readable.
+
+1. **Step 24 (chaos-drill harness) is waived as a go-live blocker.** The
+   operator's decision. Recorded fact: the kill/restart suite
+   (`chaos.test.ts`, 10 random SIGKILLs per run) passes 15 of 15 runs after
+   the 2026-09-15 harness fix; the scripted drills against a running testnet
+   bot (`npm run chaos-drill`) have not been run and are not required before
+   live.
+2. **17.4(c), the shadow week on live data, runs CONCURRENTLY with 17.4(f),
+   not before it.** It runs as a permanent `paper` Compose service: shadow
+   mode on live market data, its own ledger (`gridbot.shadow.live.db`), its
+   own port and login, and a nav link from the live page. Two source pins:
+   `SISYPHUS_FORCE_SHADOW=true` in the image (the mutable volume config can
+   never turn the paper container into a trader), and **the key in
+   `env/paper.env` must be a READ-ONLY live key with spot trading disabled**,
+   so that even `npm run flatten` run inside that container cannot cancel the
+   live bot's orders (the one-key-one-bot hazard).
+3. **Capital: the operator chose the full `totalQuoteCapital` from the first
+   live day, not Section 14's G2 micro of 120 USDT.** Recorded as the
+   operator's decision and not endorsed by this document: at the time of the
+   decision the bot had zero live days, the fee assumption was unverified
+   (testnet charges no commission), and every defect found in the preceding
+   two days had been found by review rather than by tests. Section 14's
+   later gates (G3, G4) remain as written for any further scaling. Banking
+   rules are unchanged.
+4. Unchanged and still enforced: the live key is created per README
+   (spot-only, withdrawals disabled, IP-whitelisted); the BNB discount is
+   enabled on the account and `feePctPerSide` is checked against the first
+   live fill; `autopilotEnabled` must be false on live (2.1 refuses
+   otherwise); web control remains Tailscale-only.
+
+Nothing here changes Section 2 or any halt, gate or budget.
+
+---
+
 # Validation harness — risk-adjusted results (Section 22, added 2026-09-15)
 
 Amends nothing. Adds an offline, read-only measurement layer beside Section 12.

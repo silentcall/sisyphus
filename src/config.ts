@@ -479,6 +479,23 @@ export function applyTestnetOverride<T extends { useTestnet: boolean }>(
   return effective;
 }
 
+/** Deployment safety pin for the paper instance (Amendment 2026-09-15). The
+ * mutable volume config may say shadowMode: false; this image-level opt-in
+ * wins, so the container holding the paper key can never place an order. */
+export function applyShadowOverride<T extends { shadowMode: boolean }>(
+  config: T,
+  env: Record<string, string | undefined> = process.env,
+): T {
+  const override = env["SISYPHUS_FORCE_SHADOW"];
+  if (override === undefined) return config;
+  if (override !== "true") {
+    throw new ConfigError(['SISYPHUS_FORCE_SHADOW must be exactly "true" when set']);
+  }
+  const effective = Object.freeze({ ...config, shadowMode: true }) as T;
+  if (!effective.shadowMode) throw new Error("shadow deployment override assertion failed");
+  return effective;
+}
+
 /** Load gridbot.config.json (or another path), merge over defaults, validate,
  * freeze, and apply deployment safety overrides for every executable. */
 export function loadConfigFile(
@@ -500,7 +517,7 @@ export function loadConfigFile(
   } catch (e) {
     throw new ConfigError([`config file ${path} is not valid JSON: ${(e as Error).message}`]);
   }
-  return applyTestnetOverride(buildConfig(parsed), env);
+  return applyShadowOverride(applyTestnetOverride(buildConfig(parsed), env), env);
 }
 
 /**

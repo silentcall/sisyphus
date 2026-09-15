@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
-import { runFlatten } from "./flatten.js";
+import { flattenRefusalUnderPaperPin, runFlatten } from "./flatten.js";
 import { BinanceApiError } from "./binanceRest.js";
 
 interface Call {
@@ -126,4 +127,24 @@ test("a rejected alert is also best-effort and cannot fail an already-completed 
     },
   });
   assert.equal(n, 3);
+});
+
+test("amendment 2026-09-15: flatten refuses inside the paper container, before any key is loaded", () => {
+  assert.equal(flattenRefusalUnderPaperPin({}), null);
+  assert.equal(
+    flattenRefusalUnderPaperPin({ SISYPHUS_FORCE_TESTNET: "true" }),
+    null,
+    "the canary may flatten itself",
+  );
+  assert.match(
+    flattenRefusalUnderPaperPin({ SISYPHUS_FORCE_SHADOW: "true" }) ?? "",
+    /flatten refused.*paper instance/,
+  );
+  const src = readFileSync("src/flatten.ts", "utf8");
+  const refuseAt = src.indexOf("flattenRefusalUnderPaperPin();");
+  const credsAt = src.indexOf("loadCredentials({ telegramEnabled: false })");
+  assert.ok(
+    refuseAt !== -1 && credsAt !== -1 && refuseAt < credsAt,
+    "the refusal runs before the key is loaded",
+  );
 });

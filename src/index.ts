@@ -202,6 +202,31 @@ export function assertLedgerEnvironmentAtStartup(
 
 /** Loopback remains the secure default. Containers opt into all-interface
  * binding explicitly; Docker still publishes the host port on loopback only. */
+/**
+ * Links between sibling instances (Amendment 2026-09-15): the live page links
+ * to the paper instance and vice versa. Only an https URL is accepted — the
+ * value becomes an href on a page that can move money, so anything else
+ * (javascript:, data:, a bare host) is dropped, never rendered.
+ */
+export function resolvePeerLinks(env: Record<string, string | undefined> = process.env): {
+  paper: string | null;
+  live: string | null;
+} {
+  const accept = (raw: string | undefined): string | null => {
+    const value = (raw ?? "").trim();
+    if (value === "") return null;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return null;
+    return url.href;
+  };
+  return { paper: accept(env["WEB_LINK_PAPER"]), live: accept(env["WEB_LINK_LIVE"]) };
+}
+
 export function resolveWebControlBindAddress(env: Record<string, string | undefined> = process.env): string {
   const configured = env["WEB_CONTROL_BIND_ADDRESS"];
   if (configured === undefined) return "127.0.0.1";
@@ -233,7 +258,7 @@ export function resolveTrustedProxyPeer(
   }
 }
 
-export { applyTestnetOverride } from "./config.js";
+export { applyTestnetOverride, applyShadowOverride } from "./config.js";
 
 export const LIVE_WEB_CONTROL_WARNING =
   "WARNING: WEB CONTROL IS ENABLED FOR LIVE CAPITAL — verify Tailscale Serve, Funnel disabled, " +
@@ -633,6 +658,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   log(`starting ${mode} ${config.symbol} — config fingerprint ${fingerprint}`);
   if (process.env["SISYPHUS_FORCE_TESTNET"] === "true") {
     log("deployment testnet override asserted — effective useTestnet=true");
+  }
+  if (process.env["SISYPHUS_FORCE_SHADOW"] === "true") {
+    log("deployment shadow override asserted — effective shadowMode=true, this process places no orders");
   }
   // 13.1: fees are the biggest lever we control 100% — nag until it's pulled.
   if (!config.shadowMode && config.feePctPerSide > 0.00075) {
@@ -1151,6 +1179,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (controlToken !== null) {
     const bindAddress = resolveWebControlBindAddress();
     const trustedProxyPeer = resolveTrustedProxyPeer();
+    const peerLinks = resolvePeerLinks();
     const auth = new WebAuth({
       store,
       token: controlToken,
@@ -1258,6 +1287,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
       reportSnapshot,
       performanceSnapshot,
+      peerLinks,
       credentials: credentialVerifier,
       advise: (input) => adviseSizing({ ...input, filters }),
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),

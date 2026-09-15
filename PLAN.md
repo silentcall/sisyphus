@@ -1202,3 +1202,22 @@ drops the pair link in a way the real exchange cannot. Not investigated:
 touching reconcile needs its own diff, its own review, and a deterministic
 reproduction (fix the seed AND the kill offset from the failing run) first.
 Filed here so it is not mistaken for a regression from Sections 22/23.
+
+---
+
+# Go-live decisions (2026-09-15) — recorded, built, merged
+
+Operator decisions, recorded in BUILD_SPEC.md "Amendment 2026-09-15 — Go-live
+decisions": step 24 waived; 17.4(c) runs CONCURRENTLY with (f) as a permanent
+`paper` Compose service; **full `totalQuoteCapital` from day one** (operator's
+decision, recorded and not endorsed — Section 14's G2 micro was the spec's
+answer). What was built for it: `SISYPHUS_FORCE_SHADOW` image pin
+(`applyShadowOverride`, mirrors the canary pin); `paper` service on 8789 with
+its own volume and `env/paper.env`; `npm run flatten` REFUSES under the paper
+pin before loading a key (flatten cancels real orders even in shadow mode, so
+the read-only key was the only guard); "Paper ↗ / Live ↗" nav links from
+`WEB_LINK_PAPER` / `WEB_LINK_LIVE`, https-only, validated at startup and again
+in the page. README carries the operator runbook. Branch merged to `main`.
+
+**Never run:** no container has been built from this tree, no live key
+exists in any file I have seen, and the paper service has never started.

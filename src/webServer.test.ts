@@ -785,6 +785,9 @@ test("the status payload mirrors the dashboard, reports phase, and carries no se
   assert.equal((p["perf"] as { inventoryBase: number }).inventoryBase, 1.2);
   assert.equal((p["perf"] as { unrepresentedBase: number }).unrepresentedBase, 0.4);
   assert.ok(!Object.hasOwn(p, "killArmed"), "a local TTY arming state means nothing over HTTP");
+  assert.deepEqual(p["links"], { paper: null, live: null }, "no peer links unless configured");
+  const linked = statusPayload(model(), "running", { paper: "https://vps:8444/", live: null });
+  assert.deepEqual(linked["links"], { paper: "https://vps:8444/", live: null });
   const serialized = JSON.stringify(p);
   assert.ok(!/apiKey|apiSecret|token/i.test(serialized), "no credential-shaped field is ever serialized");
 });

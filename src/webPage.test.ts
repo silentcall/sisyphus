@@ -804,3 +804,19 @@ test("23.7: the page reads the performance snapshot only on the Overview route a
     "a 503 clears the stale snapshot",
   );
 });
+
+test("amendment 2026-09-15: peer links are hidden until the server supplies an https URL", () => {
+  assert.match(html, /id="nav-paper"[^>]*rel="noopener"[^>]*hidden/);
+  assert.match(html, /id="nav-live"[^>]*rel="noopener"[^>]*hidden/);
+  assert.match(
+    jsCode,
+    /links\[key\]\.startsWith\("https:\/\/"\)/,
+    "the page re-checks the scheme before setting an href",
+  );
+  assert.match(
+    jsCode,
+    /node\.setAttribute\("href", "#"\)/,
+    "a rejected link is reset, not left pointing anywhere",
+  );
+  assert.match(jsCode, /renderPeerLinks\(status\.links\)/);
+});

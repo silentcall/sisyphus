@@ -66,7 +66,46 @@ services:
         max-size: 10m
         max-file: "3"
 
+  # Paper instance (Amendment 2026-09-15): shadow mode on LIVE market data.
+  # Places no orders — SISYPHUS_FORCE_SHADOW pins that in the image, and the
+  # key in env/paper.env must be a READ-ONLY live key (spot trading disabled)
+  # so that even `npm run flatten` from inside this container cannot cancel
+  # the live bot's orders. Own ledger volume, own port, own login.
+  paper:
+    build:
+      context: .
+      target: runtime
+    image: sisyphus:local
+    restart: on-failure
+    stop_grace_period: 20m
+    env_file:
+      - env/paper.env
+    environment:
+      WEB_CONTROL_BIND_ADDRESS: "0.0.0.0"
+      WEB_TRUST_PROXY_GATEWAY: "true"
+      SISYPHUS_FORCE_SHADOW: "true"
+    ports:
+      - "127.0.0.1:8789:8787"
+    volumes:
+      - sisyphus-paper:/var/lib/sisyphus
+      - sisyphus-backups:/var/backups/sisyphus
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
 volumes:
   sisyphus-live:
   sisyphus-canary:
+  sisyphus-paper:
   sisyphus-backups:

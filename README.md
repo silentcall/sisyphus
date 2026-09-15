@@ -78,11 +78,16 @@ is the topology `tailscale serve https / http://127.0.0.1:8787`:
 ```sh
 sudo tailscale serve --bg --https=443 http://127.0.0.1:8787
 sudo tailscale serve --bg --https=8443 http://127.0.0.1:8788
+sudo tailscale serve --bg --https=8444 http://127.0.0.1:8789
 tailscale serve status --json
 tailscale funnel status --json
 ```
 
-Use `https://<host>.<tailnet>.ts.net/` for live and port `8443` for canary.
+Use `https://<host>.<tailnet>.ts.net/` for live, port `8443` for canary and
+port `8444` for the paper instance. To show the "Paper ↗" and "Live ↗" links
+in each other's nav, set `WEB_LINK_PAPER=https://<host>.<tailnet>.ts.net:8444/`
+in `env/live.env` and `WEB_LINK_LIVE=https://<host>.<tailnet>.ts.net/` in
+`env/paper.env`. Only https URLs are accepted; anything else is dropped.
 Serve terminates TLS with the tailnet certificate, so the browser can accept
 the application's `Secure`, `HttpOnly`, `SameSite=Strict` session cookie.
 Tailnet access policy remains the outer authorization layer; the application
@@ -211,6 +216,48 @@ These steps are **non-negotiable**. A key created wrong is the single biggest ri
    - **IP whitelist**: restrict the key to the public IP of the machine running Sisyphus. An un-whitelisted key is disabled by Binance after 90 days for good reason.
 3. Copy `.env.example` to `.env` and fill in the key and secret. `.env` is git-ignored from the first commit — keep it that way.
 4. If a key ever ends up in a commit, a log, or a paste: **revoke and rotate it immediately.** History rewriting is not sufficient.
+
+## The paper instance (shadow mode on live data)
+
+`docker compose up -d paper` runs the same image in shadow mode against live
+market data: real prices, real candles, simulated fills, **no orders**. It is
+the standing comparison next to the live bot and the honest way to try a
+range or a step before the live bot runs it. Two things make it safe:
+
+- The image pins `SISYPHUS_FORCE_SHADOW=true` for that service, so the
+  config on its volume cannot turn it into a trader.
+- **Its key in `env/paper.env` must be a READ-ONLY live key**: create a
+  second key on the same account with spot trading DISABLED (reads only).
+  Shadow mode only reads; and with trading disabled, a mistaken
+  `npm run flatten` from inside the paper container cannot cancel the live
+  bot's orders.
+
+It writes its own ledger (`gridbot.shadow.live.db`) and its own daily rows,
+so `npm run validate` and the Overview's decision data compare the two.
+`npm run flatten` refuses to run inside the paper container at all, and its
+config must keep `autopilotEnabled: false` (Stage B is inert in shadow mode
+and startup refuses it with `useTestnet: false`).
+
+## Going live — operator runbook (Amendment 2026-09-15)
+
+Every step below is yours; the code never touches keys.
+
+1. On the account: enable the BNB fee discount; create the live trading key
+   per the section above (spot only, withdrawals off, IP-whitelisted to the
+   VPS); create the read-only key for paper.
+2. `env/live.env`: the trading key, `WEB_CONTROL_TOKEN`, optional
+   `WEB_LINK_PAPER`. `env/paper.env`: the read-only key, its own
+   `WEB_CONTROL_TOKEN`, optional `WEB_LINK_LIVE`. `chmod 0600` both.
+3. On the live volume's `gridbot.config.json`: `useTestnet: false`,
+   `shadowMode: false`, `autopilotEnabled: false` (startup refuses it on
+   live), your `totalQuoteCapital`, `feePctPerSide: 0.00075` if the BNB
+   discount is on. The paper volume's config: the same, `useTestnet: false`
+   — the image forces `shadowMode` regardless.
+4. `docker compose build && docker compose up -d live paper`, then the
+   Tailscale Serve lines above.
+5. Watch the first live fill: the startup fee cross-check and "Fee reality"
+   in `npm run report` must agree with `feePctPerSide`. A mismatch is loud;
+   fix the config, not the number.
 
 ## Fees matter more than you think
 

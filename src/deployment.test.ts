@@ -9,7 +9,7 @@ function read(path: string): string {
   return readFileSync(join(root, path), "utf8");
 }
 
-function serviceBlock(compose: string, name: "live" | "canary"): string {
+function serviceBlock(compose: string, name: "live" | "canary" | "paper"): string {
   const marker = `  ${name}:\n`;
   const start = compose.indexOf(marker);
   assert.notEqual(start, -1, `${name} service exists`);
@@ -43,6 +43,7 @@ test("compose publishes control ports on host loopback and uses named state volu
   for (const [name, hostPort, containerPort, volume] of [
     ["live", "8787", "8787", "sisyphus-live"],
     ["canary", "8788", "8787", "sisyphus-canary"],
+    ["paper", "8789", "8787", "sisyphus-paper"],
   ] as const) {
     const block = serviceBlock(compose, name);
     assert.match(
@@ -76,6 +77,15 @@ test("canary is source-pinned to testnet and container-only bind exposure is del
   }
   assert.match(canary, /SISYPHUS_FORCE_TESTNET:\s*["']?true["']?/);
   assert.doesNotMatch(live, /SISYPHUS_FORCE_TESTNET/);
+  // Amendment 2026-09-15: the paper instance is source-pinned to shadow mode
+  // and reads its own env file; the live service carries neither pin.
+  const paper = serviceBlock(compose, "paper");
+  assert.match(paper, /SISYPHUS_FORCE_SHADOW:\s*["']?true["']?/);
+  assert.match(paper, /env\/paper\.env/);
+  assert.doesNotMatch(paper, /SISYPHUS_FORCE_TESTNET/, "paper runs on LIVE market data");
+  assert.doesNotMatch(live, /SISYPHUS_FORCE_SHADOW/);
+  assert.doesNotMatch(live, /env\/paper\.env/, "the live service must never load the read-only key file");
+  assert.doesNotMatch(paper, /env\/live\.env/, "the paper service must never load the trading key file");
 });
 
 test("image build and bootstrap keep native modules compatible and seed the mounted state", () => {
@@ -85,10 +95,7 @@ test("image build and bootstrap keep native modules compatible and seed the moun
   assert.match(dockerfile, /^FROM base AS builder$/m);
   assert.match(dockerfile, /^FROM base AS runtime$/m);
   assert.match(dockerfile, /^ENTRYPOINT \[[^\n]+\]$/m, "exec-form ENTRYPOINT");
-  assert.match(
-    dockerfile,
-    /^CMD \["node", "\/opt\/sisyphus\/dist\/index\.js"\]$/m,
-  );
+  assert.match(dockerfile, /^CMD \["node", "\/opt\/sisyphus\/dist\/index\.js"\]$/m);
   assert.match(dockerfile, /tini/);
   assert.match(entrypoint, /\/opt\/sisyphus\/defaults\/gridbot\.config\.json/);
   assert.match(entrypoint, /state_dir=\/var\/lib\/sisyphus/);
