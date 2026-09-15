@@ -1,44 +1,49 @@
-/* Sisyphus control panel (BUILD_SPEC.md 21.7, step 44).
+/* Sisyphus control panel (BUILD_SPEC.md 21.7, step 44; reshaped 2026-09-15).
  *
  * No remote fonts, no remote anything: the CSP served with this page is
  * default-src 'self', so every asset here is either local or a system stack.
  *
- * Colour carries meaning, not mood. Buys rest BELOW the price and are cool;
- * sells rest ABOVE and are warm. Alarm surfaces and borders mean intervene;
- * red numerals alone mean a negative financial value. LIVE uses cyan so it
- * cannot be mistaken for a halted state.
+ * The page answers two questions in order — is the bot fine, and is it making
+ * money — and then lets the operator act. So the instrument strip at the top
+ * carries the market price on the left and total PnL on the right, at the
+ * same scale; the ladder is the one signature element; everything else is
+ * quiet tonal panels with no borders to compete with the numbers.
  *
- * The page is built around one question: is the bot fine, and can I stop it.
- * So the price is the largest thing here, the ladder is an instrument rather
- * than a diagram, and everything else is deliberately quiet.
+ * Colour carries meaning, not mood. Buys rest BELOW the price and are cool
+ * (sea glass); sells rest ABOVE and are warm (coral). Gold is money: a
+ * positive financial value, and the equity line. Alarm surfaces mean
+ * intervene; red numerals alone mean a negative value. LIVE is cyan so it can
+ * never be mistaken for a halted state.
  */
 
 :root {
-  /* Deeper than the panels so surfaces can lift off it. The old base and slab
-     were three percent apart, which read as one flat wall. */
-  --void: #0a0c11;
-  --slab: #12161f;
-  --slab-hi: #1a1f2b;
-  --slab-hover: #262a3a;
-  --line: #626b7d;
-  --line-soft: #5b6476;
-  --text: #eceae7;
-  --text-dim: #98a0b2;
-  --text-faint: #7f899d;
-  --buy: #4fa3e3;
-  --buy-hover: #6faae0;
-  --sell: #e2894c;
-  --alarm: #ef4d4d;
-  --ok: #6fbf73;
-  --live: #55c7c2;
+  --void: #0e1218;
+  --slab: #161c25;
+  --slab-hi: #1f2733;
+  --slab-hover: #283241;
+  --line: #6b7890;
+  --line-soft: #5d6a80;
+  --text: #f1f0ea;
+  --text-dim: #a9b3c2;
+  --text-faint: #8a98ab;
+  --buy: #6cc3b2;
+  --buy-hover: #86d3c4;
+  --sell: #f09a6e;
+  --alarm: #f4726a;
+  --ok: #e6c76b;
+  --live: #6fd6de;
 
-  /* Monospace is the DISPLAY face here, not the code face: this panel is
-     almost entirely aligned decimals, and it mirrors a terminal dashboard. */
-  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  /* One family. The numerals are the typography here: tabular, tight, and
+     set in weight rather than in a second face. Monospace survives only where
+     text IS code — order ids and the raw report. */
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
 
   --rung-gap: 1.85rem;
-  --radius: 3px;
+  /* Radius encodes hierarchy: panels are soft, controls are firm, rows are flat. */
+  --radius-panel: 14px;
+  --radius: 8px;
+  --gutter: 1rem;
 }
 
 * {
@@ -54,10 +59,11 @@ body {
   font-size: 15px;
   line-height: 1.5;
   -webkit-text-size-adjust: 100%;
+  font-variant-numeric: tabular-nums;
 }
 
 :focus-visible {
-  outline: 2px solid var(--buy);
+  outline: 2px solid var(--live);
   outline-offset: 2px;
 }
 
@@ -77,49 +83,45 @@ body {
   border: 0;
 }
 
-/* Aligned decimals are the whole point of this panel; proportional digits
-   would make every number jitter on each poll. */
 .price,
 .rung-price,
 .rung-size,
 .figure-value,
 .marker-price,
-.readout-meta {
-  font-variant-numeric: tabular-nums;
+.readout-meta,
+.hero-money,
+.days-table,
+.kv-value {
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 
 /* ---- type ---------------------------------------------------------------- */
 
 .wordmark {
-  font-family: var(--mono);
-  font-size: clamp(1.75rem, 7vw, 2.5rem);
+  font-size: clamp(2rem, 7vw, 2.75rem);
   font-weight: 700;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.035em;
+  line-height: 1;
   margin: 0;
 }
 
+/* Titles are sentences, not labels: sentence case, normal tracking, the
+   weight of a heading. The context line beneath the head says where the
+   numbers come from, in words. */
 .section-title {
-  font-family: var(--sans);
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--text-faint);
+  font-size: 1.02rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
   margin: 0;
 }
 
-/* One label hierarchy for every card on every tab. The eyebrow says where the
-   value comes from, the title names the operator-facing object, and the rule
-   ends the chrome. Scoping this to a single panel was what made the other tabs
-   look unfinished once cards moved between them. */
 .card-head {
   display: flex;
   align-items: end;
   justify-content: space-between;
   gap: 1rem;
-  padding-bottom: 0.65rem;
-  margin-bottom: 0.9rem;
-  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 0.95rem;
 }
 
 .card-heading {
@@ -127,219 +129,200 @@ body {
 }
 
 .card-eyebrow {
-  margin: 0 0 0.08rem;
+  margin: 0.15rem 0 0;
   color: var(--text-faint);
-  font-family: var(--mono);
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: 1.3;
-  text-transform: uppercase;
-}
-
-.card .section-title {
-  color: var(--text-dim);
   font-size: 0.8rem;
-  letter-spacing: 0.01em;
-  text-transform: none;
-}
-
-/* Tools are consulted, not watched: same chrome, quieter voice. */
-.tool-card .section-title {
-  color: var(--text-faint);
-  font-weight: 500;
+  line-height: 1.35;
 }
 
 .section-meta {
-  font-family: var(--mono);
   font-size: 0.8rem;
   color: var(--text-dim);
   margin: 0;
+  white-space: nowrap;
 }
 
 .empty {
-  font-size: 0.85rem;
+  font-size: 0.88rem;
   color: var(--text-faint);
   margin: 0;
 }
 
-/* ---- sign in ------------------------------------------------------------- */
+/* ---- sign in --------------------------------------------------------------- */
 
 .gate {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 2rem var(--gutter);
   max-width: 24rem;
   margin: 0 auto;
-  padding: 4rem 1.25rem 2rem;
 }
 
 .gate-note {
-  font-size: 0.85rem;
+  margin: 0 0 1.25rem;
   color: var(--text-faint);
-  margin: 0.25rem 0 2rem;
+  font-size: 0.95rem;
 }
 
 .login {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 0.9rem;
 }
 
 .field {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  min-width: 0;
 }
 
 .field-label {
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-faint);
+  font-size: 0.82rem;
+  color: var(--text-dim);
 }
 
 .field-input {
-  font-family: var(--mono);
-  font-size: 1rem;
+  font: inherit;
   color: var(--text);
-  background: var(--void);
-  border: 1px solid var(--line);
+  background: var(--slab-hi);
+  border: 1px solid transparent;
   border-radius: var(--radius);
-  padding: 0.6rem 0.7rem;
-  width: 100%;
+  padding: 0.7rem 0.8rem;
+  min-width: 0;
+  transition: none;
 }
 
 .field-input:focus {
-  border-color: var(--buy);
+  border-color: var(--live);
+  outline: none;
 }
 
-/* ---- buttons ------------------------------------------------------------- */
-
 .button {
-  font-family: var(--sans);
-  font-size: 0.9rem;
+  font: inherit;
   font-weight: 600;
   color: var(--text);
   background: var(--slab-hi);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius);
-  padding: 0.65rem 1rem;
+  padding: 0.7rem 1.05rem;
   cursor: pointer;
+  transition: none;
+  min-height: 2.75rem;
 }
 
-.button:hover:not(:disabled) {
+.button:hover {
   background: var(--slab-hover);
 }
 
 .button:disabled {
-  opacity: 0.5;
-  cursor: default;
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .button-primary {
   background: var(--buy);
-  border-color: var(--buy);
   color: var(--void);
 }
 
-.button-primary:hover:not(:disabled) {
+.button-primary:hover {
   background: var(--buy-hover);
 }
 
 .button-alarm {
-  border-color: var(--alarm);
-  color: var(--alarm);
+  background: var(--alarm);
+  color: var(--void);
 }
 
-.button-alarm:hover:not(:disabled) {
-  color: var(--void);
+.button-alarm:hover {
   background: var(--alarm);
+  filter: brightness(1.08);
 }
 
 .button-quiet {
-  background: none;
-  border-color: transparent;
+  background: transparent;
   color: var(--text-dim);
-  font-weight: 500;
+  padding-inline: 0.6rem;
 }
 
-/* ---- panel shell --------------------------------------------------------- */
+/* ---- panel frame ----------------------------------------------------------- */
 
 .panel {
-  max-width: 72rem;
-  margin: 0 auto;
-  padding: 1.25rem 1.25rem 4rem;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.1rem;
+  padding: 1rem var(--gutter) 4rem;
+  max-width: 100rem;
+  margin: 0 auto;
 }
 
 .primary-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.25rem;
+  background: var(--slab);
+  border-radius: 999px;
+  width: fit-content;
+  max-width: 100%;
 }
 
 .nav-item {
   color: var(--text-dim);
-  font-family: var(--mono);
-  font-size: 0.85rem;
   text-decoration: none;
-  padding: 0.6rem 0.75rem;
-  border-bottom: 2px solid transparent;
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 0.45rem 0.95rem;
+  border-radius: 999px;
+}
+
+.nav-item:hover {
+  color: var(--text);
+  background: var(--slab-hi);
+}
+
+.nav-item[aria-current="page"] {
+  color: var(--void);
+  background: var(--text);
 }
 
 .nav-item-peer {
-  margin-left: auto;
-  color: var(--text-dim);
-}
-
-.nav-item-peer + .nav-item-peer {
-  margin-left: 0;
+  color: var(--text-faint);
 }
 
 .nav-item-live {
   color: var(--live);
 }
 
-.nav-item:hover,
-.nav-item[aria-current="page"] {
-  color: var(--text);
-  border-bottom-color: var(--buy);
-}
-
 .route-panel {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.1rem;
 }
 
-/* LIVE is a global operating context, not merely a chip. A fixed cyan rail
-   remains visible while the operator moves through the page. */
-.panel-live::before {
-  content: "";
-  position: fixed;
-  z-index: 8;
-  inset: 0 0 auto;
-  height: 3px;
-  background: var(--live);
+/* LIVE context: a thin cyan hairline along the top of the page, nothing more.
+   It is a fact about the money, not an alarm. */
+.panel-live {
+  border-top: 2px solid var(--live);
 }
 
-/* Sections are objects, not paragraphs. Without a surface they all floated at
-   one depth and the page read as an undifferentiated wall of mono. */
 .card {
   background: var(--slab);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius);
-  padding: 1.1rem 1.15rem;
+  border-radius: var(--radius-panel);
+  padding: 1.15rem 1.2rem 1.25rem;
+  min-width: 0;
 }
 
-/* ---- masthead and the price readout -------------------------------------- */
+/* ---- the instrument strip -------------------------------------------------- */
 
 .masthead {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
-  padding: 0.25rem 0.15rem 0.5rem;
+  gap: 0.75rem;
+  padding: 0.35rem 0 0.25rem;
 }
 
 .masthead-top {
@@ -351,63 +334,94 @@ body {
 
 .ident {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.6rem;
   min-width: 0;
 }
 
 .ident-symbol {
-  font-family: var(--mono);
-  font-size: 1rem;
+  font-size: 1.05rem;
   font-weight: 700;
-  letter-spacing: 0.02em;
-  color: var(--text-dim);
+  letter-spacing: 0.01em;
+  color: var(--text);
 }
 
 .mode {
-  font-family: var(--mono);
-  font-size: 0.65rem;
+  font-size: 0.72rem;
   font-weight: 700;
-  letter-spacing: 0.16em;
-  color: var(--text-faint);
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  padding: 0.15rem 0.4rem;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  background: var(--slab-hi);
+  border-radius: 999px;
+  padding: 0.2rem 0.6rem;
 }
 
-/* LIVE is distinct from alarm red: cyan means real-money operating context,
-   while an alarm surface or border always means intervene now. */
 .mode-live {
-  color: var(--live);
-  border-color: var(--live);
+  color: var(--void);
+  background: var(--live);
 }
 
+/* Two instruments, one scale: the market on the left, the money on the right.
+   On a phone they stack; the price stays first because it is what the page
+   is opened to see, and the money follows immediately. */
 .readout {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: last baseline;
-  gap: 0.5rem 1.5rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.9rem 2rem;
+  align-items: end;
+}
+
+.readout-market,
+.readout-money {
+  min-width: 0;
+}
+
+.readout-caption {
+  margin: 0 0 0.15rem;
+  font-size: 0.82rem;
+  color: var(--text-faint);
 }
 
 .price {
-  font-family: var(--mono);
-  font-size: clamp(3rem, 12vw, 4.5rem);
-  font-weight: 700;
-  letter-spacing: -0.05em;
+  font-size: clamp(2.6rem, 10vw, 4.25rem);
+  font-weight: 650;
+  letter-spacing: -0.045em;
   line-height: 1;
   margin: 0;
+}
+
+.hero-money {
+  font-size: clamp(2.6rem, 10vw, 4.25rem);
+  font-weight: 650;
+  letter-spacing: -0.045em;
+  line-height: 1;
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.hero-money.money-up {
+  color: var(--ok);
+}
+
+.hero-money.money-down {
+  color: var(--alarm);
+}
+
+.hero-money-detail {
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  color: var(--text-dim);
 }
 
 .readout-state {
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
-  padding-bottom: 0.2rem;
+  gap: 0.15rem;
+  margin-top: 0.5rem;
 }
 
 .readout-meta {
-  font-family: var(--mono);
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   color: var(--text-faint);
   margin: 0;
 }
@@ -415,10 +429,9 @@ body {
 .verdict {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  font-family: var(--mono);
+  gap: 0.5rem;
   font-size: 1rem;
-  font-weight: 600;
+  font-weight: 650;
   margin: 0;
 }
 
@@ -435,22 +448,22 @@ body {
 }
 
 .verdict-detail {
-  font-size: 0.85rem;
+  font-size: 0.88rem;
   color: var(--text-dim);
   margin: 0;
-  max-width: 34rem;
+  max-width: 36rem;
   overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 
-/* Intervention states are solid, static and plainer than healthy chrome. */
+/* Intervention states are solid and static, plainer than healthy chrome. */
 .verdict-alarm,
 .verdict-warn {
   align-self: flex-start;
-  padding: 0.18rem 0.45rem;
-  border-radius: 1px;
+  padding: 0.22rem 0.6rem;
+  border-radius: var(--radius);
 }
 
 .verdict-alarm {
@@ -471,12 +484,11 @@ body {
   transition: none;
 }
 
-/* A dashboard that never moves is indistinguishable from one that has frozen.
-   The pulse ticks on each successful poll and ages if data stops arriving —
-   which matters here, because stale data is a real halt condition. */
+/* The only motion on the page: the pulse ticks on each successful poll and
+   ages if data stops arriving. A frozen dashboard must look frozen. */
 .pulse {
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 0.55rem;
+  height: 0.55rem;
   border-radius: 50%;
   background: currentColor;
   flex: 0 0 auto;
@@ -502,7 +514,7 @@ body {
   }
   70% {
     opacity: 0.7;
-    box-shadow: 0 0 0 0.4rem transparent;
+    box-shadow: 0 0 0 0.45rem transparent;
   }
   100% {
     opacity: 0.7;
@@ -510,13 +522,13 @@ body {
   }
 }
 
-/* ---- the ladder (signature) ---------------------------------------------- */
+/* ---- the ladder (signature) ------------------------------------------------ */
 
 /* A depth ladder, the instrument this bot actually is. Levels stack in price
    order; each resting order draws a bar whose length is the size resting
-   there. Buys lean cool and to the left of the rail, sells warm and to the
-   right — so a healthy grid reads as mass in the lower left and upper right,
-   and an unbalanced one is visible before you read a single number. */
+   there. Buys lean cool and left of the rail, sells warm and right — so a
+   healthy grid reads as mass in the lower left and upper right, and an
+   unbalanced one is visible before you read a single number. */
 .ladder-panel {
   padding-bottom: 1.35rem;
 }
@@ -525,18 +537,18 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem 1rem;
-  margin: 0 0 0.65rem;
+  margin: 0 0 0.75rem;
   color: var(--text-faint);
-  font-family: var(--mono);
-  font-size: 0.72rem;
+  font-size: 0.8rem;
 }
 
 .ladder-legend span::before {
   content: "";
   display: inline-block;
-  width: 0.6rem;
-  height: 2px;
-  margin: 0 0.35rem 0.2rem 0;
+  width: 0.7rem;
+  height: 3px;
+  border-radius: 2px;
+  margin: 0 0.4rem 0.18rem 0;
   background: var(--line);
 }
 
@@ -551,10 +563,10 @@ body {
 .ladder {
   position: relative;
   padding: 0.4rem 0;
-  /* The faintest possible statement of the same law the bars carry. */
+  border-radius: var(--radius);
   background:
-    linear-gradient(to top, rgba(79, 163, 227, 0.05), transparent 42%),
-    linear-gradient(to bottom, rgba(226, 137, 76, 0.05), transparent 42%);
+    linear-gradient(to top, rgba(108, 195, 178, 0.06), transparent 45%),
+    linear-gradient(to bottom, rgba(240, 154, 110, 0.06), transparent 45%);
 }
 
 .rungs {
@@ -571,12 +583,11 @@ body {
 .rung {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(3.5rem, 4.75rem) minmax(0, 1fr) minmax(0, 1fr) minmax(3.25rem, 4.25rem);
+  grid-template-columns: minmax(3.75rem, 5rem) minmax(0, 1fr) minmax(0, 1fr) minmax(3.25rem, 4.5rem);
   align-items: center;
   gap: 0 0.6rem;
   height: var(--rung-gap);
-  font-family: var(--mono);
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   color: var(--text-faint);
 }
 
@@ -588,14 +599,12 @@ body {
   text-overflow: ellipsis;
 }
 
-/* An occupied level earns full contrast; an empty one stays a tick on a
-   scale. The ladder should show at a glance where the orders actually are. */
 .rung-buy .rung-price,
 .rung-sell .rung-price {
-  color: var(--text-dim);
+  color: var(--text);
+  font-weight: 600;
 }
 
-/* The two halves of the ladder, split by a continuous rail. */
 .rung-buyside {
   grid-column: 2;
   display: flex;
@@ -603,7 +612,7 @@ body {
   border-right: 1px solid var(--line);
   height: 100%;
   align-items: center;
-  padding-right: 0.35rem;
+  padding-right: 0.4rem;
 }
 
 .rung-sellside {
@@ -612,19 +621,18 @@ body {
   justify-content: flex-start;
   height: 100%;
   align-items: center;
-  padding-left: 0.35rem;
+  padding-left: 0.4rem;
 }
 
-/* Empty levels keep a hairline so the ladder still reads as a scale. */
 .rung-tick {
   height: 1px;
   width: 1.1rem;
-  background: var(--line);
+  background: var(--line-soft);
 }
 
 .rung-bar {
-  height: 0.62rem;
-  border-radius: 1px;
+  height: 0.7rem;
+  border-radius: 3px;
   min-width: 3px;
 }
 
@@ -636,18 +644,17 @@ body {
   background: var(--sell);
 }
 
-/* Not yet acknowledged by the exchange: drawn as an outline, because the
-   order is not resting there until it is. */
+/* Not yet acknowledged by the exchange: an outline, because the order is not
+   resting there until it is. */
 .rung-pending .rung-bar {
   background: none;
   border: 1px dashed var(--text-faint);
-  height: 0.62rem;
+  height: 0.7rem;
 }
 
 .rung-size {
   grid-column: 4;
-  font-size: 0.72rem;
-  letter-spacing: 0.02em;
+  font-size: 0.76rem;
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -680,13 +687,12 @@ body {
 }
 
 .marker-price {
-  font-family: var(--mono);
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 700;
   color: var(--void);
   background: var(--text);
-  padding: 0.08rem 0.4rem;
-  border-radius: 2px;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
   white-space: nowrap;
 }
 
@@ -704,61 +710,63 @@ body {
 }
 
 #ladder-empty:not([hidden]) {
-  padding: 0.75rem;
+  padding: 0.85rem;
   color: var(--text-dim);
-  border: 1px dashed var(--line);
+  border: 1px dashed var(--line-soft);
+  border-radius: var(--radius);
 }
 
-/* ---- figures ------------------------------------------------------------- */
+/* ---- figures ----------------------------------------------------------------- */
 
 .figure-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  gap: 1.15rem 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 1.1rem 1.25rem;
   margin: 0;
 }
 
 .figure {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
+  margin: 0;
   min-width: 0;
 }
 
 .figure-label {
-  font-size: 0.66rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  font-size: 0.8rem;
   color: var(--text-faint);
-  margin: 0;
 }
 
 .figure-value {
-  font-family: var(--mono);
-  font-size: 1.6rem;
+  margin: 0.15rem 0 0;
+  font-size: 1.2rem;
   font-weight: 600;
-  letter-spacing: -0.025em;
-  margin: 0;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
+/* The headline of the card spans the width and sits on the money colour's
+   hairline: the one structural accent in the panel. */
 .figure-earned {
-  grid-column: span 2;
-  padding-left: 0.75rem;
-  border-left: 2px solid var(--line);
+  grid-column: 1 / -1;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--line-soft);
 }
 
 .figure-earned .figure-value {
-  font-size: 1.6rem;
+  font-size: 1.9rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
 }
 
-.figure-risk {
-  padding-left: 0.75rem;
-  border-left: 2px solid var(--line);
+.figure-risk .figure-value {
+  color: var(--text-dim);
 }
 
 .figure-up {
   color: var(--ok);
+}
+
+.figure-down {
+  color: var(--alarm);
 }
 
 .figure-warn {
@@ -766,16 +774,16 @@ body {
 }
 
 .figures-note {
-  margin-top: 0.9rem;
+  margin-top: 1rem;
+  white-space: normal;
 }
 
-/* ---- Section 23: decision data ---------------------------------------- */
+/* ---- decision data: charts, key values, table ------------------------------- */
 
 .chart {
   width: 100%;
   aspect-ratio: 8 / 3;
-  min-height: 6rem;
-  border: 1px solid var(--line-soft);
+  min-height: 6.5rem;
   border-radius: var(--radius);
   background: var(--void);
   overflow: hidden;
@@ -787,11 +795,12 @@ body {
   height: 100%;
 }
 
-.chart-zero {
+.chart-zero,
+.chart-grid {
   fill: none;
-  stroke: var(--line);
+  stroke: var(--line-soft);
   stroke-width: 1;
-  stroke-dasharray: 3 3;
+  stroke-dasharray: 3 4;
   vector-effect: non-scaling-stroke;
 }
 
@@ -799,6 +808,7 @@ body {
   fill: none;
   stroke: var(--ok);
   stroke-width: 2;
+  stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
 
@@ -823,7 +833,7 @@ body {
 
 .chart-drawdown {
   fill: var(--alarm);
-  fill-opacity: 0.12;
+  fill-opacity: 0.14;
 }
 
 .chart-fill-buy {
@@ -832,11 +842,6 @@ body {
 
 .chart-fill-sell {
   fill: var(--sell);
-}
-
-.day-partial th {
-  color: var(--text-faint);
-  font-style: italic;
 }
 
 .chart-level {
@@ -849,100 +854,104 @@ body {
   fill: none;
   stroke: var(--live);
   stroke-width: 2;
+  stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
 
 .chart-summary {
-  margin: 0.6rem 0 0;
-  font-size: 0.8rem;
+  margin: 0.7rem 0 0;
+  font-size: 0.85rem;
   color: var(--text-dim);
+  max-width: 70ch;
 }
 
 .kv-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-  gap: 0.75rem 1rem;
-  margin: 0.9rem 0 0;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.9rem 1.25rem;
+  margin: 1rem 0 0;
 }
 
 .kv {
   margin: 0;
+  min-width: 0;
 }
 
 .kv-label {
-  font-family: var(--mono);
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 0.8rem;
   color: var(--text-faint);
 }
 
 .kv-value {
   margin: 0.1rem 0 0;
-  font-family: var(--mono);
-  font-size: 0.85rem;
+  font-size: 0.92rem;
+  font-weight: 600;
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .disclaimer {
-  margin: 0.9rem 0 0;
-  padding-top: 0.6rem;
+  margin: 1rem 0 0;
+  padding-top: 0.75rem;
   border-top: 1px solid var(--line-soft);
-  font-size: 0.75rem;
-  line-height: 1.45;
+  font-size: 0.8rem;
+  line-height: 1.5;
   color: var(--text-dim);
   white-space: pre-line;
+  max-width: 78ch;
 }
 
 .table-scroll {
   overflow-x: auto;
+  border-radius: var(--radius);
 }
 
 .days-table {
   width: 100%;
   border-collapse: collapse;
-  font-family: var(--mono);
-  font-size: 0.76rem;
+  font-size: 0.85rem;
 }
 
 .days-table th,
 .days-table td {
-  padding: 0.35rem 0.5rem;
+  padding: 0.5rem 0.6rem;
   text-align: right;
   border-bottom: 1px solid var(--line-soft);
   white-space: nowrap;
 }
 
+.days-table tbody tr:last-child td,
+.days-table tbody tr:last-child th {
+  border-bottom: none;
+}
+
 .days-table th[scope="col"] {
   color: var(--text-faint);
   font-weight: 600;
-  font-size: 0.66rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.78rem;
 }
 
 .days-table th[scope="row"] {
   text-align: left;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.day-partial th {
+  color: var(--text-faint);
   font-weight: 500;
-  color: var(--text-dim);
 }
 
 .num-down {
   color: var(--alarm);
 }
 
-.figure-down {
-  color: var(--alarm);
-}
-
-/* ---- row lists ----------------------------------------------------------- */
+/* ---- row lists --------------------------------------------------------------- */
 
 .stream-pair {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 1.25rem;
+  gap: 1.1rem;
 }
 
 .rows {
@@ -955,13 +964,12 @@ body {
 
 .row {
   display: grid;
-  grid-template-columns: auto minmax(2.5rem, auto) minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(2.75rem, auto) minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 0.6rem;
-  padding: 0.45rem 0;
+  padding: 0.5rem 0;
   border-bottom: 1px solid var(--line-soft);
-  font-family: var(--mono);
-  font-size: 0.78rem;
+  font-size: 0.85rem;
 }
 
 .row:last-child {
@@ -970,11 +978,10 @@ body {
 
 .row-time {
   color: var(--text-faint);
-  flex: 0 0 auto;
+  font-size: 0.8rem;
 }
 
 .row-side {
-  flex: 0 0 2.5rem;
   font-weight: 700;
   color: var(--text-faint);
 }
@@ -997,18 +1004,29 @@ body {
   color: var(--sell);
 }
 
-/* ---- controls ------------------------------------------------------------ */
+.row-incumbent .row-side {
+  color: var(--ok);
+}
+
+.row-rejected,
+.row-rejected .row-side,
+.row-rejected .row-body {
+  color: var(--text-faint);
+}
+
+/* ---- controls and config ----------------------------------------------------- */
 
 .controls {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.1rem;
 }
 
 .control-subtitle {
   margin: 0;
   color: var(--text);
   font-size: 0.95rem;
+  font-weight: 650;
 }
 
 .config {
@@ -1019,8 +1037,8 @@ body {
 
 .config-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
-  gap: 0.9rem;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.9rem 1rem;
 }
 
 .config button {
@@ -1030,72 +1048,59 @@ body {
 .control-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.75rem;
-  padding-top: 0.25rem;
-  border-top: 1px solid var(--line-soft);
 }
 
 .control-note {
-  font-size: 0.8rem;
-  color: var(--text-faint);
   margin: 0;
-  max-width: 44rem;
+  color: var(--text-dim);
+  font-size: 0.86rem;
+  max-width: 70ch;
 }
 
 .config-value-state {
-  min-height: 1.2em;
+  font-size: 0.78rem;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+.config-read-list,
+.credential-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.8rem 1.25rem;
+  margin: 0;
+}
+
+.config-read-list > div,
+.credential-list > div {
+  min-width: 0;
+}
+
+.config-read-list dt,
+.credential-list dt {
+  font-size: 0.8rem;
   color: var(--text-faint);
   font-family: var(--mono);
-  font-size: 0.7rem;
+}
+
+.config-read-list dd,
+.credential-list dd {
+  margin: 0.1rem 0 0;
+  font-size: 0.92rem;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
-
-.config-read-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  margin: 0.75rem 0 0;
-}
-
-.config-read-list > div {
-  display: grid;
-  grid-template-columns: minmax(9rem, 0.4fr) minmax(0, 1fr);
-  gap: 0.75rem;
-  padding: 0.55rem 0;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-/* ---- credential restrictions ------------------------------------------- */
 
 .credential-source {
-  margin: 0 0 0.8rem;
+  margin: 0 0 0.9rem;
   color: var(--text-dim);
-  font-family: var(--mono);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
 }
 
-.credential-list {
-  display: flex;
-  flex-direction: column;
-  margin: 0 0 1rem;
-}
-
-.credential-list > div {
-  display: grid;
-  grid-template-columns: minmax(10rem, 0.4fr) minmax(0, 1fr);
-  gap: 0.8rem;
-  padding: 0.75rem;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.credential-list dt {
-  font-weight: 700;
-}
-
-.credential-list dd {
-  margin: 0;
-  font-family: var(--mono);
-  overflow-wrap: anywhere;
+.credential-state {
+  font-weight: 600;
 }
 
 .credential-state-verified {
@@ -1108,7 +1113,7 @@ body {
 }
 
 .credential-state-unsupported {
-  color: var(--buy);
+  color: var(--text-dim);
 }
 
 .credential-state-stale {
@@ -1117,27 +1122,6 @@ body {
 
 .credential-state-unknown {
   color: var(--text-faint);
-}
-
-.config-read-list > div:last-child {
-  border-bottom: 0;
-}
-
-.config-read-list dt,
-.config-read-list dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.config-read-list dt {
-  color: var(--text-faint);
-  font-family: var(--mono);
-  font-size: 0.78rem;
-}
-
-.config-read-list dd {
-  color: var(--text-dim);
-  font-size: 0.82rem;
 }
 
 .logs-tools {
@@ -1155,9 +1139,9 @@ body {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 2.8rem;
+  min-height: 2.75rem;
   color: var(--text-dim);
-  font-size: 0.85rem;
+  font-size: 0.88rem;
 }
 
 .logs-rows {
@@ -1165,33 +1149,40 @@ body {
   overflow-y: auto;
 }
 
-/* ---- notices ------------------------------------------------------------- */
+/* ---- notices --------------------------------------------------------------- */
 
 .notice {
-  font-size: 0.85rem;
+  font-size: 0.88rem;
   margin: 0;
-  padding: 0.6rem 0.75rem;
+  padding: 0.7rem 0.9rem;
   border-radius: var(--radius);
-  border-left: 2px solid var(--line);
-  background: var(--slab);
+  background: var(--slab-hi);
+  color: var(--text);
+  max-width: 78ch;
 }
 
 .notice-alarm {
-  border-left-color: var(--alarm);
-  color: var(--alarm);
+  background: var(--alarm);
+  color: var(--void);
 }
 
-/* Warm, not alarm: a lifecycle transition is degraded operation, not an
-   emergency, and red has to keep meaning "intervene now". */
-/* The report is a text artifact, shown as one. It scrolls inside its own box
-   so a long ledger cannot make the page scroll sideways. */
+.notice-warn {
+  background: var(--sell);
+  color: var(--void);
+}
+
+.notice-ok {
+  background: var(--slab-hi);
+  color: var(--ok);
+}
+
+/* The report is a text artifact, shown as one. */
 .report {
   font-family: var(--mono);
-  font-size: 0.75rem;
+  font-size: 0.78rem;
   line-height: 1.55;
   color: var(--text-dim);
   background: var(--void);
-  border: 1px solid var(--line-soft);
   border-radius: var(--radius);
   padding: 0.9rem 1rem;
   margin: 0;
@@ -1204,37 +1195,12 @@ body {
   color: var(--sell);
 }
 
-/* The incumbent is the pair being traded right now; a rejected row is shown
-   with its reason rather than silently omitted. */
-.row-incumbent .row-side {
-  color: var(--ok);
-}
-
-.row-rejected {
-  color: var(--text-faint);
-}
-
-.row-rejected .row-side,
-.row-rejected .row-body {
-  color: var(--text-faint);
-}
-
-.notice-warn {
-  border-left-color: var(--sell);
-  color: var(--sell);
-}
-
-.notice-ok {
-  border-left-color: var(--ok);
-  color: var(--ok);
-}
-
-/* ---- confirmation -------------------------------------------------------- */
+/* ---- confirmation ---------------------------------------------------------- */
 
 .confirm-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(5, 6, 9, 0.82);
+  background: rgba(8, 10, 14, 0.82);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -1244,9 +1210,8 @@ body {
 
 .confirm {
   background: var(--slab);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 1.25rem;
+  border-radius: var(--radius-panel);
+  padding: 1.35rem;
   width: 100%;
   max-width: 32rem;
   display: flex;
@@ -1255,8 +1220,7 @@ body {
 }
 
 .confirm-title {
-  font-family: var(--mono);
-  font-size: 1.1rem;
+  font-size: 1.15rem;
   font-weight: 700;
   margin: 0;
 }
@@ -1268,14 +1232,13 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  font-family: var(--mono);
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   color: var(--text-dim);
 }
 
 .confirm-body li {
   padding-left: 0.9rem;
-  border-left: 2px solid var(--sell);
+  border-left: 3px solid var(--sell);
   overflow-wrap: anywhere;
 }
 
@@ -1285,37 +1248,31 @@ body {
   gap: 0.75rem;
 }
 
-/* ---- wider screens ------------------------------------------------------- */
+/* ---- wider screens --------------------------------------------------------- */
+
+@media (min-width: 40rem) {
+  .readout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .readout-money {
+    text-align: right;
+  }
+}
 
 @media (min-width: 52rem) {
   :root {
     --rung-gap: 2.05rem;
+    --gutter: 2rem;
   }
 
   .panel {
-    padding: 2rem 2rem 5rem;
-    gap: 1.5rem;
+    gap: 1.35rem;
+    padding-bottom: 5rem;
   }
 
   .route-panel {
-    gap: 1.5rem;
-  }
-
-  .card {
-    padding: 1.35rem 1.5rem;
-  }
-
-  .masthead {
-    padding: 0.5rem 0.25rem 0.75rem;
-  }
-
-  .readout {
-    align-items: last baseline;
-  }
-
-  .rung {
-    grid-template-columns: 5.5rem 1fr 1fr 5rem;
-    font-size: 0.85rem;
+    gap: 1.35rem;
   }
 
   .stream-pair {
@@ -1327,22 +1284,30 @@ body {
   }
 }
 
-/* The named-area composition is gated by height as well as width. A short or
-   zoomed viewport retains the mobile source-order flow instead of squeezing
-   operational panes into a dashboard-shaped keyhole. */
 @media (min-width: 64rem) and (min-height: 42rem) {
-  /* Overview answers one question — is the bot fine — so it holds only the
-     live view: the rail, today's result, and the two streams. Everything an
-     operator ACTS with moved to Config, beside the settings it acts on. */
+  /* Overview: the ladder is a fixed instrument on the left; the money, the
+     equity and the closes read down the right; the day table runs full width;
+     the two live streams close the page. */
   .overview-panel {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(12, minmax(0, 1fr));
     grid-template-areas:
-      "ladder ladder ladder result result result"
-      "ladder ladder ladder streams streams streams"
-      "equity equity equity price price price"
-      "days days days days days days";
-    align-items: stretch;
+      "ladder ladder ladder ladder result result result result result result result result"
+      "ladder ladder ladder ladder equity equity equity equity equity equity equity equity"
+      "ladder ladder ladder ladder price price price price price price price price"
+      "days days days days days days days days days days days days"
+      "streams streams streams streams streams streams streams streams streams streams streams streams";
+    align-items: start;
+  }
+
+  .ladder-panel {
+    grid-area: ladder;
+    position: sticky;
+    top: 1rem;
+  }
+
+  .figures {
+    grid-area: result;
   }
 
   .equity-card {
@@ -1355,6 +1320,20 @@ body {
 
   .days-card {
     grid-area: days;
+  }
+
+  .stream-pair {
+    grid-area: streams;
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas: "fills log";
+  }
+
+  .fills-card {
+    grid-area: fills;
+  }
+
+  .log-card {
+    grid-area: log;
   }
 
   /* Config is a working surface, not a dashboard: settings first at full
@@ -1380,30 +1359,6 @@ body {
 
   .config-readonly-card {
     grid-area: readonly;
-  }
-
-  .ladder-panel {
-    grid-area: ladder;
-  }
-
-  .figures {
-    grid-area: result;
-  }
-
-  .stream-pair {
-    grid-area: streams;
-    grid-template-columns: 1fr;
-    grid-template-areas:
-      "fills"
-      "log";
-  }
-
-  .fills-card {
-    grid-area: fills;
-  }
-
-  .log-card {
-    grid-area: log;
   }
 
   .overview-controls {

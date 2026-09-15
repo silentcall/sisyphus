@@ -46,19 +46,31 @@
           <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
         </div>
         <div class="readout">
-          <p id="price" class="price">—</p>
-          <div class="readout-state">
-            <div id="operational-status" role="status" aria-live="polite" aria-atomic="true">
-              <p id="verdict" class="verdict">
-                <span id="pulse" class="pulse" aria-hidden="true"></span>
-                <span id="verdict-text">Connecting…</span>
+          <div class="readout-market">
+            <p class="readout-caption">Market</p>
+            <p id="price" class="price">—</p>
+            <div class="readout-state">
+              <div id="operational-status" role="status" aria-live="polite" aria-atomic="true">
+                <p id="verdict" class="verdict">
+                  <span id="pulse" class="pulse" aria-hidden="true"></span>
+                  <span id="verdict-text">Connecting…</span>
+                </p>
+                <p id="verdict-detail" class="verdict-detail"></p>
+              </div>
+              <p id="spread" class="readout-meta"></p>
+              <p id="feed-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+                Waiting for live data.
               </p>
-              <p id="verdict-detail" class="verdict-detail"></p>
             </div>
-            <p id="spread" class="readout-meta"></p>
-            <p id="feed-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
-              Waiting for live data.
-            </p>
+          </div>
+          <!-- The second instrument: total PnL, realized plus unrealized, at
+             the same scale as the price. Money is the aim; it is not hidden
+             in a card below the fold. Filled from the persisted performance
+             snapshot; until one exists it says so. -->
+          <div class="readout-money">
+            <p class="readout-caption">Total PnL, realized plus unrealized</p>
+            <p id="hero-pnl" class="hero-money">—</p>
+            <p id="hero-pnl-detail" class="hero-money-detail">Waiting for the first ledger snapshot.</p>
           </div>
         </div>
       </header>
@@ -100,7 +112,7 @@
         <section class="card ladder-panel" aria-labelledby="ladder-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Price position</p>
+              <p class="card-eyebrow">Where the market sits on the grid</p>
               <h2 id="ladder-title" class="section-title">Grid</h2>
             </div>
             <p id="ladder-bounds" class="section-meta"></p>
@@ -130,7 +142,7 @@
         <section class="card figures" aria-labelledby="figures-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Today</p>
+              <p class="card-eyebrow">Since this run started</p>
               <h2 id="figures-title" class="section-title">Result</h2>
             </div>
           </div>
@@ -144,7 +156,9 @@
         <section class="card equity-card" aria-labelledby="equity-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Daily ledger · equity, not realized PnL</p>
+              <p class="card-eyebrow">
+                Equity is realized PnL plus the mark on what is held. Realized alone would hide the drawdown.
+              </p>
               <h2 id="equity-title" class="section-title">Equity</h2>
             </div>
             <p id="equity-meta" class="section-meta"></p>
@@ -158,7 +172,7 @@
         <section class="card price-card" aria-labelledby="price-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Daily closes with the grid drawn on them</p>
+              <p class="card-eyebrow">Each day's close, with every grid level drawn across it</p>
               <h2 id="price-title" class="section-title">Price and grid</h2>
             </div>
             <p id="price-meta" class="section-meta"></p>
@@ -170,7 +184,7 @@
         <section class="card days-card" aria-labelledby="days-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Daily ledger · last 14 days</p>
+              <p class="card-eyebrow">One row per day from the bot's own ledger, newest first</p>
               <h2 id="days-title" class="section-title">Days</h2>
             </div>
           </div>
@@ -211,7 +225,7 @@
           <section class="card fills-card" aria-labelledby="fills-title">
             <div class="card-head">
               <div class="card-heading">
-                <p class="card-eyebrow">Live stream</p>
+                <p class="card-eyebrow">As it happens</p>
                 <h2 id="fills-title" class="section-title">Fills</h2>
               </div>
             </div>
@@ -238,7 +252,9 @@
         <section class="card controls config-settings-card">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Running engine</p>
+              <p class="card-eyebrow">
+                What the engine is running now, and what is staged for the next restart
+              </p>
               <h1 id="config-title" class="section-title">Configuration</h1>
             </div>
             <p id="config-snapshot-age" class="section-meta"></p>
@@ -322,7 +338,7 @@
         <section class="card controls overview-controls" aria-labelledby="controls-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Intervene</p>
+              <p class="card-eyebrow">Every action here confirms twice on the server</p>
               <h2 id="controls-title" class="section-title">Controls</h2>
             </div>
           </div>
@@ -339,7 +355,7 @@
         <section class="card tool-card candidates-card" aria-labelledby="candidates-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Last scan</p>
+              <p class="card-eyebrow">From the last screening the bot recorded</p>
               <h2 id="candidates-title" class="section-title">Candidates</h2>
             </div>
             <p id="candidates-age" class="section-meta"></p>
@@ -361,7 +377,7 @@
         <section class="card tool-card sizing-card" aria-labelledby="sizing-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Manual input</p>
+              <p class="card-eyebrow">A calculator. It reads no account and writes no config.</p>
               <h2 id="sizing-title" class="section-title">Sizing</h2>
             </div>
           </div>
@@ -411,7 +427,7 @@
         <section class="card tool-card report-card" aria-labelledby="report-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">From the ledger</p>
+              <p class="card-eyebrow">The same text npm run report prints, from the database only</p>
               <h2 id="report-title" class="section-title">Report</h2>
             </div>
             <button id="report-toggle" class="button button-quiet" type="button" aria-expanded="false">
@@ -426,12 +442,12 @@
         <section class="card" aria-describedby="credentials-note">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Exchange check</p>
+              <p class="card-eyebrow">What the exchange says this key may do</p>
               <h1 id="credentials-title" class="section-title">Credentials</h1>
             </div>
             <p id="credentials-age" class="section-meta">snapshot unknown</p>
           </div>
-          <p id="credentials-source" class="credential-source">.env · mode unknown</p>
+          <p id="credentials-source" class="credential-source">.env, mode unknown</p>
           <dl class="credential-list">
             <div>
               <dt>Withdrawals disabled</dt>
@@ -464,7 +480,7 @@
         <section class="card controls">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Persisted history</p>
+              <p class="card-eyebrow">Everything the bot recorded, newest first</p>
               <h1 id="logs-title" class="section-title">Event log</h1>
             </div>
             <p id="logs-count" class="section-meta"></p>

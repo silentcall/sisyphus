@@ -1,5 +1,45 @@
 # Sisyphus control panel design
 
+## 2026-09-15 reshape — the instrument strip
+
+The page answers two questions in order, is the bot fine and is it making
+money, then lets the operator act. The reshape puts both answers in one
+strip at the top at the same scale: the market price on the left, total PnL
+(realized plus unrealized) on the right. Money is the aim, so it is no longer
+a figure below the fold. That strip is where the page spends its boldness;
+everything beneath it is quiet.
+
+Tokens (all text pairs re-measured by the page test, every one above 4.5:1):
+`--void #0e1218` behind the page, `--slab #161c25` panels, `--slab-hi
+#1f2733` raised controls, `--text #f1f0ea`, `--text-dim #a9b3c2`,
+`--text-faint #8a98ab`, buy `--buy #6cc3b2` (sea glass), sell `--sell
+#f09a6e` (coral), money `--ok #e6c76b` (gold, deliberately not green),
+`--alarm #f4726a`, `--live #6fd6de`. Lines `#6b7890` and `#5d6a80` clear
+3:1 as information.
+
+One typeface, the system sans, at a scale of 0.8 / 0.85 / 0.92 / 1.02 / 1.2 /
+1.9 / 4.25rem with tabular, slashed-zero numerals everywhere. Weight carries
+hierarchy, not a second face: monospace survives only where text is code
+(order ids, the raw report). Titles are sentences in sentence case; the line
+beneath each title says where its numbers come from, in words. There are no
+uppercase labels, no tracked eyebrows and no middle-dot strings.
+
+Panels have no borders and a 14px radius; controls are 8px; rows are flat.
+Radius encodes hierarchy. The Result card's headline sits on the one
+structural hairline in the panel. The nav is a pill group. LIVE is a 2px
+cyan hairline across the top of the page, a fact rather than an alarm.
+
+At 64rem the Overview is a 12-column grid: the ladder is a sticky
+instrument in the left four columns; result, equity and price read down
+the right eight; the day table runs full width; the two live streams close
+the page side by side. Below that width everything stacks in the one source
+order described in the earlier record. The only motion is the heartbeat.
+
+Not verified in a browser: this reshape was checked by the page's
+structural and contrast tests only.
+
+## Earlier record (kept for the measured history)
+
 This page is a dark, system-font operations surface. It has no remote assets,
 framework, or build step. Price and operational verdict lead; the ladder is the
 primary instrument; results, streams, and controls follow in one semantic DOM

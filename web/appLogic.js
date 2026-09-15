@@ -35,8 +35,8 @@
     const display = (value) =>
       typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
     return Object.hasOwn(entry, "staged")
-      ? `running ${display(entry.running)} · staged ${display(entry.staged)}`
-      : `running ${display(entry.running)} · staged unknown`;
+      ? `running ${display(entry.running)}, staged ${display(entry.staged)}`
+      : `running ${display(entry.running)}, staged unknown`;
   }
 
   function stagedBaselineValue(staged, entry) {
@@ -125,25 +125,25 @@
         typeof h.returnOnAllocationPct === "number"
           ? `${signedFixed(h.returnOnAllocationPct, 2)}% of ${fixed(snapshot.totalQuoteCapital, 0)} over the run`
           : "—",
-      fees: `${fixed(h.feesAllQuote, 4)} run · ${fixed(h.feesTodayQuote, 4)} today`,
+      fees: `${fixed(h.feesAllQuote, 4)} this run, ${fixed(h.feesTodayQuote, 4)} today`,
       running:
         runDays === null
           ? "no orders yet"
           : runDays < 1
             ? `${Math.max(1, Math.round(runDays * 24))}h`
             : `${runDays.toFixed(1)}d`,
-      resting: `${h.restingBuys ?? "—"} buys · ${h.restingSells ?? "—"} sells`,
-      cycles: `${h.cyclesToday ?? "—"} today · ${h.cyclesAll ?? "—"} run`,
+      resting: `${h.restingBuys ?? "—"} buys, ${h.restingSells ?? "—"} sells`,
+      cycles: `${h.cyclesToday ?? "—"} today, ${h.cyclesAll ?? "—"} this run`,
       capture7d:
         typeof k.captureRatio7d === "number"
           ? `${k.captureRatio7d.toFixed(2)} (${k.cycles7d} of ${k.reversals7d} offered)`
           : `— (${k.reversals7d ?? 0} offered in 7d)`,
       drawdownBudget:
         typeof k.drawdownBudgetUsedPct === "number"
-          ? `${k.drawdownBudgetUsedPct.toFixed(0)}% now · ${
+          ? `${k.drawdownBudgetUsedPct.toFixed(0)}% now, ${
               typeof k.worstDrawdownBudgetUsedPct7d === "number"
-                ? k.worstDrawdownBudgetUsedPct7d.toFixed(0) + "% worst 7d"
-                : "no 7d reading"
+                ? k.worstDrawdownBudgetUsedPct7d.toFixed(0) + "% at worst this week"
+                : "no reading this week"
             }`
           : "—",
       drawdownTone:
@@ -171,17 +171,17 @@
       maxDrawdown: dd
         ? dd.quote === 0
           ? "none in window"
-          : `${fixed(dd.quote, 2)} (${fixed(dd.pct, 2)}%) · ${dd.peakDay} → ${dd.troughDay}` +
-            (dd.daysToRecovery === null ? " · not recovered" : ` · recovered in ${dd.daysToRecovery}d`)
+          : `${fixed(dd.quote, 2)} (${fixed(dd.pct, 2)}%), ${dd.peakDay} to ${dd.troughDay}` +
+            (dd.daysToRecovery === null ? ", not recovered" : `, recovered in ${dd.daysToRecovery} days`)
         : "unavailable",
       buyAndHold: bh.ok
-        ? `${signedFixed(bh.totalReturnPct, 2)}% · max drawdown ${fixed(bh.maxDrawdownPct, 2)}%`
+        ? `${signedFixed(bh.totalReturnPct, 2)}%, max drawdown ${fixed(bh.maxDrawdownPct, 2)}%`
         : bh.reason || "not computable",
       headToHead:
         headToHead === null
           ? "—"
-          : `bot ${signedFixed(headToHead, 2)}pp vs buy & hold` +
-            (headToHead < 0 ? " · doing nothing paid better" : ""),
+          : `bot ${signedFixed(headToHead, 2)} points vs buy and hold` +
+            (headToHead < 0 ? ". Doing nothing paid better." : ""),
       sharpe: ratioText(equity.sharpe, equity.n),
       sortino: ratioText(equity.sortino, equity.n),
       disclaimer: typeof equity.disclaimer === "string" ? equity.disclaimer : "",

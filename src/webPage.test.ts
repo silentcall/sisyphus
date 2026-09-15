@@ -172,8 +172,8 @@ test("unknown staged values never become no-op suppression baselines", () => {
 
 test("refused and read-only config rows expose running and staged values", () => {
   const state = browserLogic().configValueState;
-  assert.equal(state({ running: true, staged: false }), "running true · staged false");
-  assert.equal(state({ running: "LINKUSDT" }), "running LINKUSDT · staged unknown");
+  assert.equal(state({ running: true, staged: false }), "running true, staged false");
+  assert.equal(state({ running: "LINKUSDT" }), "running LINKUSDT, staged unknown");
   assert.match(jsCode, /configValueState\(entry\).*entry\.reason/s);
   assert.match(jsCode, /read-only-other[\s\S]*configValueState\(entry\)/);
 });
@@ -681,7 +681,7 @@ test("23.6: a withheld ratio prints its refusal, a printed one carries n, and th
   assert.ok(view);
   assert.equal(view["sharpe"], "0.80 (n=31)");
   assert.equal(view["sortino"], "no downside observed in 31 daily observations");
-  assert.match(String(view["headToHead"]), /bot -2\.50pp vs buy & hold · doing nothing paid better/);
+  assert.match(String(view["headToHead"]), /bot -2\.50 points vs buy and hold\. Doing nothing paid better\./);
   assert.match(String(view["maxDrawdown"]), /not recovered/);
   // The DOM: the disclaimer element sits inside the equity card with the ratio list.
   const card = html.match(/<section class="card equity-card"[\s\S]*?<\/section>/)?.[0] ?? "";
@@ -819,4 +819,23 @@ test("amendment 2026-09-15: peer links are hidden until the server supplies an h
     "a rejected link is reset, not left pointing anywhere",
   );
   assert.match(jsCode, /renderPeerLinks\(status\.links\)/);
+});
+
+test("2026-09-15 reshape: the masthead carries total PnL beside the price, and no label shouts", () => {
+  assert.match(html, /id="hero-pnl"[^>]*class="hero-money"/);
+  assert.match(jsCode, /renderHeroMoney\(snap\)/);
+  assert.match(
+    jsCode,
+    /renderHeroMoney\(null\)/,
+    "a missing snapshot clears the instrument instead of leaving a stale number",
+  );
+  assert.doesNotMatch(css, /text-transform:\s*uppercase/, "no uppercase labels anywhere");
+  assert.doesNotMatch(code(logic), /·/, "no middle-dot joins in presentation strings");
+  assert.doesNotMatch(jsCode, /·/, "no middle-dot joins in rendered strings");
+  assert.match(
+    css,
+    /\.ladder-panel \{[\s\S]*?position: sticky/,
+    "the ladder is a fixed instrument on wide screens",
+  );
+  assert.match(css, /--radius-panel: 14px/);
 });

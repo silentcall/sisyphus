@@ -302,7 +302,7 @@ function renderEquity(snap) {
   const bh = equity.buyAndHold?.ok ? equity.buyAndHold.points.map((p) => p.equityQuote) : [];
   const all = [...values.filter((v) => v !== null), ...bh];
   $("equity-meta").textContent =
-    points.length > 0 ? `${points[0].day} → ${points[points.length - 1].day}` : "";
+    points.length > 0 ? `${points[0].day} to ${points[points.length - 1].day}` : "";
   if (all.length > 0) {
     const range = { min: Math.min(0, ...all), max: Math.max(0, ...all) };
     const canvas = svg(
@@ -357,7 +357,7 @@ function renderPriceChart(snap) {
   const geo = priceChartGeometry(chart, CHART_W, CHART_H);
   const closes = Array.isArray(chart.closes) ? chart.closes : [];
   $("price-meta").textContent =
-    closes.length > 0 ? `${closes[0].day} → ${closes[closes.length - 1].day}` : "";
+    closes.length > 0 ? `${closes[0].day} to ${closes[closes.length - 1].day}` : "";
   if (geo === null) {
     $("price-summary").textContent = "No daily closes recorded yet.";
     return;
@@ -423,8 +423,25 @@ function renderDays(snap) {
   }
 }
 
+/** The masthead's second instrument. */
+function renderHeroMoney(snap) {
+  const node = $("hero-pnl");
+  const detail = $("hero-pnl-detail");
+  if (!snap || !snap.headline) {
+    node.textContent = "—";
+    node.className = "hero-money";
+    detail.textContent = "Waiting for the first ledger snapshot.";
+    return;
+  }
+  const p = performancePresentation(snap);
+  node.textContent = p.totalPnl;
+  node.className = p.totalTone ? `hero-money money-${p.totalTone}` : "hero-money";
+  detail.textContent = `${p.returnOnAllocation}. Realized ${p.realized}, unrealized ${p.unrealized}.`;
+}
+
 function renderPerformance(snap) {
   lastPerformance = snap;
+  renderHeroMoney(snap);
   renderEquity(snap);
   renderPriceChart(snap);
   renderDays(snap);
@@ -501,7 +518,7 @@ function renderVerdict(status) {
   } else if (status.gate && status.gate.green === false) {
     text = "Gate red";
     tone = "verdict-warn";
-    because = (status.gate.reasons ?? []).join(" · ");
+    because = (status.gate.reasons ?? []).join("; ");
   }
 
   if ($("verdict-text").textContent !== text) $("verdict-text").textContent = text;
@@ -538,7 +555,7 @@ function renderPrice(status) {
   const mid = (status.bid + status.ask) / 2;
   $("price").textContent = mid > 0 ? plain(mid) : "—";
   $("spread").textContent =
-    status.bid > 0 && status.ask > 0 ? `bid ${plain(status.bid)} · ask ${plain(status.ask)}` : "";
+    status.bid > 0 && status.ask > 0 ? `bid ${plain(status.bid)}, ask ${plain(status.ask)}` : "";
 }
 
 /**
@@ -597,7 +614,7 @@ function renderCandidates(payload) {
       c.lowerBound === null || c.upperBound === null
         ? "no derived range"
         : `${c.lowerBound} – ${c.upperBound}` +
-          (c.stepPctAtTop === null ? "" : ` · step ${c.stepPctAtTop.toFixed(2)}%`);
+          (c.stepPctAtTop === null ? "" : `, step ${c.stepPctAtTop.toFixed(2)}%`);
     row.appendChild(el("span", "row-body", `${c.symbol}  ${range}`));
     list.appendChild(row);
   }
@@ -608,7 +625,7 @@ function renderCandidates(payload) {
     const row = el("li", "row row-rejected");
     row.appendChild(el("span", "row-time", c.score.toFixed(1)));
     row.appendChild(el("span", "row-side", "no"));
-    row.appendChild(el("span", "row-body", `${c.symbol}  ${c.reasons.join(" · ") || "not eligible"}`));
+    row.appendChild(el("span", "row-body", `${c.symbol}  ${c.reasons.join("; ") || "not eligible"}`));
     list.appendChild(row);
   }
 }
@@ -694,7 +711,7 @@ async function control(action, payload = {}, token) {
     return null;
   }
   if (status !== 200) {
-    const detail = Array.isArray(body.errors) ? body.errors.join(" · ") : (body.error ?? "Request failed");
+    const detail = Array.isArray(body.errors) ? body.errors.join("; ") : (body.error ?? "Request failed");
     return { ok: false, message: detail };
   }
   return { ok: true, body };
@@ -852,7 +869,7 @@ function renderConfig(payload) {
 
 function renderCredentials(payload) {
   const source = payload.source ?? {};
-  $("credentials-source").textContent = `${source.envFile ?? ".env"} · ${source.mode ?? "mode unknown"}`;
+  $("credentials-source").textContent = `${source.envFile ?? ".env"}, ${source.mode ?? "mode unknown"}`;
   $("credentials-age").textContent =
     typeof payload.ageMs === "number" ? `checked ${duration(payload.ageMs)}` : "snapshot unknown";
   const properties = payload.properties ?? {};
@@ -892,7 +909,7 @@ function eventRow(event) {
 
 function updateLogMeta() {
   const shown = logEvents.filter(eventMatchesSearch).length;
-  $("logs-count").textContent = `${shown} shown · ${logEvents.length} loaded`;
+  $("logs-count").textContent = `${shown} shown of ${logEvents.length} loaded`;
   show($("logs-empty"), shown === 0);
   const olderState = olderButtonState(logEvents.length, logsEndReached);
   $("logs-older").disabled = olderState.disabled;
@@ -1008,6 +1025,7 @@ async function refresh() {
         renderFigures(status.body);
       } else {
         lastPerformance = null;
+        renderHeroMoney(null);
         renderFigures(status.body);
       }
     } else if (route === "config") {
