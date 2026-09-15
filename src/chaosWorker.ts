@@ -134,8 +134,16 @@ async function main(): Promise<void> {
     const openOnExchange = exch.open();
 
     if (roll < 0.45 || openOnExchange.length === 0) {
+      // Standalone placements are BUYs only. The engine never places a SELL
+      // without a source BUY (Section 2: never sell base the bot didn't buy),
+      // and reconcile is built on that: a SELL cancelled out-of-band with base
+      // remaining is restored as an obligation on its source BUY, and one with
+      // NO source identity is refused — correctly. Simulating unpaired SELLs
+      // here produced exactly that refusal at a random kill point (~1 run in
+      // 4) and read as a reconcile fault when it was a harness impossibility.
       const level = Math.floor(rnd() * MAX_LEVEL);
-      await placeOrder(rnd() < 0.5 ? "BUY" : "SELL", level, null);
+      rnd(); // keep the LCG sequence identical to the seeds' recorded behaviour
+      await placeOrder("BUY", level, null);
     } else {
       const target = openOnExchange[Math.floor(rnd() * openOnExchange.length)]!;
       if (roll < 0.7) {

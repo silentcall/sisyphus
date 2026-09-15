@@ -1172,9 +1172,19 @@ Still true: nothing has run in a browser or against a populated ledger.
 
 Every finding has a regression test. 855 tests.
 
-## Known-latent, found 2026-09-15 while running the gates — NOT fixed
+## Known-latent, found 2026-09-15 while running the gates — RESOLVED (harness bug, not reconcile)
 
-**`chaos: kill at random points x10` is intermittent, and pre-dates this
+**Resolution, same day:** reproduced deterministically (scratch script, both
+shapes of the kill window). A SELL cancelled out-of-band with base remaining
+reconciles cleanly when it has a source BUY (obligation restored) and is
+refused when it has none. The worker placed standalone SELLs with no pair —
+a state the engine cannot produce (Section 2: never sell base the bot didn't
+buy). Reconcile was right; the harness was unfaithful. `chaosWorker.ts` now
+places only BUYs standalone (SELLs arise paired, as in the engine). Measured
+0 of 15 runs failing afterwards, from 2 of 8 before. No production code
+touched. The original note follows for the record.
+
+**`chaos: kill at random points x10` was intermittent, and pre-dated this
 session.** Measured: 2 of 8 runs fail at `74a0d2e` (the session's starting
 commit), 1 of 5 at `371e897`. The kill point is `Math.random()` ms, so the
 suite is timing-dependent by design. The failing run's reconcile report:
