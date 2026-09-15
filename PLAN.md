@@ -1104,3 +1104,16 @@ would replace the deterministic scanner with an opaque one.
 3. `/code-review` after, as always. This touches no order state, so it is
    a UI/data review, not a money-path one — still asked for.
 4. Chaos drills (step 24) remain the unmet go-live blocker regardless.
+
+### D.1 — corrected 2026-09-15 after reading `autopilot.ts`
+
+**Automated re-range already exists.** Stage B evaluates the 13.3 checklist
+every tick and issues `RERANGE` itself when H1 out-of-range persists, the
+trend filter is green, RR5/RR6 pass, the 48h dwell has elapsed and the 30-day
+budget (4) is not spent (`autopilot.ts:359`). The gap against Binance's
+"Trailing Up" is therefore not the mechanism but (a) governance — ours waits
+for oscillation and refuses to trail into a trend, by design — and (b) that
+Stage B is testnet-only until 11.14 unlocks it on live. Neither is a build.
+No amendment is drafted; the survey table's "no" for Sisyphus is corrected
+to "yes, governed, Stage B". Geometric spacing (D.2) remains the only
+strategy amendment with something to argue, and it is not argued here.

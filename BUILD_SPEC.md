@@ -1589,3 +1589,114 @@ scanner scoring, or to any live decision path.
 49. `validation.ts` pure metrics + `MIN_OBS` refusal.
 50. `validate.ts` CLI: backtest path, then live/shadow path.
 51. Walk-forward folds and the in-words noise verdict.
+
+---
+
+# Decision data in the interface (Section 23, added 2026-09-15)
+
+## 23.0 Intent
+
+The 2026-09-15 market survey (PLAN.md) found this bot ahead of every shipped
+grid product on risk control and behind all of them on presentation: no PnL
+curve, no price chart with the grid drawn on it, no fees, no run duration, no
+return on the allocation, and Section 22's drawdown and buy-and-hold figures
+reachable only from a CLI. This section puts the decision data in front of
+the operator. **Measured results only** (18.5): no APR, no projection, no
+target. Overview = watch, Config = act (21.7) is unchanged; nothing here adds
+a control.
+
+## 23.1 One honest headline
+
+The Result card leads with **Total PnL = realized net (fees already netted)
++ unrealized mark**, sign-coloured, with realized and unrealized beneath it
+as components. The industry's "grid profit" (realized only) is never the
+headline here: Bybit and Bitunix both document a bot showing +150 grid profit
+and −50 total, and Section 22.0 calls that series a fiction for a reason.
+Beneath it, **return on allocation** = Total PnL ÷ `totalQuoteCapital` as a
+plain percentage over the run — never annualized. An APR extrapolated from
+nine days is 18.5's forbidden forecast in different clothes; 18.3's "net
+yield per 30 days" is the sanctioned form and is what the daily table gives.
+
+## 23.2 The figures every product shows and we did not
+
+Fees paid (run and today, from the cycle ledger); run duration
+(`firstOrderTsForGeneration`); resting orders, buys and sells separately;
+completed cycles (already shown); **capture ratio, trailing 7 days** (18.3's
+skill KPI); **drawdown budget used** = worst inventory mark ÷
+`maxUnrealizedLossQuote`, current and worst-of-7-days (18.3's survival KPI).
+
+## 23.3 The bot keeps its own daily ledger — no REST from the web path
+
+`daily_stats` was CLI-only because computing it fetched klines, and the web
+process must never fetch on the operator's behalf (21.7 comment in
+`index.html`). The bot already receives every 1m candle on its market stream
+for the regime gate. It therefore keeps today's (and yesterday's, until
+rollover completes) candles in memory and upserts its own `daily_stats` rows
+from them on a background timer — the same `computeDailyStats`, the same
+table, `source` by environment exactly as `npm run report` writes it. A day
+the bot was not running for at its close has no row, which reaches the
+equity curve as a break, never as a flat day (22.1).
+
+`DailyStats` gains `lastClose` (the day's closing price, nullable) so the
+buy-and-hold and price charts read the ledger instead of refetching klines.
+One additive nullable column; `validate.ts`'s ledger path may then drop its
+kline-capture wrapper.
+
+## 23.4 Two charts, inline SVG, no dependency
+
+1. **Equity curve** from `daily_stats` (possible for the first time via
+   22.1's `inventoryMtmQuote`), the buy-and-hold line beside it when
+   `generation_starts` holds an entry price (22.3), and the max-drawdown
+   span marked. A NULL day breaks the line and is labelled; it is never
+   interpolated.
+2. **Price with the grid on it**: the window's daily closes, every ladder
+   level as a rule, the bounds shaded, fills as marks. The chart that makes
+   out-of-range and re-range decisions obvious at a glance.
+
+Both are built by the page's existing text-only DOM constructor extended
+with an SVG namespace constructor that sets attributes only from numbers and
+fixed strings. No `innerHTML`, no external chart library (dependency lock,
+CSP `script-src 'self'`).
+
+## 23.5 Daily table
+
+Last 14 rows: day, cycles, net, capture ratio, reversals offered,
+out-of-range %, gate-red %, end-of-day mark, close. This is what 18.4's
+"weekly: read the daily ledger" cadence reads.
+
+## 23.6 Section 22 in the UI, under Section 22's rules
+
+Equity max drawdown and the buy-and-hold head-to-head appear at any n.
+Sharpe and Sortino appear **only** at n ≥ `MIN_OBS`, with n printed beside
+them and the disclaimer in the same card; below `MIN_OBS` the card shows the
+refusal text. 22.5's standing rule applies to the page exactly as to the
+CLI, and a page test asserts the disclaimer is in the DOM whenever a ratio
+is. The equity baseline for `totalReturnPct` is the persisted equity of the
+day before the window when one exists and 0 only at generation start
+(fixes PLAN.md A.1).
+
+## 23.7 Data path
+
+- A **performance snapshot**, built by the same background heartbeat that
+  builds the report snapshot, served at `/api/performance` behind the
+  session gate. Serialised by explicit allow-list, never a spread (rule 11).
+  Requests read the current value; they never compute.
+- The builder lives in `performance.ts` and may import `validation.ts` (it
+  is offline work over persisted rows). `engine.ts`, `risk.ts`,
+  `autopilot.ts` and `webServer.ts` import neither; the 22.6 test extends to
+  say so.
+- Fee totals are one SQL aggregate, not a scan of every cycle row per tick.
+
+## 23.8 Non-goals
+
+No APR or projected yield. No external chart or font. No new control action.
+No per-request computation. No change to any decision path.
+
+## 23.9 Build order (extends 22.9)
+
+52. `lastClose` + the in-process daily ledger job (23.3).
+53. `performance.ts` builder, `/api/performance`, allow-list and gate tests.
+54. Result card: headline, components, return on allocation, fees, duration,
+    resting orders, capture 7d, drawdown budget.
+55. Equity chart and price-with-grid chart.
+56. Daily table, the Section 22 card and its page tests.
