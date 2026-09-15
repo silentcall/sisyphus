@@ -2585,6 +2585,64 @@ export class GridStore {
     return r.pnlQuote;
   }
 
+  /**
+   * Every event that changes bot-held inventory for `symbol`, in time order,
+   * shaped for the daily-stats inventory timeline (22.1). This is the SAME
+   * population `ledgerInventory()` reconciles from — grid fills net of base
+   * fees, disposals (re-range / rotation flatten) as sells, and manual
+   * inventory imports as buys — so the end-of-day mark cannot carry a
+   * position the ledger says was disposed of, or omit one it imported.
+   */
+  inventoryFlow(
+    symbol: string,
+  ): { ts: number; side: "BUY" | "SELL"; qtyBase: number; quote: number; createdAt?: number }[] {
+    const grid = (
+      this.#db
+        .prepare(`SELECT * FROM orders WHERE symbol = ? AND CAST(executedQty AS REAL) > 0 ORDER BY updatedAt`)
+        .all(symbol) as OrderRow[]
+    ).map((o) => ({
+      ts: o.updatedAt,
+      side: o.side,
+      qtyBase:
+        o.side === "BUY" ? Math.max(0, Number(o.executedQty) - o.feeBase) : Number(o.executedQty) + o.feeBase,
+      quote: o.side === "BUY" ? Number(o.cummulativeQuoteQty) + o.feeQuote : Number(o.cummulativeQuoteQty),
+      createdAt: o.createdAt,
+    }));
+    const disposals = (
+      this.#db
+        .prepare(
+          `SELECT executedQty, cummulativeQuoteQty, updatedAt FROM disposal_orders
+           WHERE symbol = ? AND CAST(executedQty AS REAL) > 0`,
+        )
+        .all(symbol) as { executedQty: string; cummulativeQuoteQty: string; updatedAt: number }[]
+    ).map((d) => ({
+      ts: d.updatedAt,
+      side: "SELL" as const,
+      qtyBase: Number(d.executedQty),
+      quote: Number(d.cummulativeQuoteQty),
+    }));
+    const imports = this.inventoryAdjustments(symbol)
+      .filter((a) => a.kind === "MANUAL_INVENTORY")
+      .map((a) => ({
+        ts: a.createdAt,
+        side: "BUY" as const,
+        qtyBase: Number(a.qty),
+        quote: a.costBasisQuote,
+      }));
+    return [...grid, ...disposals, ...imports].sort((a, b) => a.ts - b.ts);
+  }
+
+  /** First order time per generation (23.3 day attribution): a day with no
+   *  closed cycle belongs to the latest generation that had ARMED by then,
+   *  not to whichever generation is current when the row is computed. */
+  generationFirstOrderTimes(): { generation: number; firstOrderTs: number }[] {
+    return this.#db
+      .prepare(
+        `SELECT generation, MIN(createdAt) AS firstOrderTs FROM orders GROUP BY generation ORDER BY generation`,
+      )
+      .all() as { generation: number; firstOrderTs: number }[];
+  }
+
   /** Typed daily_stats rows for one symbol and source, newest LAST, capped.
    *  The web performance snapshot (23.7) reads these; it never computes. */
   dailyStatsRows(scope: { symbol: string; source: string; limit: number }): DailyStatsRow[] {

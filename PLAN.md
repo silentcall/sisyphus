@@ -1148,3 +1148,26 @@ strategy amendment with something to argue, and it is not argued here.
    re-range days carrying two rows.
 
 Still true: nothing has run in a browser or against a populated ledger.
+
+### /code-review round on `ddc4b90` (Section 22, 2026-09-15) — 4 found, ALL FIXED
+
+1. **The end-of-day mark ignored disposals and imports.** The inventory
+   timeline read the grid `orders` table only, so after a re-range flatten
+   the equity curve marked a position the ledger had already sold, and an
+   imported lot never appeared. `store.inventoryFlow(symbol)` now feeds the
+   timeline from the same population `ledgerInventory()` reconciles from:
+   grid fills net of base fees, disposals as sells, manual imports as buys.
+2. **The window's first day was silently excluded** from return, ratios and
+   drawdown, even when the origin was known. `riskAdjusted` takes an origin;
+   backtests and generation-first-day windows pass 0, the benchmark exposes
+   its entry equity (minus the fee), the web snapshot uses the prior day's
+   equity and close. A mid-run window without an origin now says so.
+3. **Quiet days were stamped with the CURRENT generation**, so a pre-re-range
+   day could be compared against the new generation's entry price. A quiet
+   day now belongs to the latest generation that had placed an order by its
+   end (`generationFirstOrderTimes`).
+4. `generation_starts.startedAt` used the wall clock, not the engine's
+   injected clock, so lab/backtest engines recorded times after their own
+   orders. Fixed to `nowFn()`.
+
+Every finding has a regression test. 855 tests.

@@ -344,18 +344,23 @@ export async function buildDailyStats(
   const rest = new BinanceRest({ apiKey: "", apiSecret: "", useTestnet: config.useTestnet });
   const klinesFor = opts.klinesFor ?? ((symbol, s, e) => dayKlines(rest, symbol, s, e));
   const gates = parseGateTransitions(store.eventsByKind("gate", 1_000_000));
-  const fills = store.filledOrders().map((o) => ({
-    ts: o.updatedAt,
-    side: o.side,
-    qtyBase: Number(o.executedQty),
-    quote: Number(o.cummulativeQuoteQty),
-    createdAt: o.createdAt,
-  }));
+  // The inventory timeline must agree with what the ledger says the bot
+  // holds: grid fills net of base fees, disposals as sells, imports as buys.
+  const fills = store.inventoryFlow(config.symbol);
   const environment = ledgerEnvironment(config);
   const cycles = store.allCycles({ symbol: config.symbol, environment });
   const mid = (config.lowerBound + config.upperBound) / 2;
   const stepFraction = (config.upperBound - config.lowerBound) / config.numGrids / mid;
   const currentGen = Number(store.getMeta("generation") ?? "1");
+  const generationStarts = store.generationFirstOrderTimes();
+  /** A quiet day belongs to the latest generation that had placed an order
+   *  by the day's end — never to the current one merely because the row is
+   *  computed now, which would stamp pre-re-range days with the new entry. */
+  const generationOnDay = (dayEndMs: number): number => {
+    let g: number | null = null;
+    for (const s of generationStarts) if (s.firstOrderTs < dayEndMs) g = s.generation;
+    return g ?? currentGen;
+  };
 
   const firstActivity =
     opts.firstActivityMs ?? Math.min(...fills.map((f) => f.ts), ...cycles.map((c) => c.closedAt), nowMs);
@@ -392,7 +397,7 @@ export async function buildDailyStats(
       upperBound: config.upperBound,
       totalQuoteCapital: config.totalQuoteCapital,
     });
-    const generation = dayCycles.at(-1)?.generation ?? currentGen;
+    const generation = dayCycles.at(-1)?.generation ?? generationOnDay(dayEnd);
     const day = new Date(dayStart).toISOString().slice(0, 10);
     const klineCoverage = Math.min(1, klines.length / Math.max(1, (dayEnd - dayStart) / 60_000));
     if (

@@ -231,25 +231,45 @@ export interface RiskAdjusted {
   totalReturnPct: number;
 }
 
+/**
+ * `originEquityQuote` is the equity the window started FROM, when known: 0
+ * for a backtest or a generation's first day, the prior day's equity for a
+ * window that starts mid-run, `-fee` for a benchmark at its entry. With it,
+ * the first day's own move counts in the return, the ratios and the
+ * drawdown. Without it the first point is the baseline and that day's move
+ * is excluded — the caller should say so.
+ */
 export function riskAdjusted(
   points: readonly EquityPoint[],
   totalQuoteCapital: number,
   riskFreeDaily = 0,
+  originEquityQuote?: number,
 ): RiskAdjusted {
-  const returns = dailyReturns(points, totalQuoteCapital);
-  const first = points[0]?.equityQuote ?? 0;
-  const last = points.at(-1)?.equityQuote ?? 0;
+  const series =
+    originEquityQuote === undefined ? points : [{ day: "start", equityQuote: originEquityQuote }, ...points];
+  const returns = dailyReturns(series, totalQuoteCapital);
+  const first = series[0]?.equityQuote ?? 0;
+  const last = series.at(-1)?.equityQuote ?? 0;
   return {
     n: returns.length,
     sharpe: sharpe(returns, riskFreeDaily),
     sortino: sortino(returns, riskFreeDaily),
-    drawdown: maxDrawdown(points, totalQuoteCapital),
+    drawdown: maxDrawdown(series, totalQuoteCapital),
     finalEquityQuote: last,
     totalReturnPct: totalQuoteCapital > 0 ? ((last - first) / totalQuoteCapital) * 100 : 0,
   };
 }
 
-export type BenchmarkCurve = { ok: true; points: EquityPoint[] } | { ok: false; reason: string };
+export type BenchmarkCurve =
+  | {
+      ok: true;
+      points: EquityPoint[];
+      /** Base units the allocation bought at entry, after the entry fee. */
+      units: number;
+      /** Equity at the moment of entry: exactly minus the entry fee. */
+      originEquityQuote: number;
+    }
+  | { ok: false; reason: string };
 
 /**
  * Buy-and-hold benchmark (22.2/22.3): `totalQuoteCapital` deployed at
@@ -278,6 +298,8 @@ export function buyAndHoldCurve(args: {
   const units = deployed / entryPrice;
   return {
     ok: true,
+    units,
+    originEquityQuote: deployed - totalQuoteCapital,
     points: closes.map((c) => ({ day: c.day, equityQuote: units * c.close - totalQuoteCapital })),
   };
 }

@@ -91,6 +91,8 @@ export function footer(): string {
 export interface WindowAnalysis {
   ok: boolean;
   reason?: string;
+  /** False when the window's first day had to serve as its own baseline. */
+  originKnown?: boolean;
   points?: EquityPoint[];
   bot?: RiskAdjusted;
   benchmark?: RiskAdjusted;
@@ -109,11 +111,15 @@ export function analyseWindow(args: {
   totalQuoteCapital: number;
   feePctPerSide: number;
   benchmarkBlockedReason?: string;
+  /** The bot's equity when the window began, when KNOWN (0 for a backtest
+   *  or a generation's first day). Omitted = the first day is the baseline
+   *  and its own move is excluded from every figure. */
+  originEquityQuote?: number;
 }): WindowAnalysis {
   const curve = buildEquityCurve(args.days);
   if (!curve.ok) return { ok: false, reason: curve.reason };
 
-  const bot = riskAdjusted(curve.points, args.totalQuoteCapital);
+  const bot = riskAdjusted(curve.points, args.totalQuoteCapital, 0, args.originEquityQuote);
 
   // The two curves must span the SAME days or the head-to-head compares two
   // different windows. Align the benchmark to the bot's days and refuse it
@@ -142,8 +148,19 @@ export function analyseWindow(args: {
     points: curve.points,
     bot,
     ...(bh.ok
-      ? { benchmark: riskAdjusted(bh.points, args.totalQuoteCapital) }
+      ? {
+          // The benchmark starts at its ENTRY (minus the fee) only when the
+          // bot's window starts at its own origin; otherwise both curves use
+          // their first-day close so the head-to-head spans the same days.
+          benchmark: riskAdjusted(
+            bh.points,
+            args.totalQuoteCapital,
+            0,
+            args.originEquityQuote === undefined ? undefined : bh.originEquityQuote,
+          ),
+        }
       : { benchmarkReason: bh.reason }),
+    originKnown: args.originEquityQuote !== undefined,
   };
 }
 
@@ -162,6 +179,11 @@ function printWindow(a: WindowAnalysis): void {
     );
   } else {
     console.log(`  buy & hold        ${a.benchmarkReason ?? "not computable"}`);
+  }
+  if (a.originKnown === false) {
+    console.log(
+      "  note              window starts mid-run: its first day is the baseline and that day's move is excluded",
+    );
   }
 }
 
@@ -214,9 +236,14 @@ async function validateLedger(days: number, sourceOverride: string | undefined):
           ? `no recorded entry price for generation ${generations[0]} (it armed before this was recorded, or the capture failed)`
           : undefined;
 
+    const firstOrderTs = generations.length === 1 ? store.firstOrderTsForGeneration(generations[0]!) : null;
+    const startsAtOrigin =
+      firstOrderTs !== null && new Date(firstOrderTs).toISOString().slice(0, 10) === rows[0]!.day;
+
     console.log(`${rows.length} day(s), ${rows[0]!.day} .. ${rows.at(-1)!.day}\n`);
     printWindow(
       analyseWindow({
+        ...(startsAtOrigin ? { originEquityQuote: 0 } : {}),
         days: rows.map((r) => ({
           day: r.day,
           netQuote: r.stats.netQuote,
@@ -267,6 +294,7 @@ async function validateMatrix(matrixPath: string, days: number, folds: number): 
   for (const run of runs) {
     console.log(`${run.label}${run.halted ? ` — ended HALTED: ${run.haltReason ?? "?"}` : ""}`);
     const analysis = analyseWindow({
+      originEquityQuote: 0, // a replay starts flat; the benchmark enters at the first replayed candle
       days: run.rows.map((r) => ({
         day: r.day,
         netQuote: r.stats.netQuote,

@@ -1421,7 +1421,7 @@ export class Engine {
         generation: this.#d.generation,
         symbol: this.#d.config.symbol,
         environment: ledgerEnvironment(this.#d.config),
-        startedAt: Date.now(),
+        startedAt: this.#d.nowFn(),
         entryPrice: roundPriceToTick(mark, this.#d.filters),
       });
     } catch (e) {

@@ -257,3 +257,31 @@ test("decay is relative to the in-sample magnitude and null when undefined", () 
   assert.equal(decayPct(-2, -1), 50);
   assert.equal(decayPct(0, 1), null);
 });
+
+test("review (22) finding 2: with a known origin the first day's own move counts", () => {
+  // Day 1 nets +50 with a flat book, then nothing. From a known origin of 0
+  // that is a +5% return on 1000; from the first point alone it is 0%.
+  const pts = points([50, 50, 50, 50]);
+  assert.equal(riskAdjusted(pts, 1000).totalReturnPct, 0);
+  const withOrigin = riskAdjusted(pts, 1000, 0, 0);
+  assert.equal(withOrigin.totalReturnPct, 5);
+  assert.equal(withOrigin.n, 4, "the origin adds one observation");
+  // A drawdown from the origin is seen too.
+  const dd = riskAdjusted(points([-30, -10, 0]), 1000, 0, 0).drawdown;
+  assert.equal(dd.quote, 30);
+  assert.equal(dd.peakDay, "start");
+});
+
+test("review (22) finding 2: the benchmark exposes its entry so the fee and day one count", () => {
+  const bh = buyAndHoldCurve({
+    entryPrice: 100,
+    closes: [{ day: day(0), close: 90 }],
+    totalQuoteCapital: 1000,
+    feePctPerSide: 0.1,
+  });
+  assert.ok(bh.ok);
+  assert.ok(Math.abs(bh.originEquityQuote - -1) < 1e-9, "at entry the equity is exactly minus the fee");
+  assert.equal(riskAdjusted(bh.points, 1000).totalReturnPct, 0, "first-point baseline hides the 10% drop");
+  const fromEntry = riskAdjusted(bh.points, 1000, 0, bh.originEquityQuote).totalReturnPct;
+  assert.ok(Math.abs(fromEntry - -9.99) < 1e-9, `${fromEntry}`);
+});

@@ -216,3 +216,34 @@ test("extra closes outside the window do not stretch the benchmark", () => {
   assert.ok(a.ok && a.benchmark && a.bot);
   assert.equal(a.benchmark.n, a.bot.n);
 });
+
+test("review (22) finding 2: analyseWindow applies a known origin to BOTH curves, and says when it has none", () => {
+  const n = MIN_OBS + 1;
+  const withOrigin = analyseWindow({
+    days: sinkingDays(n),
+    closes: closes(n, (i) => 100 - i),
+    entryPrice: 100,
+    totalQuoteCapital: 1000,
+    feePctPerSide: 0.1,
+    originEquityQuote: 0,
+  });
+  assert.ok(withOrigin.ok && withOrigin.bot && withOrigin.benchmark);
+  assert.equal(withOrigin.originKnown, true);
+  assert.equal(withOrigin.bot.n, withOrigin.benchmark.n, "both curves gained the same origin observation");
+  assert.equal(withOrigin.bot.n, n);
+  const without = analyseWindow({
+    days: sinkingDays(n),
+    closes: closes(n, (i) => 100 - i),
+    entryPrice: 100,
+    totalQuoteCapital: 1000,
+    feePctPerSide: 0.1,
+  });
+  assert.ok(without.ok && without.bot && without.benchmark);
+  assert.equal(without.originKnown, false);
+  assert.equal(without.bot.n, n - 1);
+  assert.equal(without.benchmark.n, n - 1, "no entry origin either: the span stays equal");
+  assert.match(
+    readFileSync("src/validate.ts", "utf8"),
+    /window starts mid-run: its first day is the baseline/,
+  );
+});

@@ -129,7 +129,11 @@ test("the window's return is measured from the day before the window, not from z
   assert.equal(s.equity.points.length, PERFORMANCE_DAYS);
   // Equity after k rows = k*1 - 2. Baseline (row 1) = -1; last (row 31) = 29.
   assert.equal(s.equity.totalReturnPct, ((29 - -1) / 1000) * 100);
-  assert.equal(s.equity.n, PERFORMANCE_DAYS - 1);
+  assert.equal(
+    s.equity.n,
+    PERFORMANCE_DAYS,
+    "the prior day's equity is the origin, so every window day counts",
+  );
   // With a baseline row that has no mark, the return is unavailable — not 0.
   const noBase = buildPerformanceSnapshot(
     inputs({ rows: [row(PERFORMANCE_DAYS, { inventoryMtmQuote: null }), ...rows.slice(1)] }),
@@ -142,7 +146,7 @@ test("Sharpe and Sortino are withheld below MIN_OBS and carry the disclaimer", (
   const rows = Array.from({ length: 10 }, (_, i) => row(9 - i));
   const s = buildPerformanceSnapshot(inputs({ rows }));
   assert.equal(s.equity.sharpe.value, null);
-  assert.match(s.equity.sharpe.note ?? "", /insufficient data \(n=9, need 30\)/);
+  assert.match(s.equity.sharpe.note ?? "", /insufficient data \(n=10, need 30\)/);
   assert.equal(s.equity.minObs, MIN_OBS);
   assert.match(s.equity.disclaimer, /not a forecast/);
 });
@@ -249,4 +253,16 @@ test("review finding 7: the curve's level against zero includes realized PnL fro
   // No prior row: the baseline is the carried-in realized PnL, so the
   // window's return is the window's own change and not "from zero".
   assert.equal(s.equity.totalReturnPct, ((80 - 80) / 1000) * 100);
+});
+
+test("review (22) finding 2: the web curves start from their origin when the window starts at the run", () => {
+  // One day: +1 realized, -2 mark, close 90 from an entry of 100.
+  const s = buildPerformanceSnapshot(
+    inputs({ rows: [row(0, { lastClose: 90 })], realizedBeforeRowsQuote: 0 }),
+  );
+  assert.equal(s.equity.n, 1, "the origin gives one observation from a single day");
+  assert.ok(Math.abs((s.equity.totalReturnPct ?? 0) - -0.1) < 1e-9, "(-1 - 0) / 1000");
+  assert.ok(s.equity.buyAndHold.ok);
+  // From the entry (-1 fee) to 9.99 units x 90 - 1000 = -100.9: a -9.99% move.
+  assert.ok(Math.abs((s.equity.buyAndHold.totalReturnPct ?? 0) - -9.99) < 1e-9);
 });

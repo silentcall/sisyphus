@@ -2654,3 +2654,11 @@ test("a generation that already placed orders gets no entry price at all", async
   assert.equal(store.generationStart(9, "BTCUSDT", "testnet"), null);
   store.close();
 });
+
+test("review (22) finding 4: the generation start is stamped with the engine's clock, not the wall clock", async () => {
+  const virtualNow = Date.UTC(2026, 0, 1, 12);
+  const { engine, store } = build({}, 11, () => virtualNow);
+  await engine.start(55499, 55501);
+  assert.equal(store.generationStart(11, "BTCUSDT", "testnet")?.startedAt, virtualNow);
+  store.close();
+});

@@ -261,3 +261,114 @@ test("review finding 3: a pass looks up only the window's cycles, each once", as
   assert.equal(lookups, 1, "one lookup for the one cycle inside the window, not 41 per day");
   store.close();
 });
+
+test("review (22) finding 1: the end-of-day mark follows disposals and imports, like the ledger", async () => {
+  const store = fresh();
+  const buyAt = D0 - 6 * 60 * MIN;
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L1_d",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 1,
+    price: "50000.00",
+    origQty: "0.010",
+    now: buyAt,
+  });
+  store.ackOrder("g1_B_L1_d", 1, buyAt);
+  store.applyOrderState({
+    clientOrderId: "g1_B_L1_d",
+    status: "FILLED",
+    executedQty: "0.010",
+    cummulativeQuoteQty: "500",
+    exchangeOrderId: 1,
+    now: buyAt + MIN,
+  });
+  // A manual import of 0.005 at a 250 cost basis, then a re-range disposal
+  // sells ALL 0.015 through disposal_orders. The grid `orders` table alone
+  // still shows 0.010 held forever.
+  store.recordInventoryAdjustment({
+    symbol: "BTCUSDT",
+    kind: "MANUAL_INVENTORY",
+    qty: "0.005",
+    costBasisQuote: 250,
+    note: "test import",
+    now: buyAt + 2 * MIN,
+  });
+  store.recordPendingDisposal({
+    clientOrderId: "disp-1",
+    planId: "rerange-1",
+    symbol: "BTCUSDT",
+    qty: "0.015",
+    price: "51000.00",
+    now: buyAt + 3 * MIN,
+  });
+  store.updateDisposal("disp-1", "FILLED", "0.015", buyAt + 4 * MIN, 2, "765");
+  const flow = store.inventoryFlow("BTCUSDT");
+  assert.deepEqual(
+    flow.map((f) => [f.side, f.qtyBase]),
+    [
+      ["BUY", 0.01],
+      ["BUY", 0.005],
+      ["SELL", 0.015],
+    ],
+  );
+
+  const now = D0 + 60 * MIN;
+  const job = new DailyLedgerJob({ store, config: CONFIG, nowFn: () => now });
+  for (let m = 0; m < 30; m++) job.onCandle(candle(D0 + m * MIN, 60000));
+  await job.tick();
+  const row = store.dailyStatsRows({ symbol: "BTCUSDT", source: "live", limit: 5 }).at(-1)!;
+  assert.equal(
+    row.inventoryMtmQuote,
+    0,
+    "nothing is held after the disposal: the mark is flat, not 0.010 x 60000",
+  );
+  store.close();
+});
+
+test("review (22) finding 3: a quiet day belongs to the generation that had armed by then", async () => {
+  const store = fresh();
+  const gen1At = D0 - 3 * DAY;
+  const gen2At = D0 + 12 * 60 * MIN; // gen 2's first order is midday today
+  const order = (id: string, generation: number, now: number) => {
+    store.recordPendingNew({
+      clientOrderId: id,
+      symbol: "BTCUSDT",
+      side: "BUY",
+      generation,
+      level: 1,
+      price: "50000.00",
+      origQty: "0.001",
+      now,
+    });
+    store.ackOrder(id, generation, now);
+    store.applyOrderState({
+      clientOrderId: id,
+      status: "FILLED",
+      executedQty: "0.001",
+      cummulativeQuoteQty: "50",
+      exchangeOrderId: generation,
+      now: now + MIN,
+    });
+  };
+  order("g1_B_L1_a", 1, gen1At);
+  order("g2_B_L1_a", 2, gen2At);
+  store.setMeta("generation", "2");
+  const now = D0 + 13 * 60 * MIN;
+  const job = new DailyLedgerJob({ store, config: CONFIG, nowFn: () => now });
+  // Yesterday (quiet, gen 1 era) and today (gen 2 armed at noon).
+  for (let m = 0; m < 60; m++) job.onCandle(candle(D0 - DAY + m * MIN, 50000));
+  for (let m = 0; m < 60; m++) job.onCandle(candle(D0 + m * MIN, 50000));
+  await job.tick();
+  const rows = store.dailyStatsRows({ symbol: "BTCUSDT", source: "live", limit: 5 });
+  assert.deepEqual(
+    rows.map((r) => [r.day, r.generation]),
+    [
+      ["2026-09-13", 1],
+      ["2026-09-14", 2],
+    ],
+    "the quiet day is NOT stamped with the current generation",
+  );
+  store.close();
+});

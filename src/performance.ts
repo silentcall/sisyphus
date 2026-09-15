@@ -14,7 +14,6 @@ import {
   DISCLAIMER,
   MIN_OBS,
   buyAndHoldCurve,
-  maxDrawdown,
   riskAdjusted,
   type EquityPoint,
   type Ratio,
@@ -215,6 +214,7 @@ export function buildPerformanceSnapshot(i: PerformanceInputs): PerformanceSnaps
   const allPoints = equityWithGaps(deduped, i.realizedBeforeRowsQuote, today);
   const windowPoints = allPoints.slice(-rows.length);
   const priorPoint = allPoints[allPoints.length - rows.length - 1];
+  const priorRow = deduped[deduped.length - rows.length - 1];
   const baseline: number | null =
     priorPoint === undefined
       ? i.realizedBeforeRowsQuote
@@ -236,7 +236,9 @@ export function buildPerformanceSnapshot(i: PerformanceInputs): PerformanceSnaps
   if (rows.length > 0 && missingDays.length === 0) {
     const points = windowPoints.map((p) => ({ day: p.day, equityQuote: p.equityQuote! }));
     const last = points.at(-1)!;
-    const ra = riskAdjusted(points, cap);
+    // The origin (the equity the window started FROM) lets the first day's
+    // own move count. It is the baseline above when that is known.
+    const ra = riskAdjusted(points, cap, 0, baseline === null ? undefined : baseline);
     const alignedCloses = closes.filter((c): c is { day: string; close: number } => c.close !== null);
     const missingCloses = closes.length - alignedCloses.length;
     // The entry price belongs to ONE generation (22.3). A window spanning a
@@ -272,13 +274,27 @@ export function buildPerformanceSnapshot(i: PerformanceInputs): PerformanceSnaps
       minObs: MIN_OBS,
       disclaimer: DISCLAIMER,
       buyAndHold: bh.ok
-        ? {
-            ...baseBuyAndHold,
-            ok: true,
-            points: bh.points,
-            totalReturnPct: riskAdjusted(bh.points, cap).totalReturnPct,
-            maxDrawdownPct: maxDrawdown(bh.points, cap).pct,
-          }
+        ? (() => {
+            // Same span as the bot: from the entry (minus fee) when the window
+            // starts at the run's first row, from the prior day's close when
+            // it starts mid-run, and from its first close otherwise.
+            const priorClose =
+              priorRow !== undefined && standsForDayEnd(priorRow, today) ? priorRow.lastClose : null;
+            const bhOrigin =
+              priorRow === undefined
+                ? bh.originEquityQuote
+                : priorClose === null
+                  ? undefined
+                  : bh.units * priorClose - cap;
+            const bhRa = riskAdjusted(bh.points, cap, 0, bhOrigin);
+            return {
+              ...baseBuyAndHold,
+              ok: true,
+              points: bh.points,
+              totalReturnPct: bhRa.totalReturnPct,
+              maxDrawdownPct: bhRa.drawdown.pct,
+            };
+          })()
         : { ...baseBuyAndHold, reason: bh.reason },
     };
   } else {
