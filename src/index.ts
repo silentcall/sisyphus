@@ -62,6 +62,8 @@ import {
 import { createControlServer, parseDefaultGateway } from "./webServer.js";
 import { CredentialRestrictionVerifier } from "./credentials.js";
 import { buildWebReportText } from "./report.js";
+import { DailyLedgerJob } from "./dailyLedger.js";
+import { buildPerformanceSnapshot, type PerformanceSnapshot } from "./performance.js";
 import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
@@ -851,12 +853,23 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     }
   };
 
+  // 23.3: the bot keeps its own daily ledger from the candles it already
+  // receives. No REST; a day it did not observe gets no row from here.
+  const dailyLedger = new DailyLedgerJob({
+    store,
+    config,
+    onEvent: (m) => onEvent("ledger", m),
+  });
+
   // 7. WebSockets + staleness watchdog.
   const market = new MarketStream({
     symbol: config.symbol,
     useTestnet: config.useTestnet,
     staleDataHaltSec: config.staleDataHaltSec,
-    onCandleClose: (c) => void engine.onCandleClose(c),
+    onCandleClose: (c) => {
+      dailyLedger.onCandle(c); // 23.3: observed candles feed the bot's own daily ledger
+      void engine.onCandleClose(c);
+    },
     onBookTicker: (bid, ask) => {
       lastBid = bid;
       lastAsk = ask;
@@ -941,6 +954,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   let refreshStagedConfigSnapshot: (() => void) | null = null;
   let screeningInFlight = false;
   let refreshReportSnapshot: (() => void) | null = null;
+  let refreshPerformanceSnapshot: (() => void) | null = null;
+  let dailyLedgerTimer: NodeJS.Timeout | null = null;
   let autopilot: AutopilotScheduler | null = null;
   let credentialVerifier: CredentialRestrictionVerifier | null = null;
   let controlServer: Server | null = null;
@@ -953,6 +968,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     statusTimer = null;
     refreshStagedConfigSnapshot = null;
     refreshReportSnapshot = null;
+    refreshPerformanceSnapshot = null;
+    if (dailyLedgerTimer) clearInterval(dailyLedgerTimer);
+    dailyLedgerTimer = null;
     market.stop();
     userStream?.stop();
     feeConverter?.stop();
@@ -1095,6 +1113,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     store.setMeta("heartbeatTs", String(Date.now()));
     refreshStagedConfigSnapshot?.();
     refreshReportSnapshot?.();
+    refreshPerformanceSnapshot?.();
     const m = getModel();
     const mid = m.bid > 0 ? ((m.bid + m.ask) / 2).toFixed(2) : "…";
     const line =
@@ -1105,6 +1124,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     if (!process.stdout.isTTY) console.log(`[gridbot] ${line}`);
   }, 30_000);
   statusTimer.unref();
+  // One pass now (a restart mid-day should not wait five minutes to show a
+  // row), then every five minutes: the pass reads the whole fill ledger.
+  void dailyLedger.tick();
+  dailyLedgerTimer = setInterval(() => void dailyLedger.tick(), 5 * 60_000);
+  dailyLedgerTimer.unref();
 
   currentShutdown = requestStop;
   currentUnhandled = (e) => {
@@ -1170,6 +1194,51 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     };
     // Build once before listening, then only from the background heartbeat.
     refreshReportSnapshot();
+    const performanceSnapshot: { current: PerformanceSnapshot | null } = { current: null };
+    refreshPerformanceSnapshot = (): void => {
+      try {
+        const now = Date.now();
+        const environment = ledgerEnvironment(config);
+        const scope = { symbol: config.symbol, environment };
+        const mid = lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : 0;
+        const today = store.realizedSince(utcMidnight(now), scope);
+        const allTime = store.realizedSince(0, scope);
+        const unrealized = risk.unrealized(mid);
+        const open = store.openOrders();
+        const start = store.generationStart(generation, config.symbol, environment);
+        performanceSnapshot.current = buildPerformanceSnapshot({
+          nowMs: now,
+          symbol: config.symbol,
+          generation,
+          startedAtMs: store.firstOrderTsForGeneration(generation),
+          entryPrice: start === null ? null : Number(start.entryPrice),
+          totalQuoteCapital: config.totalQuoteCapital,
+          maxUnrealizedLossQuote: config.maxUnrealizedLossQuote,
+          feePctPerSide: config.feePctPerSide,
+          realizedAllQuote: allTime.pnlQuote,
+          realizedTodayQuote: today.pnlQuote,
+          cyclesAll: allTime.cycles,
+          cyclesToday: today.cycles,
+          feesAllQuote: store.feeTotals(0, scope).feeQuote,
+          feesTodayQuote: store.feeTotals(utcMidnight(now), scope).feeQuote,
+          unrealizedQuote: unrealized.pnlQuote,
+          inventoryBase: unrealized.inventoryBase,
+          restingBuys: open.filter((o) => o.side === "BUY").length,
+          restingSells: open.filter((o) => o.side === "SELL").length,
+          rows: store.dailyStatsRows({ symbol: config.symbol, source: dailyLedger.source, limit: 31 }),
+          levels: engine.levels.map(Number),
+          lowerBound: config.lowerBound,
+          upperBound: config.upperBound,
+          fills: store
+            .recentFills(60)
+            .map((o) => ({ ts: o.updatedAt, side: o.side, price: Number(o.price) }))
+            .reverse(),
+        });
+      } catch (e) {
+        onEvent("web", `performance snapshot failed: ${(e as Error).message}`);
+      }
+    };
+    refreshPerformanceSnapshot();
     controlServer = createControlServer({
       auth,
       store,
@@ -1180,6 +1249,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       staticDir: resolve(import.meta.dirname, "..", "web"),
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
       reportSnapshot,
+      performanceSnapshot,
       credentials: credentialVerifier,
       advise: (input) => adviseSizing({ ...input, filters }),
       ...(trustedProxyPeer === undefined ? {} : { trustedProxyPeer }),

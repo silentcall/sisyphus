@@ -128,6 +128,66 @@
             </div>
           </div>
           <dl id="figures" class="figure-list"></dl>
+          <p id="figures-note" class="section-meta figures-note" hidden></p>
+        </section>
+
+        <!-- Section 23: decision data. Every number here is a MEASURED result
+           read from a persisted snapshot the heartbeat built; nothing is
+           projected, annualized, or computed on request. -->
+        <section class="card equity-card" aria-labelledby="equity-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Daily ledger · equity, not realized PnL</p>
+              <h2 id="equity-title" class="section-title">Equity</h2>
+            </div>
+            <p id="equity-meta" class="section-meta"></p>
+          </div>
+          <div id="equity-chart" class="chart" role="img" aria-labelledby="equity-summary"></div>
+          <p id="equity-summary" class="chart-summary"></p>
+          <dl id="equity-figures" class="kv-list"></dl>
+          <p id="equity-disclaimer" class="disclaimer"></p>
+        </section>
+
+        <section class="card price-card" aria-labelledby="price-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Daily closes with the grid drawn on them</p>
+              <h2 id="price-title" class="section-title">Price and grid</h2>
+            </div>
+            <p id="price-meta" class="section-meta"></p>
+          </div>
+          <div id="price-chart" class="chart" role="img" aria-labelledby="price-summary"></div>
+          <p id="price-summary" class="chart-summary"></p>
+        </section>
+
+        <section class="card days-card" aria-labelledby="days-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Daily ledger · last 14 days</p>
+              <h2 id="days-title" class="section-title">Days</h2>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table id="days-table" class="days-table">
+              <thead>
+                <tr>
+                  <th scope="col">Day</th>
+                  <th scope="col">Cycles</th>
+                  <th scope="col">Net</th>
+                  <th scope="col">Capture</th>
+                  <th scope="col">Offered</th>
+                  <th scope="col">Out of range</th>
+                  <th scope="col">Gate red</th>
+                  <th scope="col">EOD mark</th>
+                  <th scope="col">Close</th>
+                </tr>
+              </thead>
+              <tbody id="days-body"></tbody>
+            </table>
+          </div>
+          <p id="days-empty" class="empty">
+            No days recorded yet. The bot writes a row from the candles it observes.
+          </p>
         </section>
 
         <!-- Candidates: the latest PERSISTED scan, never a fresh one. Read-only;

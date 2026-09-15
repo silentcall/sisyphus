@@ -88,6 +88,179 @@
     return `${Math.floor(hours / 24)}d ago`;
   }
 
+  // ---- Section 23: decision data, pure ------------------------------------
+
+  /** Numbers for the wire become fixed-precision strings here, once. */
+  function fixed(n, digits) {
+    return typeof n === "number" && Number.isFinite(n) ? n.toFixed(digits) : "—";
+  }
+  function signedFixed(n, digits) {
+    return typeof n === "number" && Number.isFinite(n) ? (n >= 0 ? "+" : "") + n.toFixed(digits) : "—";
+  }
+
+  /** A Section 22 ratio prints its number with n, or its refusal — never a
+   *  blank. The disclaimer is the CALLER's duty to place in the same card. */
+  function ratioText(ratio, n) {
+    if (!ratio || typeof ratio !== "object") return "unavailable";
+    if (typeof ratio.value === "number") return `${ratio.value.toFixed(2)} (n=${n})`;
+    return ratio.note || "unavailable";
+  }
+
+  /** Headline and KPI strings for the Result card (23.1, 23.2). */
+  function performancePresentation(snapshot) {
+    const h = snapshot?.headline ?? {};
+    const k = snapshot?.kpis ?? {};
+    const runDays = typeof snapshot?.runDays === "number" ? snapshot.runDays : null;
+    return {
+      totalPnl: signedFixed(h.totalPnlQuote, 2),
+      totalTone:
+        typeof h.totalPnlQuote !== "number" || h.totalPnlQuote === 0
+          ? ""
+          : h.totalPnlQuote > 0
+            ? "up"
+            : "down",
+      realized: signedFixed(h.realizedNetQuote, 2),
+      unrealized: signedFixed(h.unrealizedQuote, 2),
+      returnOnAllocation:
+        typeof h.returnOnAllocationPct === "number"
+          ? `${signedFixed(h.returnOnAllocationPct, 2)}% of ${fixed(snapshot.totalQuoteCapital, 0)} over the run`
+          : "—",
+      fees: `${fixed(h.feesAllQuote, 4)} run · ${fixed(h.feesTodayQuote, 4)} today`,
+      running:
+        runDays === null
+          ? "no orders yet"
+          : runDays < 1
+            ? `${Math.max(1, Math.round(runDays * 24))}h`
+            : `${runDays.toFixed(1)}d`,
+      resting: `${h.restingBuys ?? "—"} buys · ${h.restingSells ?? "—"} sells`,
+      cycles: `${h.cyclesToday ?? "—"} today · ${h.cyclesAll ?? "—"} run`,
+      capture7d:
+        typeof k.captureRatio7d === "number"
+          ? `${k.captureRatio7d.toFixed(2)} (${k.cycles7d} of ${k.reversals7d} offered)`
+          : `— (${k.reversals7d ?? 0} offered in 7d)`,
+      drawdownBudget:
+        typeof k.drawdownBudgetUsedPct === "number"
+          ? `${k.drawdownBudgetUsedPct.toFixed(0)}% now · ${
+              typeof k.worstDrawdownBudgetUsedPct7d === "number"
+                ? k.worstDrawdownBudgetUsedPct7d.toFixed(0) + "% worst 7d"
+                : "no 7d reading"
+            }`
+          : "—",
+      drawdownTone:
+        typeof k.drawdownBudgetUsedPct === "number" && k.drawdownBudgetUsedPct >= 60 ? "warn" : "",
+    };
+  }
+
+  /** Section 22 card strings (23.6). Ratios are withheld by the SERVER below
+   *  MIN_OBS; this only renders what arrived, and always the disclaimer. */
+  function equityPresentation(equity) {
+    if (!equity || typeof equity !== "object") return null;
+    const dd = equity.maxDrawdown;
+    const bh = equity.buyAndHold ?? {};
+    const headToHead =
+      bh.ok && typeof bh.totalReturnPct === "number" && typeof equity.totalReturnPct === "number"
+        ? equity.totalReturnPct - bh.totalReturnPct
+        : null;
+    return {
+      ok: equity.ok === true,
+      reason: equity.reason || null,
+      windowReturn:
+        typeof equity.totalReturnPct === "number"
+          ? `${signedFixed(equity.totalReturnPct, 2)}%`
+          : "unavailable",
+      maxDrawdown: dd
+        ? dd.quote === 0
+          ? "none in window"
+          : `${fixed(dd.quote, 2)} (${fixed(dd.pct, 2)}%) · ${dd.peakDay} → ${dd.troughDay}` +
+            (dd.daysToRecovery === null ? " · not recovered" : ` · recovered in ${dd.daysToRecovery}d`)
+        : "unavailable",
+      buyAndHold: bh.ok
+        ? `${signedFixed(bh.totalReturnPct, 2)}% · max drawdown ${fixed(bh.maxDrawdownPct, 2)}%`
+        : bh.reason || "not computable",
+      headToHead:
+        headToHead === null
+          ? "—"
+          : `bot ${signedFixed(headToHead, 2)}pp vs buy & hold` +
+            (headToHead < 0 ? " · doing nothing paid better" : ""),
+      sharpe: ratioText(equity.sharpe, equity.n),
+      sortino: ratioText(equity.sortino, equity.n),
+      disclaimer: typeof equity.disclaimer === "string" ? equity.disclaimer : "",
+    };
+  }
+
+  /** Map values to a viewBox, y inverted. A degenerate range still maps. */
+  function scale(min, max, size, pad) {
+    const span = max - min || 1;
+    return (v) => pad + ((v - min) / span) * (size - 2 * pad);
+  }
+
+  /**
+   * SVG path data for a series with gaps. A null value BREAKS the line
+   * (23.4): the next real point starts a new subpath rather than being joined
+   * across the unknown day. Returns the path and the y-range it used.
+   */
+  function seriesPath(values, width, height, pad = 6, range = null) {
+    const real = values.filter((v) => typeof v === "number" && Number.isFinite(v));
+    if (real.length === 0) return { d: "", min: 0, max: 0, gaps: [] };
+    const min = range ? range.min : Math.min(...real);
+    const max = range ? range.max : Math.max(...real);
+    const x = scale(0, Math.max(1, values.length - 1), width, pad);
+    const y = scale(min, max, height, pad);
+    let d = "";
+    let pen = false;
+    const gaps = [];
+    values.forEach((v, i) => {
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        pen = false;
+        gaps.push(i);
+        return;
+      }
+      const px = x(i).toFixed(1);
+      const py = (height - y(v)).toFixed(1);
+      d += `${pen ? "L" : "M"}${px} ${py}`;
+      pen = true;
+    });
+    return { d, min, max, gaps };
+  }
+
+  /** Geometry for the price-with-grid chart (23.4). Levels outside the close
+   *  range widen the y-range so the whole ladder is visible. */
+  function priceChartGeometry(chart, width, height, pad = 6) {
+    const closes = Array.isArray(chart?.closes)
+      ? chart.closes.map((c) => (typeof c?.close === "number" ? c.close : null))
+      : [];
+    const levels = Array.isArray(chart?.levels) ? chart.levels.filter((l) => typeof l === "number") : [];
+    const real = closes.filter((c) => c !== null);
+    const lo = Math.min(
+      ...real,
+      ...levels,
+      typeof chart?.lowerBound === "number" ? chart.lowerBound : Infinity,
+    );
+    const hi = Math.max(
+      ...real,
+      ...levels,
+      typeof chart?.upperBound === "number" ? chart.upperBound : -Infinity,
+    );
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+    const y = scale(lo, hi, height, pad);
+    const path = seriesPath(closes, width, height, pad, { min: lo, max: hi });
+    const rule = (price) => (height - y(price)).toFixed(1);
+    return {
+      path: path.d,
+      levelYs: levels.map(rule),
+      lowerY: typeof chart?.lowerBound === "number" ? rule(chart.lowerBound) : null,
+      upperY: typeof chart?.upperBound === "number" ? rule(chart.upperBound) : null,
+      lo,
+      hi,
+      outOfRangeDays: closes.filter(
+        (c) =>
+          c !== null &&
+          ((typeof chart?.lowerBound === "number" && c < chart.lowerBound) ||
+            (typeof chart?.upperBound === "number" && c > chart.upperBound)),
+      ).length,
+    };
+  }
+
   function credentialRowPresentation(property, ageMs) {
     if (property?.state === "verified" && property.compliant === true) {
       return { tone: "verified", text: "Verified — restriction is satisfied" };
@@ -112,9 +285,14 @@
     configValueState,
     credentialRowPresentation,
     duration,
+    equityPresentation,
     mergeEvents,
     olderButtonState,
+    performancePresentation,
+    priceChartGeometry,
+    ratioText,
     resolveRoute,
+    seriesPath,
     stagedBanner,
     stagedBaselineValue,
   });

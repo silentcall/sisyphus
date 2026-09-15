@@ -580,3 +580,174 @@ test("the screening button is a control, not a link that scans on render", () =>
   // Rendering the page must never trigger it: the only call site is the click.
   assert.equal(jsCode.split("/api/control/screen").length - 1, 1);
 });
+
+// ---- Section 23: decision data -------------------------------------------
+
+interface Section23Logic {
+  performancePresentation: (snapshot: unknown) => Record<string, string>;
+  equityPresentation: (equity: unknown) => Record<string, unknown> | null;
+  ratioText: (ratio: unknown, n: number) => string;
+  seriesPath: (
+    values: (number | null)[],
+    width: number,
+    height: number,
+    pad?: number,
+    range?: { min: number; max: number } | null,
+  ) => { d: string; min: number; max: number; gaps: number[] };
+  priceChartGeometry: (
+    chart: unknown,
+    width: number,
+    height: number,
+  ) => { path: string; levelYs: string[]; lo: number; hi: number; outOfRangeDays: number } | null;
+}
+
+function section23(): Section23Logic {
+  return browserLogic() as unknown as Section23Logic;
+}
+
+test("23.1: the headline is Total PnL and nothing on the page is annualized or projected", () => {
+  const p = section23().performancePresentation({
+    totalQuoteCapital: 1000,
+    runDays: 12.4,
+    headline: {
+      totalPnlQuote: -3.5,
+      realizedNetQuote: 8,
+      unrealizedQuote: -11.5,
+      returnOnAllocationPct: -0.35,
+      feesAllQuote: 1.2345,
+      feesTodayQuote: 0.1,
+      cyclesAll: 40,
+      cyclesToday: 2,
+      restingBuys: 5,
+      restingSells: 1,
+    },
+    kpis: {
+      captureRatio7d: 0.4,
+      cycles7d: 4,
+      reversals7d: 10,
+      drawdownBudgetUsedPct: 61,
+      worstDrawdownBudgetUsedPct7d: 70,
+    },
+  });
+  assert.equal(p["totalPnl"], "-3.50");
+  assert.equal(p["totalTone"], "down");
+  assert.equal(p["returnOnAllocation"], "-0.35% of 1000 over the run");
+  assert.equal(p["running"], "12.4d");
+  assert.equal(p["capture7d"], "0.40 (4 of 10 offered)");
+  assert.equal(p["drawdownTone"], "warn", "18.3: sustained readings above 60% argue for de-risking");
+  for (const [name, source] of [
+    ["index.html", htmlCode],
+    ["app.js", jsCode],
+    ["appLogic.js", code(logic)],
+  ] as const) {
+    assert.doesNotMatch(
+      source,
+      /\bAPR\b|annuali[sz]ed|projected|expected (daily|monthly)|per year/i,
+      `${name} projects`,
+    );
+  }
+});
+
+test("23.6: a withheld ratio prints its refusal, a printed one carries n, and the disclaimer is in the same card", () => {
+  const l = section23();
+  assert.equal(
+    l.ratioText({ value: null, note: "insufficient data (n=9, need 30)" }, 9),
+    "insufficient data (n=9, need 30)",
+  );
+  assert.equal(l.ratioText({ value: 1.234, note: null }, 31), "1.23 (n=31)");
+  assert.equal(l.ratioText(undefined, 0), "unavailable");
+  const view = l.equityPresentation({
+    ok: true,
+    n: 31,
+    totalReturnPct: 1.5,
+    maxDrawdown: { quote: 4, pct: 0.4, peakDay: "2026-09-01", troughDay: "2026-09-05", daysToRecovery: null },
+    sharpe: { value: 0.8, note: null },
+    sortino: { value: null, note: "no downside observed in 31 daily observations" },
+    disclaimer: "These are measurements … not a forecast",
+    buyAndHold: { ok: true, totalReturnPct: 4, maxDrawdownPct: 9 },
+  });
+  assert.ok(view);
+  assert.equal(view["sharpe"], "0.80 (n=31)");
+  assert.equal(view["sortino"], "no downside observed in 31 daily observations");
+  assert.match(String(view["headToHead"]), /bot -2\.50pp vs buy & hold · doing nothing paid better/);
+  assert.match(String(view["maxDrawdown"]), /not recovered/);
+  // The DOM: the disclaimer element sits inside the equity card with the ratio list.
+  const card = html.match(/<section class="card equity-card"[\s\S]*?<\/section>/)?.[0] ?? "";
+  assert.match(card, /id="equity-figures"/);
+  assert.match(card, /id="equity-disclaimer"/);
+  assert.match(jsCode, /\$\("equity-disclaimer"\)\.textContent = view\.disclaimer/);
+});
+
+test("23.4: a NULL day breaks the equity line instead of being joined across", () => {
+  const l = section23();
+  const path = l.seriesPath([1, 2, null, 4, 5], 100, 50);
+  assert.deepEqual([...path.gaps], [2]);
+  assert.equal((path.d.match(/M/g) ?? []).length, 2, "two subpaths: the line restarts after the gap");
+  assert.equal((path.d.match(/L/g) ?? []).length, 2);
+  assert.equal(l.seriesPath([null, null], 100, 50).d, "");
+  const flat = l.seriesPath([3, 3, 3], 100, 50);
+  assert.ok(flat.d.length > 0, "a flat series still draws");
+});
+
+test("23.4: the price chart carries every grid level and counts closes outside the range", () => {
+  const geo = section23().priceChartGeometry(
+    {
+      closes: [
+        { day: "a", close: 95 },
+        { day: "b", close: 130 },
+        { day: "c", close: null },
+        { day: "d", close: 85 },
+      ],
+      levels: [90, 100, 110],
+      lowerBound: 90,
+      upperBound: 110,
+    },
+    320,
+    120,
+  );
+  assert.ok(geo);
+  assert.equal(geo.levelYs.length, 3);
+  assert.equal(geo.lo, 85);
+  assert.equal(geo.hi, 130, "the y-range covers closes AND the whole ladder");
+  assert.equal(geo.outOfRangeDays, 2);
+  assert.equal(section23().priceChartGeometry({ closes: [], levels: [] }, 320, 120), null);
+});
+
+test("23.4: charts are built with the SVG namespace constructor and no markup sink", () => {
+  assert.match(jsCode, /createElementNS\(SVG_NS, tag\)/);
+  assert.match(jsCode, /const SVG_NS = "http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.ok(!jsCode.includes("innerHTML"));
+  assert.match(html, /id="equity-chart"[^>]*role="img"[^>]*aria-labelledby="equity-summary"/);
+  assert.match(html, /id="price-chart"[^>]*role="img"[^>]*aria-labelledby="price-summary"/);
+  for (const area of ["equity", "price", "days"]) {
+    assert.match(css, new RegExp(`grid-area: ${area}`), `${area} has an explicit desktop area`);
+  }
+  assert.match(html, /id="days-body"/);
+  assert.match(jsCode, /setAttribute\("scope", "row"\)/, "day cells are row headers");
+});
+
+test("23.5: a day whose mark is unknown prints 'unknown', never zero", () => {
+  assert.match(
+    jsCode,
+    /typeof d\.inventoryMtmQuote === "number" \? money\(d\.inventoryMtmQuote\) : "unknown"/,
+  );
+});
+
+test("23.7: the page reads the performance snapshot only on the Overview route and never computes it", () => {
+  assert.match(jsCode, /await api\("\/api\/performance"\)/);
+  const overview = jsCode.slice(
+    jsCode.indexOf('if (route === "overview")'),
+    jsCode.indexOf('} else if (route === "config")'),
+  );
+  assert.ok(overview.includes("/api/performance"), "fetched inside the overview branch");
+  assert.doesNotMatch(
+    jsCode,
+    /\/api\/report[\s\S]*renderPerformance/,
+    "not reconstructed from the text report",
+  );
+  assert.match(
+    jsCode,
+    /performance\.status === 200[\s\S]*?lastPerformance = null/,
+    "a 503 clears the stale snapshot",
+  );
+});

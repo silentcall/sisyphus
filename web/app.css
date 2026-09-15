@@ -748,6 +748,160 @@ body {
   color: var(--ok);
 }
 
+.figure-warn {
+  color: var(--sell);
+}
+
+.figures-note {
+  margin-top: 0.9rem;
+}
+
+/* ---- Section 23: decision data ---------------------------------------- */
+
+.chart {
+  width: 100%;
+  aspect-ratio: 8 / 3;
+  min-height: 6rem;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--void);
+  overflow: hidden;
+}
+
+.chart-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.chart-zero {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-equity {
+  fill: none;
+  stroke: var(--ok);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-benchmark {
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-gap {
+  stroke: var(--alarm);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-range {
+  fill: var(--slab-hi);
+}
+
+.chart-level {
+  stroke: var(--line-soft);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-price {
+  fill: none;
+  stroke: var(--live);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-summary {
+  margin: 0.6rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+
+.kv-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem 1rem;
+  margin: 0.9rem 0 0;
+}
+
+.kv {
+  margin: 0;
+}
+
+.kv-label {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.kv-value {
+  margin: 0.1rem 0 0;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.disclaimer {
+  margin: 0.9rem 0 0;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--line-soft);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--text-dim);
+  white-space: pre-line;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.days-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+}
+
+.days-table th,
+.days-table td {
+  padding: 0.35rem 0.5rem;
+  text-align: right;
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+
+.days-table th[scope="col"] {
+  color: var(--text-faint);
+  font-weight: 600;
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.days-table th[scope="row"] {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.num-down {
+  color: var(--alarm);
+}
+
 .figure-down {
   color: var(--alarm);
 }
@@ -1154,8 +1308,22 @@ body {
     grid-template-columns: repeat(6, minmax(0, 1fr));
     grid-template-areas:
       "ladder ladder ladder result result result"
-      "ladder ladder ladder streams streams streams";
+      "ladder ladder ladder streams streams streams"
+      "equity equity equity price price price"
+      "days days days days days days";
     align-items: stretch;
+  }
+
+  .equity-card {
+    grid-area: equity;
+  }
+
+  .price-card {
+    grid-area: price;
+  }
+
+  .days-card {
+    grid-area: days;
   }
 
   /* Config is a working surface, not a dashboard: settings first at full

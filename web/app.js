@@ -22,20 +22,34 @@ const {
   configValueState,
   credentialRowPresentation,
   duration,
+  equityPresentation,
   mergeEvents,
   olderButtonState,
+  performancePresentation,
+  priceChartGeometry,
   resolveRoute,
+  seriesPath,
   stagedBanner,
   stagedBaselineValue,
 } = globalThis.SisyphusUiLogic;
 
 const $ = (id) => document.getElementById(id);
 
-/** The only DOM constructor in this file, and it cannot set markup. */
+/** The HTML constructor in this file, and it cannot set markup. */
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+/** The SVG constructor (23.4). Attributes come from numbers this page
+ *  computed and from fixed strings; nothing here parses markup either. */
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, className) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs ?? {})) node.setAttribute(key, String(value));
+  if (className) node.setAttribute("class", className);
   return node;
 }
 
@@ -209,26 +223,195 @@ function figure(label, value, tone, rank = "secondary") {
   return wrap;
 }
 
+let lastPerformance = null;
+
 function renderFigures(status) {
   const list = $("figures");
   clear(list);
   const perf = status.perf ?? {};
   const tone = (n) => (typeof n !== "number" || n === 0 ? "" : n > 0 ? "figure-up" : "figure-down");
-  list.appendChild(figure("Net today", money(perf.pnlToday), tone(perf.pnlToday), "earned"));
-  list.appendChild(figure("Unrealized", money(perf.unrealized), tone(perf.unrealized), "risk"));
+  const snap = lastPerformance;
+  if (snap && snap.headline) {
+    // 23.1: ONE honest headline — realized plus unrealized. "Grid profit"
+    // (realized only) is a component beneath it, never the headline.
+    const p = performancePresentation(snap);
+    list.appendChild(figure("Total PnL", p.totalPnl, p.totalTone ? `figure-${p.totalTone}` : "", "earned"));
+    list.appendChild(figure("Realized net", p.realized, tone(snap.headline.realizedNetQuote)));
+    list.appendChild(figure("Unrealized", p.unrealized, tone(snap.headline.unrealizedQuote), "risk"));
+    list.appendChild(
+      figure("Return on allocation", p.returnOnAllocation, tone(snap.headline.returnOnAllocationPct)),
+    );
+    list.appendChild(figure("Fees paid", p.fees, "", "holding"));
+    list.appendChild(figure("Running", p.running, ""));
+    list.appendChild(figure("Resting orders", p.resting, ""));
+    list.appendChild(figure("Cycles", p.cycles, ""));
+    list.appendChild(figure("Capture, 7d", p.capture7d, "", "risk"));
+    list.appendChild(
+      figure("Loss budget used", p.drawdownBudget, p.drawdownTone ? "figure-warn" : "", "risk"),
+    );
+    show($("figures-note"), false);
+  } else {
+    list.appendChild(figure("Net today", money(perf.pnlToday), tone(perf.pnlToday), "earned"));
+    list.appendChild(figure("Unrealized", money(perf.unrealized), tone(perf.unrealized), "risk"));
+    notice($("figures-note"), "Decision data is not ready yet — showing the live status figures only.");
+  }
   list.appendChild(
     figure("Loss budget", `${plain(perf.unrealizedLimit)}`, "" /* a limit is not a result */, "risk"),
   );
   list.appendChild(figure("Inventory", `${perf.inventoryBase ?? "—"}`, "", "holding"));
   if ((perf.unrepresentedBase ?? 0) > 0) {
     list.appendChild(
-      figure("Unprotected", `${perf.unrepresentedBase}`, "bad", "held base without a resting or pending SELL"),
+      figure(
+        "Unprotected",
+        `${perf.unrepresentedBase}`,
+        "bad",
+        "held base without a resting or pending SELL",
+      ),
     );
   }
   list.appendChild(figure("Banked", plain(perf.banked), "", "holding"));
-  list.appendChild(figure("Net all time", money(perf.pnlAll), tone(perf.pnlAll)));
-  list.appendChild(figure("Cycles today", perf.cyclesToday ?? "—"));
-  list.appendChild(figure("Cycles all time", perf.cyclesAll ?? "—"));
+  if (!(snap && snap.headline)) {
+    list.appendChild(figure("Net all time", money(perf.pnlAll), tone(perf.pnlAll)));
+    list.appendChild(figure("Cycles today", perf.cyclesToday ?? "—"));
+    list.appendChild(figure("Cycles all time", perf.cyclesAll ?? "—"));
+  }
+}
+
+// ---- Section 23: decision data --------------------------------------------
+
+const CHART_W = 320;
+const CHART_H = 120;
+
+function kv(list, label, value, className) {
+  const wrap = el("div", "kv");
+  wrap.appendChild(el("dt", "kv-label", label));
+  wrap.appendChild(el("dd", ["kv-value", className ?? ""].filter(Boolean).join(" "), value));
+  list.appendChild(wrap);
+}
+
+function renderEquity(snap) {
+  const equity = snap.equity ?? {};
+  const host = $("equity-chart");
+  clear(host);
+  const figures = $("equity-figures");
+  clear(figures);
+  const view = equityPresentation(equity);
+  const points = Array.isArray(equity.points) ? equity.points : [];
+  const values = points.map((p) => (typeof p.equityQuote === "number" ? p.equityQuote : null));
+  const bh = equity.buyAndHold?.ok ? equity.buyAndHold.points.map((p) => p.equityQuote) : [];
+  const all = [...values.filter((v) => v !== null), ...bh];
+  $("equity-meta").textContent =
+    points.length > 0 ? `${points[0].day} → ${points[points.length - 1].day}` : "";
+  if (all.length > 0) {
+    const range = { min: Math.min(0, ...all), max: Math.max(0, ...all) };
+    const canvas = svg(
+      "svg",
+      { viewBox: `0 0 ${CHART_W} ${CHART_H}`, preserveAspectRatio: "none" },
+      "chart-svg",
+    );
+    const zero = seriesPath([0, 0], CHART_W, CHART_H, 6, range);
+    canvas.appendChild(svg("path", { d: zero.d }, "chart-zero"));
+    if (bh.length > 0) {
+      canvas.appendChild(svg("path", { d: seriesPath(bh, CHART_W, CHART_H, 6, range).d }, "chart-benchmark"));
+    }
+    const bot = seriesPath(values, CHART_W, CHART_H, 6, range);
+    canvas.appendChild(svg("path", { d: bot.d }, "chart-equity"));
+    // A NULL day is a visible break, never a joined line (23.4).
+    for (const gap of bot.gaps) {
+      const x = 6 + (gap / Math.max(1, values.length - 1)) * (CHART_W - 12);
+      canvas.appendChild(
+        svg("line", { x1: x.toFixed(1), x2: x.toFixed(1), y1: 0, y2: CHART_H }, "chart-gap"),
+      );
+    }
+    host.appendChild(canvas);
+  }
+  const gapNote = equity.missingDays?.length
+    ? ` ${equity.missingDays.length} day(s) have no mark and break the line.`
+    : "";
+  $("equity-summary").textContent = view.ok
+    ? `Equity over ${points.length} day(s): window return ${view.windowReturn}; ` +
+      `max drawdown ${view.maxDrawdown}. Buy & hold ${view.buyAndHold}.${gapNote}`
+    : `Equity unavailable: ${view.reason ?? "unknown"}.${gapNote}`;
+  kv(figures, "Window return", view.windowReturn);
+  kv(figures, "Max drawdown (equity)", view.maxDrawdown);
+  kv(figures, "Buy & hold, same days", view.buyAndHold);
+  kv(figures, "Head to head", view.headToHead);
+  kv(figures, "Sharpe", view.sharpe);
+  kv(figures, "Sortino", view.sortino);
+  // 22.5 / 23.6: the disclaimer lives in the SAME card as the ratios, always.
+  $("equity-disclaimer").textContent = view.disclaimer;
+}
+
+function renderPriceChart(snap) {
+  const chart = snap.chart ?? {};
+  const host = $("price-chart");
+  clear(host);
+  const geo = priceChartGeometry(chart, CHART_W, CHART_H);
+  const closes = Array.isArray(chart.closes) ? chart.closes : [];
+  $("price-meta").textContent =
+    closes.length > 0 ? `${closes[0].day} → ${closes[closes.length - 1].day}` : "";
+  if (geo === null) {
+    $("price-summary").textContent = "No daily closes recorded yet.";
+    return;
+  }
+  const canvas = svg(
+    "svg",
+    { viewBox: `0 0 ${CHART_W} ${CHART_H}`, preserveAspectRatio: "none" },
+    "chart-svg",
+  );
+  if (geo.lowerY !== null && geo.upperY !== null) {
+    const top = Math.min(Number(geo.upperY), Number(geo.lowerY));
+    const height = Math.abs(Number(geo.lowerY) - Number(geo.upperY));
+    canvas.appendChild(
+      svg("rect", { x: 0, y: top.toFixed(1), width: CHART_W, height: height.toFixed(1) }, "chart-range"),
+    );
+  }
+  for (const y of geo.levelYs)
+    canvas.appendChild(svg("line", { x1: 0, x2: CHART_W, y1: y, y2: y }, "chart-level"));
+  canvas.appendChild(svg("path", { d: geo.path }, "chart-price"));
+  host.appendChild(canvas);
+  const levels = Array.isArray(chart.levels) ? chart.levels.length : 0;
+  $("price-summary").textContent =
+    `${closes.length} daily close(s) between ${geo.lo} and ${geo.hi}; ${levels} grid level(s) ` +
+    `from ${chart.lowerBound} to ${chart.upperBound}; ${geo.outOfRangeDays} close(s) outside the range.`;
+}
+
+function renderDays(snap) {
+  const body = $("days-body");
+  clear(body);
+  const days = Array.isArray(snap.days) ? snap.days : [];
+  show($("days-table"), days.length > 0);
+  show($("days-empty"), days.length === 0);
+  const pct = (n) => (typeof n === "number" ? `${n.toFixed(0)}%` : "—");
+  for (const d of [...days].reverse()) {
+    const tr = el("tr");
+    tr.appendChild(el("th", null, d.day)).setAttribute("scope", "row");
+    tr.appendChild(el("td", null, d.cycles));
+    tr.appendChild(
+      el("td", typeof d.netQuote === "number" && d.netQuote < 0 ? "num-down" : null, money(d.netQuote)),
+    );
+    tr.appendChild(el("td", null, typeof d.captureRatio === "number" ? d.captureRatio.toFixed(2) : "—"));
+    tr.appendChild(el("td", null, d.zigzagReversals));
+    tr.appendChild(el("td", null, pct(d.outOfRangePct)));
+    tr.appendChild(el("td", null, pct(d.gateRedPct)));
+    // A NULL mark is printed as unknown — the one thing it must never be is 0.
+    tr.appendChild(
+      el(
+        "td",
+        typeof d.inventoryMtmQuote === "number" && d.inventoryMtmQuote < 0 ? "num-down" : null,
+        typeof d.inventoryMtmQuote === "number" ? money(d.inventoryMtmQuote) : "unknown",
+      ),
+    );
+    tr.appendChild(el("td", null, typeof d.lastClose === "number" ? d.lastClose : "—"));
+    body.appendChild(tr);
+  }
+}
+
+function renderPerformance(snap) {
+  lastPerformance = snap;
+  renderEquity(snap);
+  renderPriceChart(snap);
+  renderDays(snap);
 }
 
 function renderFills(status) {
@@ -780,6 +963,17 @@ async function refresh() {
       const events = await api("/api/events?limit=20");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
       if (events.status === 200) renderEvents(events.body.events ?? []);
+      // 23.7: a persisted snapshot. 503 means the heartbeat has not built one
+      // yet; the Result card then says so rather than inventing figures.
+      const performance = await api("/api/performance");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
+      if (performance.status === 200) {
+        renderPerformance(performance.body);
+        renderFigures(status.body);
+      } else {
+        lastPerformance = null;
+        renderFigures(status.body);
+      }
     } else if (route === "config") {
       const config = await api("/api/config");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "config") return;

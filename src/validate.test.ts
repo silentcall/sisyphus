@@ -132,7 +132,10 @@ test("the validate script is offline: no .env, no signed calls", () => {
   }
 });
 
-test("no running-bot module imports the validation metrics (22.6)", () => {
+test("no running-bot module imports the validation metrics (22.6 / 23.7)", () => {
+  // performance.ts is the ONE sanctioned importer besides the CLI: it is
+  // offline work over persisted rows, run by the heartbeat, never by a
+  // request and never by a decision path.
   for (const file of [
     "src/engine.ts",
     "src/index.ts",
@@ -140,12 +143,14 @@ test("no running-bot module imports the validation metrics (22.6)", () => {
     "src/autopilot.ts",
     "src/webServer.ts",
   ]) {
-    assert.doesNotMatch(
-      readFileSync(file, "utf8"),
-      /from "\.\/validation\.js"/,
-      `${file} must not import the offline harness`,
-    );
+    const src = readFileSync(file, "utf8");
+    assert.doesNotMatch(src, /from "\.\/validation\.js"/, `${file} must not import the offline harness`);
   }
+  for (const file of ["src/engine.ts", "src/risk.ts", "src/autopilot.ts", "src/webServer.ts"]) {
+    const src = readFileSync(file, "utf8");
+    assert.doesNotMatch(src, /from "\.\/performance\.js"/, `${file} must not import the snapshot builder`);
+  }
+  assert.match(readFileSync("src/performance.ts", "utf8"), /from "\.\/validation\.js"/);
 });
 
 test("walk-forward ranks on equity, not on realized PnL", () => {

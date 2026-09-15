@@ -246,6 +246,9 @@ export interface WebServerDeps {
    * reads this prebuilt value and therefore cannot trigger SQLite history
    * scans. Omitted = the route 404s rather than existing half-wired. */
   reportSnapshot?: { current: { text: string; capturedAtMs: number } };
+  /** 23.7: prebuilt performance snapshot. The heartbeat owns the build; a
+   *  request reads the current value and nothing else. Omitted = 404. */
+  performanceSnapshot?: { current: unknown };
   /** Prebuilt persisted credential snapshot. snapshot() is pure projection;
    * only the verifier's background tick owns its signed REST method. */
   credentials?: Pick<CredentialRestrictionVerifier, "snapshot">;
@@ -445,6 +448,13 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     if (method !== "GET") return errorResponse(405, "method not allowed");
     if (deps.reportSnapshot === undefined) return errorResponse(404, "not found");
     return json(200, deps.reportSnapshot.current);
+  }
+
+  if (path === "/api/performance") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.performanceSnapshot === undefined) return errorResponse(404, "not found");
+    if (deps.performanceSnapshot.current === null) return errorResponse(503, "not ready");
+    return json(200, deps.performanceSnapshot.current);
   }
 
   if (path === "/api/credentials") {

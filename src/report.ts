@@ -314,6 +314,12 @@ export interface BuildDailyStatsOptions {
   klinesFor?: (symbol: string, dayStartMs: number, dayEndMs: number) => Promise<DayKline[]>;
   /** Explicit window start (backtests know theirs; default = first DB activity). */
   firstActivityMs?: number;
+  /** 23.3: decide whether a computed day may overwrite what is persisted.
+   *  `coverage` is observed klines ÷ elapsed minutes of that day. The in-
+   *  process ledger uses this so a restart's hour of candles never replaces
+   *  a row built from the whole day. Default: always persist (REST paths
+   *  fetch complete history). */
+  shouldPersist?: (day: string, coverage: number) => boolean;
 }
 
 /** Compute, persist, and return the last `maxDays` UTC days of stats. Kline
@@ -372,7 +378,18 @@ export async function buildDailyStats(
     });
     const generation = dayCycles.at(-1)?.generation ?? currentGen;
     const day = new Date(dayStart).toISOString().slice(0, 10);
-    store.upsertDailyStats({ day, generation, source, symbol: config.symbol, stats, now: nowMs });
+    const klineCoverage = Math.min(1, klines.length / Math.max(1, (dayEnd - dayStart) / 60_000));
+    if (opts.shouldPersist === undefined || opts.shouldPersist(day, klineCoverage)) {
+      store.upsertDailyStats({
+        day,
+        generation,
+        source,
+        symbol: config.symbol,
+        stats,
+        klineCoverage,
+        now: nowMs,
+      });
+    }
     rows.push({ day, generation, stats });
   }
   return rows;

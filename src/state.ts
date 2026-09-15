@@ -243,6 +243,29 @@ export type PendingPairInput = Omit<
   replacementClientOrderId?: string | null;
 };
 
+/** A persisted daily_stats row (12.1, 22.1, 23.3). Nullable fields are
+ *  genuinely unknown for that day and must never be read as zero. */
+export interface DailyStatsRow {
+  day: string;
+  generation: number;
+  source: string;
+  symbol: string;
+  cycles: number;
+  grossQuote: number;
+  feeQuote: number;
+  netQuote: number;
+  gateRedPct: number;
+  outOfRangePct: number;
+  inventoryPctTW: number;
+  inventoryDrawdownQuote: number;
+  zigzagReversals: number;
+  captureRatio: number | null;
+  inventoryMtmQuote: number | null;
+  lastClose: number | null;
+  klineCoverage: number | null;
+  computedAt: number;
+}
+
 export interface CycleRow {
   id: number;
   symbol: string;
@@ -686,6 +709,12 @@ CREATE TABLE IF NOT EXISTS daily_stats (
   -- validation harness as "cannot compute", never as zero (which would claim
   -- the bot was flat on precisely the days we have no data for).
   inventoryMtmQuote      REAL,
+  -- 23.3: the day's closing price, so charts read the ledger, not klines.
+  lastClose              REAL,
+  -- 23.3: observed klines / elapsed minutes when the row was computed. The
+  -- in-process ledger never lets a lower-coverage pass overwrite a higher one,
+  -- so a restart's hour of candles cannot rewrite a whole day's capture ratio.
+  klineCoverage          REAL,
   computedAt             INTEGER NOT NULL,
   PRIMARY KEY (day, generation, source)
 );
@@ -930,6 +959,12 @@ export class GridStore {
       // No DEFAULT: existing rows must stay NULL. A default of 0 here would
       // silently fabricate a flat inventory for every pre-migration day (22.1).
       this.#db.exec(`ALTER TABLE daily_stats ADD COLUMN inventoryMtmQuote REAL`);
+    }
+    if (!dailyStatsCols.some((c) => c.name === "lastClose")) {
+      this.#db.exec(`ALTER TABLE daily_stats ADD COLUMN lastClose REAL`);
+    }
+    if (!dailyStatsCols.some((c) => c.name === "klineCoverage")) {
+      this.#db.exec(`ALTER TABLE daily_stats ADD COLUMN klineCoverage REAL`);
     }
     const bankCols = this.#db.prepare(`PRAGMA table_info(bank)`).all() as { name: string }[];
     if (!bankCols.some((c) => c.name === "environment")) {
@@ -2474,7 +2509,9 @@ export class GridStore {
       zigzagReversals: number;
       captureRatio: number | null;
       inventoryMtmQuote?: number | null;
+      lastClose?: number | null;
     };
+    klineCoverage?: number | null;
     now?: number;
   }): void {
     const s = r.stats;
@@ -2482,8 +2519,9 @@ export class GridStore {
       .prepare(
         `INSERT INTO daily_stats (day, generation, source, symbol, cycles, grossQuote, feeQuote, netQuote,
            medianCycleMin, medianFillLatencyMin, gateRedPct, outOfRangePct, inventoryPctTW,
-           inventoryDrawdownQuote, zigzagReversals, captureRatio, inventoryMtmQuote, computedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           inventoryDrawdownQuote, zigzagReversals, captureRatio, inventoryMtmQuote, lastClose,
+           klineCoverage, computedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (day, generation, source) DO UPDATE SET
            symbol = excluded.symbol, cycles = excluded.cycles, grossQuote = excluded.grossQuote,
            feeQuote = excluded.feeQuote, netQuote = excluded.netQuote,
@@ -2491,7 +2529,8 @@ export class GridStore {
            gateRedPct = excluded.gateRedPct, outOfRangePct = excluded.outOfRangePct,
            inventoryPctTW = excluded.inventoryPctTW, inventoryDrawdownQuote = excluded.inventoryDrawdownQuote,
            zigzagReversals = excluded.zigzagReversals, captureRatio = excluded.captureRatio,
-           inventoryMtmQuote = excluded.inventoryMtmQuote,
+           inventoryMtmQuote = excluded.inventoryMtmQuote, lastClose = excluded.lastClose,
+           klineCoverage = excluded.klineCoverage,
            computedAt = excluded.computedAt`,
       )
       .run(
@@ -2512,8 +2551,47 @@ export class GridStore {
         s.zigzagReversals,
         s.captureRatio,
         s.inventoryMtmQuote ?? null,
+        s.lastClose ?? null,
+        r.klineCoverage ?? null,
         r.now ?? Date.now(),
       );
+  }
+
+  /** Highest recorded kline coverage for a day across generations, null when
+   *  the day has no row or its rows predate the column. */
+  dailyStatsCoverage(day: string, source: string, symbol: string): number | null {
+    const r = this.#db
+      .prepare(
+        `SELECT MAX(klineCoverage) AS coverage FROM daily_stats WHERE day = ? AND source = ? AND symbol = ?`,
+      )
+      .get(day, source, symbol) as { coverage: number | null };
+    return r.coverage;
+  }
+
+  /** Typed daily_stats rows for one symbol and source, newest LAST, capped.
+   *  The web performance snapshot (23.7) reads these; it never computes. */
+  dailyStatsRows(scope: { symbol: string; source: string; limit: number }): DailyStatsRow[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT day, generation, source, symbol, cycles, grossQuote, feeQuote, netQuote, gateRedPct,
+                outOfRangePct, inventoryPctTW, inventoryDrawdownQuote, zigzagReversals, captureRatio,
+                inventoryMtmQuote, lastClose, klineCoverage, computedAt
+         FROM daily_stats WHERE symbol = ? AND source = ? ORDER BY day DESC, generation DESC LIMIT ?`,
+      )
+      .all(scope.symbol, scope.source, scope.limit) as DailyStatsRow[];
+    return rows.reverse();
+  }
+
+  /** One SQL aggregate of recorded fees (23.7): never a scan of every cycle
+   *  row on a 30-second heartbeat. Unvalued cycles carry no valued fee. */
+  feeTotals(sinceMs: number, scope: CycleScope = {}): { feeQuote: number; cycles: number } {
+    const { clause, params } = cycleScopeSql(scope, true);
+    return this.#db
+      .prepare(
+        `SELECT COALESCE(SUM(feeQuote), 0) AS feeQuote, COUNT(*) AS cycles
+         FROM cycles WHERE closedAt >= ? AND unvalued = 0${clause}`,
+      )
+      .get(sinceMs, ...params) as { feeQuote: number; cycles: number };
   }
 
   /** 22.3: record the market price a generation armed at. Written once and

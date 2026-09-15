@@ -73,6 +73,10 @@ export interface DailyStats {
    *  the drawdown lives in unsold inventory. `null` means "cannot compute"
    *  (no klines to mark against); it must never be read as "flat". */
   inventoryMtmQuote: number | null;
+  /** The day's closing price (last kline close), null with no klines. Stored
+   *  so the buy-and-hold and price charts read the ledger (23.3) instead of
+   *  refetching klines. */
+  lastClose: number | null;
   zigzagReversals: number;
   /** cycles / Z; null when the market offered no reversals to catch. */
   captureRatio: number | null;
@@ -182,6 +186,7 @@ export function computeDailyStats(i: DailyStatsInputs): DailyStats {
     inventoryPctTW,
     inventoryDrawdownQuote: worstMtm,
     inventoryMtmQuote,
+    lastClose: lastClose !== undefined && lastClose > 0 ? lastClose : null,
     zigzagReversals: z,
     captureRatio: z > 0 ? dayCycles.length / z : null,
   };

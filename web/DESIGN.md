@@ -148,3 +148,26 @@ placement, not information architecture. CSS cannot create a genuinely
 different reading order without duplicated DOM or layout JavaScript; neither
 is used. Keyboard and screen-reader traversal therefore retain the single
 mobile-first source order on every viewport.
+
+## Decision data (Section 23)
+
+Three cards join the Overview below the streams: Equity, Price and grid, and
+Days. Every value on them is a measured result from a persisted snapshot the
+heartbeat built; nothing is annualized, projected, or computed on request.
+The Result card's headline is Total PnL (realized + unrealized) — the
+industry's "grid profit" is a component beneath it, never the headline.
+
+Charts are inline SVG built with `createElementNS`, `viewBox` 320×120 and
+`preserveAspectRatio: none`, so they scale with the card and the strokes
+stay crisp via `vector-effect: non-scaling-stroke`. Equity is `--ok`, the
+buy-and-hold benchmark is a dashed `--text-faint` line, the zero line is a
+dashed `--line`, and a day with no mark is a dashed `--alarm` vertical: a
+break, never an interpolation. Price is `--live` over `--slab-hi` shading
+for the configured range with `--line-soft` rules at every grid level. Each
+chart has `role="img"` and is described by a sentence beneath it that
+carries the same facts in words.
+
+Sharpe and Sortino print with their `n` or with the server's refusal text,
+and the disclaimer sits in the same card, always. A loss-budget reading at
+or above 60% turns `--sell` (18.3's de-risking threshold), which clears 6.8:1
+on `--slab`.

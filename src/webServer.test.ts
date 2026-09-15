@@ -1214,3 +1214,45 @@ test("the static page is served, and it is the only thing served unauthenticated
     d.store.close();
   }
 });
+
+test("23.7: /api/performance serves only the prebuilt snapshot, behind the gate", async () => {
+  const bare = deps();
+  try {
+    const cookie = await directCookie(bare);
+    assert.equal((await handleRequest(bare, directGet("/api/performance", cookie))).status, 404);
+  } finally {
+    bare.store.close();
+  }
+
+  let builds = 0;
+  const performanceSnapshot: { current: unknown } = { current: null };
+  const d = deps({ performanceSnapshot });
+  try {
+    assert.equal((await handleRequest(d, directGet("/api/performance", ""))).status, 401);
+    const cookie = await directCookie(d);
+    assert.equal(
+      (await handleRequest(d, directGet("/api/performance", cookie))).status,
+      503,
+      "before the first heartbeat there is nothing to serve, and nothing is computed to fill the gap",
+    );
+    const post = directGet("/api/performance", cookie);
+    post.method = "POST";
+    assert.equal((await handleRequest(d, post)).status, 405);
+
+    // The heartbeat sets the value; requests only read it.
+    Object.defineProperty(performanceSnapshot, "current", {
+      get: () => ({ capturedAtMs: 7, headline: { totalPnlQuote: 1 } }),
+      set: () => {
+        builds += 1;
+      },
+      configurable: true,
+    });
+    const res = await handleRequest(d, directGet("/api/performance", cookie));
+    assert.equal(res.status, 200);
+    assert.deepEqual(responseJson(res), { capturedAtMs: 7, headline: { totalPnlQuote: 1 } });
+    await handleRequest(d, directGet("/api/performance", cookie));
+    assert.equal(builds, 0, "a request never assigns or rebuilds the snapshot");
+  } finally {
+    d.store.close();
+  }
+});
