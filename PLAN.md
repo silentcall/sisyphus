@@ -1171,3 +1171,24 @@ Still true: nothing has run in a browser or against a populated ledger.
    orders. Fixed to `nowFn()`.
 
 Every finding has a regression test. 855 tests.
+
+## Known-latent, found 2026-09-15 while running the gates — NOT fixed
+
+**`chaos: kill at random points x10` is intermittent, and pre-dates this
+session.** Measured: 2 of 8 runs fail at `74a0d2e` (the session's starting
+commit), 1 of 5 at `371e897`. The kill point is `Math.random()` ms, so the
+suite is timing-dependent by design. The failing run's reconcile report:
+
+    INVENTORY DISCREPANCY: g1_S_L1_…: protective SELL disappeared with
+    0.00008 base remaining and no source BUY identity; refusing to invent
+    an obligation
+
+That is reconcile choosing the SAFE branch (refuse, never invent), which is
+correct behaviour — but the test asserts a clean reconcile at every kill
+point, so either (a) there is a real kill window in which a protective
+SELL's link to its BUY is lost before the obligation is durable (a money-path
+seam bug in 1.1's spirit), or (b) the simulated exchange in `chaos.test.ts`
+drops the pair link in a way the real exchange cannot. Not investigated:
+touching reconcile needs its own diff, its own review, and a deterministic
+reproduction (fix the seed AND the kill offset from the failing run) first.
+Filed here so it is not mistaken for a regression from Sections 22/23.
