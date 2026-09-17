@@ -24,6 +24,7 @@ const {
   drawdownSpan,
   duration,
   equityPresentation,
+  isolatedPoints,
   mergeEvents,
   olderButtonState,
   performancePresentation,
@@ -324,6 +325,9 @@ function renderEquity(snap) {
     }
     const bot = seriesPath(values, CHART_W, CHART_H, 6, range);
     canvas.appendChild(svg("path", { d: bot.d }, "chart-equity"));
+    for (const point of isolatedPoints(bot.d)) {
+      canvas.appendChild(svg("circle", { cx: point.x, cy: point.y, r: 3 }, "chart-equity-point"));
+    }
     // A NULL day is a visible break, never a joined line (23.4).
     for (const gap of bot.gaps) {
       const x = 6 + (gap / Math.max(1, values.length - 1)) * (CHART_W - 12);
@@ -377,6 +381,9 @@ function renderPriceChart(snap) {
   for (const y of geo.levelYs)
     canvas.appendChild(svg("line", { x1: 0, x2: CHART_W, y1: y, y2: y }, "chart-level"));
   canvas.appendChild(svg("path", { d: geo.path }, "chart-price"));
+  for (const point of isolatedPoints(geo.path)) {
+    canvas.appendChild(svg("circle", { cx: point.x, cy: point.y, r: 3 }, "chart-price-point"));
+  }
   for (const f of geo.fills) {
     canvas.appendChild(
       svg("circle", { cx: f.x, cy: f.y, r: 2.5 }, f.side === "SELL" ? "chart-fill-sell" : "chart-fill-buy"),

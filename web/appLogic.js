@@ -223,6 +223,21 @@
     return { d, min, max, gaps };
   }
 
+  /** Points a stroke cannot show: a segment that is a single "Mx y" with no
+   *  following "L". That is every series with one value (a ledger's first
+   *  day) and any value isolated between two NULL days. Without a mark the
+   *  chart reads as empty when it is not. */
+  function isolatedPoints(d) {
+    const points = [];
+    const segments = String(d).split("M").slice(1);
+    for (const segment of segments) {
+      if (segment.includes("L")) continue;
+      const [x, y] = segment.trim().split(" ").map(Number);
+      if (Number.isFinite(x) && Number.isFinite(y)) points.push({ x: x.toFixed(1), y: y.toFixed(1) });
+    }
+    return points;
+  }
+
   /** Geometry for the price-with-grid chart (23.4). Levels outside the close
    *  range widen the y-range so the whole ladder is visible. */
   function priceChartGeometry(chart, width, height, pad = 6) {
@@ -323,6 +338,7 @@
     ratioText,
     resolveRoute,
     seriesPath,
+    isolatedPoints,
     stagedBanner,
     stagedBaselineValue,
   });

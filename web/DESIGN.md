@@ -1,5 +1,29 @@
 # Sisyphus control panel design
 
+## 2026-09-17 first real render — what it showed and what changed
+
+The page was rendered for the first time on 2026-09-17: the real server and
+page, fed from a copy of the canary ledger, screenshotted by headless Chrome
+at 1440 wide. It showed four defects no test could see:
+
+- The kill switch was a full-width Safety card, the loudest thing after the
+  price, reading as an alarm while nothing was wrong. It now sits in the
+  masthead beside Sign out, still outside every routed panel, still routed
+  through the server's confirmation; the phase note stays global.
+- `.figure-risk .figure-value` outranked the tone classes, so an unrealized
+  gain rendered grey and a loss-budget warning could never show its colour.
+- Result figures were set at 9rem columns and 1.2rem, so compound values
+  broke every few words. Now 11.5rem columns, 1.05rem, balanced wrapping; the
+  ladder and the Result card both fit the first 900px.
+- A series with one value (a ledger's first day) is a lone `M x y`, which a
+  stroke cannot draw, so both charts looked empty. Lone values are now dots.
+
+Two things that looked wrong were not: the charts are sparse because the
+canary ledger is one day old, and an apparent overflow at phone width was
+Chrome refusing a window narrower than about 485px. Total PnL appears in both
+the masthead and the Result card because 23.1 and the 2026-09-15 reshape each
+require it; removing either needs a spec decision.
+
 ## 2026-09-17 colour axes — one meaning per hue
 
 The 2026-09-15 palette gave three tokens two jobs each. Gold meant profit and

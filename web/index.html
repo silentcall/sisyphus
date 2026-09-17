@@ -43,7 +43,18 @@
             <span id="mode" class="mode">…</span>
             <span id="symbol" class="ident-symbol">…</span>
           </div>
-          <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
+          <!-- The kill switch lives in the masthead: outside every routed panel,
+               reachable from Overview, Config and Logs, but no longer a full-width
+               card that reads as an alarm while nothing is wrong. It still routes
+               through the server's confirmation. -->
+          <div class="masthead-actions">
+            <button id="kill" class="button button-alarm button-compact" type="button"
+              aria-describedby="kill-note">Halt and cancel all orders</button>
+            <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
+          </div>
+          <p id="kill-note" class="visually-hidden">
+            Halting stays available during every lifecycle phase and cancels resting orders.
+          </p>
         </div>
         <div class="readout">
           <div class="readout-market">
@@ -89,18 +100,9 @@
         >
       </nav>
 
-      <!-- Safety controls stay outside routed panels so an incident can be
-           halted from Overview, Config, or Logs. -->
-      <section class="card controls" aria-labelledby="safety-title">
-        <h2 id="safety-title" class="section-title">Safety</h2>
-        <p id="phase-note" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
-        <div class="control-row">
-          <button id="kill" class="button button-alarm" type="button">Halt and cancel all orders</button>
-        </div>
-        <p class="control-note">
-          Halting stays available during every lifecycle phase and cancels resting orders.
-        </p>
-      </section>
+      <!-- Lifecycle phase status is global, before the routed panels, and shown
+           only while a transition is in flight. -->
+      <p id="phase-note" class="notice notice-warn phase-note" role="status" aria-live="polite" hidden></p>
 
       <section id="overview-panel" class="route-panel overview-panel" aria-label="Overview">
         <!-- The signature element: a depth ladder. Buys rest below the price and

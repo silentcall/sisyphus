@@ -903,3 +903,36 @@ test("2026-09-15 reshape: the masthead carries total PnL beside the price, and n
   );
   assert.match(css, /--radius-panel: 14px/);
 });
+
+// ---- 2026-09-17 layout, from the first real render --------------------------
+
+test("2026-09-17: the halt switch sits in the masthead, not in a full-width card above Overview", () => {
+  const masthead = html.slice(html.indexOf('<header class="masthead"'), html.indexOf("</header>"));
+  assert.ok(masthead.includes('id="kill"'), "the kill switch is in the masthead");
+  assert.match(masthead, /id="kill"[^>]*aria-describedby="kill-note"/, "its consequence is still announced");
+  assert.ok(html.includes('id="kill-note"'));
+  assert.doesNotMatch(html, /id="safety-title"/, "the full-width Safety card is gone");
+});
+
+test("2026-09-17: a risk figure's gain, loss or warning tone is never overridden to grey", () => {
+  // The old `.figure-risk .figure-value` outranked `.figure-up/.figure-down/
+  // .figure-warn`: a loss-budget warning could never appear.
+  assert.doesNotMatch(css, /\.figure-risk \.figure-value \{/);
+  assert.match(css, /\.figure-risk \.figure-value:not\(\.figure-up\):not\(\.figure-down\):not\(\.figure-warn\)/);
+});
+
+test("2026-09-17: a lone chart value is drawn as a point instead of an invisible stroke", () => {
+  const raw = browserLogic() as unknown as {
+    isolatedPoints: (d: string) => { x: string; y: string }[];
+  };
+  // The logic runs in its own script context; compare plain data, not prototypes.
+  const logic = {
+    isolatedPoints: (d: string) => JSON.parse(JSON.stringify(raw.isolatedPoints(d))) as unknown,
+  };
+  assert.deepEqual(logic.isolatedPoints("M314.0 49.9"), [{ x: "314.0", y: "49.9" }]);
+  assert.deepEqual(logic.isolatedPoints("M6.0 1.0L7.0 2.0"), []);
+  assert.deepEqual(logic.isolatedPoints("M1.0 2.0L3.0 4.0M5.0 6.0"), [{ x: "5.0", y: "6.0" }]);
+  assert.deepEqual(logic.isolatedPoints(""), []);
+  assert.match(jsCode, /isolatedPoints\(bot\.d\)/);
+  assert.match(jsCode, /isolatedPoints\(geo\.path\)/);
+});
