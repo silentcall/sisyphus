@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,7 @@ import {
   inventoryQtyFromOpenSells,
   planFromScan,
   rerangeFromScan,
+  rotateRefusalInShadow,
   disposeInventoryCore,
   DisposalPartial,
   WouldMatchDisposal,
@@ -969,4 +970,17 @@ test("planFromScan: picks best eligible, honors --to, rejects stale scans", () =
   assert.throws(() => planFromScan(rows, cfg, now, "PEPEUSDT"), /not an eligible/);
   assert.throws(() => planFromScan(rows, cfg, now + 7 * HOUR, null), /run npm run scan/);
   assert.throws(() => planFromScan([], cfg, now, null), /no scan snapshot/);
+});
+
+test("the rotate CLI refuses in shadow mode before loading a key or resuming a plan, as the engine does", () => {
+  assert.equal(rotateRefusalInShadow({ shadowMode: false }), null);
+  assert.match(rotateRefusalInShadow({ shadowMode: true }) ?? "", /shadow mode cannot rotate/);
+  const src = readFileSync("src/rotate.ts", "utf8");
+  const main = src.slice(src.indexOf("async function main(): Promise<void> {"));
+  const refuseAt = main.indexOf("rotateRefusalInShadow(config)");
+  assert.ok(refuseAt !== -1, "main checks shadow mode");
+  for (const later of ["loadCredentials(", "acquireDatabaseLock(", "readRotation(store)"]) {
+    const at = main.indexOf(later);
+    assert.ok(at !== -1 && refuseAt < at, `the refusal precedes ${later}`);
+  }
 });

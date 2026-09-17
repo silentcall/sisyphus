@@ -843,6 +843,20 @@ export function makeRotateDeps(opts: {
   };
 }
 
+/**
+ * Shadow mode places no orders, so there is nothing for a rotation to move —
+ * and flatten is cancel-all on whatever key is loaded. The engine's own manual
+ * path (prepareManualRotation in index.ts) already refuses with this reason;
+ * the CLI must agree, including when RESUMING a persisted plan. runFlatten
+ * separately refuses under the paper pin, but a config with shadowMode: true
+ * and no pin would otherwise reach real cancel-all. Checked before any key is
+ * loaded and before any plan is read.
+ */
+export function rotateRefusalInShadow(config: Pick<GridBotConfig, "shadowMode">): string | null {
+  if (!config.shadowMode) return null;
+  return "rotate refused: shadow mode cannot rotate — shadow mode has no real orders, and cancel-all would reach whatever orders this key can see.";
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const dispose = args.includes("--dispose");
@@ -853,6 +867,12 @@ async function main(): Promise<void> {
     throw new Error("--rerange keeps the current symbol; it cannot be combined with --to");
 
   const config = loadConfigFile();
+  const shadowRefusal = rotateRefusalInShadow(config);
+  if (shadowRefusal !== null) {
+    console.error(shadowRefusal);
+    process.exitCode = 2;
+    return;
+  }
   const dbPath = ledgerDatabasePath(config);
   const lock = acquireDatabaseLock(dbPath);
   const creds = loadCredentials({ telegramEnabled: false });
