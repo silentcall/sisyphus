@@ -9,6 +9,7 @@ import {
   ConfirmStore,
   runControlAction,
   chosenBounds,
+  pendingSavedChanges,
   resetScreeningCooldown,
   resetBacktestCooldown,
   validateConfigPatch,
@@ -981,4 +982,23 @@ test("24.3c: apply keeps every config guard — invalid, no-op, mid-transition a
   assert.match(JSON.stringify(geo.body["errors"]), /cannot be staged while any sell orders are still resting/);
   assert.equal(resting.written.length, 0);
   store.close();
+});
+
+
+// ---- batch review 2026-09-17: what a restart ALSO does ------------------------
+
+test("review: Save and restart states that a halted engine resumes trading, as Restart does", async () => {
+  const h = harness();
+  const first = await runControlAction(h.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  assert.ok((first.body["summary"] as string[]).includes("if the engine is halted, restarting resumes trading"));
+  h.store.close();
+});
+
+test("review: saved-but-not-running settings are listed, the range excluded; an unreadable save says so", () => {
+  const running = buildConfig({ ...BASE_RAW });
+  const staged = { state: "known" as const, capturedAtMs: 1, config: buildConfig({ ...BASE_RAW, numGrids: 8, upperBound: 8.7 }) };
+  assert.deepEqual(pendingSavedChanges(running, staged, ["lowerBound", "upperBound"]), ["numGrids 10 -> 8"]);
+  assert.deepEqual(pendingSavedChanges(running, staged), ["upperBound 8.673 -> 8.7", "numGrids 10 -> 8"]);
+  assert.deepEqual(pendingSavedChanges(running, { state: "known", capturedAtMs: 1, config: running }), []);
+  assert.equal(pendingSavedChanges(running, { state: "unknown" }), null);
 });

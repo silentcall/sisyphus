@@ -954,6 +954,9 @@ function settingsUnsaved() {
 // 24.3b: the running range, to enable "Apply this range now" only when the
 // typed range differs from what the engine is trading.
 let runningRange = null;
+// Saved-but-not-running settings other than the range; a re-range's restart
+// loads the saved file, so they take effect with it.
+let pendingOtherSaved = [];
 
 function applyRangeGate() {
   const button = $("apply-range");
@@ -970,7 +973,12 @@ function applyRangeGate() {
     (name) => String(form.elements[name]?.value ?? "").trim() !== String(configFullLoaded[name] ?? "").trim(),
   );
   note.className = "control-note";
-  if (differs && others) {
+  if (differs && pendingOtherSaved.length > 0) {
+    notice(
+      note,
+      `Saved changes that are not running yet also take effect when this range is applied: ${pendingOtherSaved.join(", ")}.`,
+    );
+  } else if (differs && others) {
     notice(note, "Apply this range now moves only the range. Grids, amount per order and budget still need Save and Restart.");
   } else if (differs) {
     notice(note, "Apply this range now cancels the resting orders first, so it works even while sells are resting.");
@@ -1046,6 +1054,9 @@ function renderConfig(payload) {
   }
   // The server's reason a grid change cannot be saved right now. It is the
   // most important sentence in the panel when present, so it is a warning.
+  pendingOtherSaved = (Array.isArray(payload.staged?.differentKeys) ? payload.staged.differentKeys : []).filter(
+    (key) => key !== "lowerBound" && key !== "upperBound" && Object.hasOwn(CONFIG_STATE_IDS, key),
+  );
   notice($("geometry-refusal"), payload.geometry?.refusal ? payload.geometry.refusal : null);
   $("geometry-refusal").className = "notice notice-warn";
   $("geometry-restart-summary").textContent = payload.geometry?.restartSummary ?? "";

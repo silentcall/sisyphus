@@ -51,6 +51,28 @@ export const CONFIG_EDITABLE_KEYS = Object.freeze([
 export type EditableKey = (typeof CONFIG_EDITABLE_KEYS)[number];
 
 /**
+ * Review 2026-09-17: settings saved but not yet running, as "key running ->
+ * saved" lines, excluding `exclude`. A restart of any kind loads the saved
+ * file, so these take effect too and a confirmation must say so. null when
+ * the saved file's state is unknown or invalid.
+ */
+export function pendingSavedChanges(
+  running: Pick<GridBotConfig, EditableKey>,
+  staged: StagedConfigSnapshot,
+  exclude: readonly EditableKey[] = [],
+): string[] | null {
+  if (staged.state !== "known") return null;
+  const lines: string[] = [];
+  for (const key of CONFIG_EDITABLE_KEYS) {
+    if (exclude.includes(key)) continue;
+    if (JSON.stringify(running[key]) !== JSON.stringify(staged.config[key])) {
+      lines.push(`${key} ${JSON.stringify(running[key])} -> ${JSON.stringify(staged.config[key])}`);
+    }
+  }
+  return lines;
+}
+
+/**
  * Keys that get a specific refusal rather than a generic one, because someone
  * WILL try them and the reason matters.
  *
@@ -645,6 +667,7 @@ export async function runControlAction(
               ...patchResult.changes,
               // 24.3c: the same restart consequences the Restart action states.
               "then restarts the engine now so the change takes effect",
+              "if the engine is halted, restarting resumes trading",
               "resting orders are LEFT on the exchange and reconciled on the way back up",
               "if the new config cannot start, the supervisor keeps retrying it — check the logs",
             ]

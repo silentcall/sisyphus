@@ -55,6 +55,7 @@ import { synchronizeControlToken, validateControlToken, WebAuth } from "./webAut
 import {
   ActionLimiter,
   ConfirmStore,
+  pendingSavedChanges,
   type StagedConfigSnapshot,
   type RotationRefusalReason,
   type RotationRequestResult,
@@ -1461,7 +1462,21 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         // 24.3a: the plan, with the same checks requestRotation runs, shown
         // before any confirmation token exists. The fingerprint binds the token
         // to these bounds and this scan; a newer scan invalidates it.
+        // Review 2026-09-17: what the restart at the end of a re-range ALSO does.
+        // It resumes a halted engine, and it loads the saved file, so saved
+        // settings that are not running yet take effect with it.
         previewRerange: (bounds) => {
+          const rerangeRestartConsequences = (): string[] => {
+            const lines: string[] = [];
+            if (engine.halted) lines.push("the bot is HALTED now, and this re-range restarts it trading");
+            const pending = pendingSavedChanges(config, stagedConfigSnapshot, ["lowerBound", "upperBound"]);
+            if (pending === null) {
+              lines.push("the saved config could not be read, and the restart loads whatever is saved");
+            } else if (pending.length > 0) {
+              lines.push(`also takes effect, because it is saved but not running yet: ${pending.join(", ")}`);
+            }
+            return lines;
+          };
           if (transitions.phase !== "running") return { ok: false, reason: "a transition is already in flight" };
           const cost = risk.unrealized(0).costQuote;
           const cap = config.maxRotateInventoryQuote;
@@ -1490,14 +1505,17 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           const buys = open.filter((o) => o.side === "BUY").length;
           const minutes = Math.max(0, Math.round((nowMs - plan.scanTs) / 60_000));
           const age = minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+          const consequences = rerangeRestartConsequences();
           return {
             ok: true,
             // A chosen range is fixed by the request itself; a scan range is
-            // bound to the scan it came from.
+            // bound to the scan it came from. The restart's side effects (a
+            // halted resume, saved settings taking effect) are bound too, so a
+            // save or halt between preview and confirm invalidates the token.
             fingerprint:
-              bounds !== undefined
+              (bounds !== undefined
                 ? `${plan.lowerBound}|${plan.upperBound}|chosen`
-                : `${plan.lowerBound}|${plan.upperBound}|${plan.scanTs}`,
+                : `${plan.lowerBound}|${plan.upperBound}|${plan.scanTs}`) + `|${consequences.join("|")}`,
             summary: [
               `re-range ${config.symbol} from ${config.lowerBound} to ${config.upperBound}, ` +
                 `onto ${plan.lowerBound} to ${plan.upperBound} ` +
@@ -1506,6 +1524,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
               `held coin costing ${cost.toFixed(2)} is not sold: it stays in the account outside the new grid ` +
                 `(a re-range allows up to ${cap})`,
               "then restarts on the new grid and places the buys below the price by itself",
+              ...consequences,
             ],
           };
         },

@@ -1323,3 +1323,16 @@ test("24.3d: stopping offers keep-orders or cancel-and-halt; the cancel choice i
   const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
   assert.ok(globalArea.includes('id="kill"'), "the masthead Halt stays");
 });
+
+
+test("review: a re-range plan states a halted resume and pending saved settings; the page note names them", () => {
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const preview = index.slice(index.indexOf("previewRerange: (bounds) => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
+  assert.match(preview, /if \(engine\.halted\) lines\.push\("the bot is HALTED now, and this re-range restarts it trading"\)/);
+  assert.match(preview, /pendingSavedChanges\(config, stagedConfigSnapshot, \["lowerBound", "upperBound"\]\)/);
+  assert.match(preview, /also takes effect, because it is saved but not running yet/);
+  assert.match(preview, /\.\.\.consequences,/, "the lines reach the summary");
+  assert.match(preview, /\+ `\|\$\{consequences\.join\("\|"\)\}`/, "and bind the token, so a save or halt before confirm invalidates it");
+  assert.match(jsCode, /Saved changes that are not running yet also take effect when this range is applied/);
+  assert.match(jsCode, /pendingOtherSaved = \(Array\.isArray\(payload\.staged\?\.differentKeys\)/);
+});
