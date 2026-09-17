@@ -1,5 +1,16 @@
 # Sisyphus control panel design
 
+## 2026-09-17 Section 24 stage 2 — set up like a mature bot
+
+Grid settings gained two buttons. "Use suggested range" fills the range from
+the latest saved scan for the running symbol, names the scan's age, refuses a
+stale or missing row, and never saves. "Backtest these settings on the last 7
+days" starts a background replay and shows completed grids, net after fees,
+fees, worst drop on held coin, time outside the range and time buying was
+paused, always with the optimistic-fills caveat beneath and in the form's own
+words. Both were checked in headless Chrome over the canary ledger; the
+suggestion is what exposed the capped candidates list dropping the incumbent.
+
 ## 2026-09-17 Section 24 stage 1 — reads like a mature bot
 
 The Bot page now carries what grid products show about a running bot. A health

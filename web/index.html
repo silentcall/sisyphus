@@ -203,6 +203,17 @@
               <p class="grid-preview-title">What these settings mean</p>
               <dl id="grid-preview" class="grid-preview-list"></dl>
               <p id="grid-preview-note" class="control-note"></p>
+              <div class="control-row">
+                <button id="backtest-run" class="button button-quiet" type="button">
+                  Backtest these settings on the last 7 days
+                </button>
+                <p id="backtest-status" class="control-note" role="status"></p>
+              </div>
+              <dl id="backtest-result" class="grid-preview-list" hidden></dl>
+              <p id="backtest-caveat" class="control-note" hidden>
+                A replay of past prices through the same engine, not a forecast. Fills are optimistic: no queue
+                position, no spread, no slippage. It flatters settings that trade often.
+              </p>
             </div>
             <details class="risk-limits">
               <summary>Risk limits</summary>

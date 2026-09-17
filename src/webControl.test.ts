@@ -9,6 +9,7 @@ import {
   ConfirmStore,
   runControlAction,
   resetScreeningCooldown,
+  resetBacktestCooldown,
   validateConfigPatch,
   ACTION_WINDOW_MS,
   CONFIG_EDITABLE_KEYS,
@@ -712,4 +713,74 @@ test("the screening route does not exist on a server that cannot scan", async ()
   const r = await runControlAction(h.deps, { action: "screen", payload: {}, sessionId: SESSION });
   assert.equal(r.status, 404);
   h.store.close();
+});
+
+
+// ---- 24.2: backtest from the Bot page ---------------------------------------
+
+test("24.2: a backtest starts in the background with the typed settings, and needs no confirmation", async () => {
+  resetBacktestCooldown();
+  const calls: { overrides: Record<string, number>; days: number }[] = [];
+  const h = harness({
+    startBacktest: (overrides, days) => {
+      calls.push({ overrides: { ...overrides }, days });
+      return { started: true };
+    },
+  });
+  const r = await runControlAction(h.deps, {
+    action: "backtest",
+    payload: { lowerBound: 8.0, upperBound: 8.8, numGrids: 8, days: 5 },
+    sessionId: SESSION,
+  });
+  assert.equal(r.status, 202, "reads the market and places nothing: no confirmToken step");
+  assert.deepEqual(calls, [{ overrides: { lowerBound: 8.0, upperBound: 8.8, numGrids: 8 }, days: 5 }]);
+  assert.ok(h.store.eventsByKind("web-control", 5).some((e) => /backtest started/.test(e.message)));
+  h.store.close();
+});
+
+test("24.2: a backtest request is validated by config.ts before any worker starts", async () => {
+  resetBacktestCooldown();
+  let started = 0;
+  const h = harness({
+    startBacktest: () => {
+      started += 1;
+      return { started: true };
+    },
+  });
+  // 60 grids in this range break the fee-aware spacing rule startup enforces.
+  const tight = await runControlAction(h.deps, { action: "backtest", payload: { numGrids: 60 }, sessionId: SESSION });
+  assert.equal(tight.status, 400);
+  assert.match(JSON.stringify(tight.body["errors"]), /fee-aware spacing/);
+  const unknown = await runControlAction(h.deps, { action: "backtest", payload: { maxDailyLossQuote: 1e9 }, sessionId: SESSION });
+  assert.equal(unknown.status, 400, "risk limits are not a backtest input");
+  const days = await runControlAction(h.deps, { action: "backtest", payload: { days: 365 }, sessionId: SESSION });
+  assert.equal(days.status, 400, "the replay window is capped");
+  const text = await runControlAction(h.deps, { action: "backtest", payload: { lowerBound: "8" }, sessionId: SESSION });
+  assert.equal(text.status, 400);
+  assert.equal(started, 0, "no invalid request reached the worker");
+  h.store.close();
+});
+
+test("24.2: backtests are cooled down, never stacked, and absent without a runner", async () => {
+  resetBacktestCooldown();
+  let running = false;
+  const h = harness({
+    startBacktest: () => {
+      if (running) return { started: false, reason: "a backtest is already running" };
+      running = true;
+      return { started: true };
+    },
+  });
+  assert.equal((await runControlAction(h.deps, { action: "backtest", payload: {}, sessionId: SESSION })).status, 202);
+  const again = await runControlAction(h.deps, { action: "backtest", payload: {}, sessionId: SESSION });
+  assert.equal(again.status, 429, "cooldown protects the REST weight budget");
+  resetBacktestCooldown();
+  const stacked = await runControlAction(h.deps, { action: "backtest", payload: {}, sessionId: SESSION });
+  assert.equal(stacked.status, 409, "one at a time");
+  h.store.close();
+
+  resetBacktestCooldown();
+  const none = harness();
+  assert.equal((await runControlAction(none.deps, { action: "backtest", payload: {}, sessionId: SESSION })).status, 404);
+  none.store.close();
 });

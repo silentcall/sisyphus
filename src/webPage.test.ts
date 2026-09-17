@@ -686,6 +686,10 @@ test("the screening button is a control, not a link that scans on render", () =>
   const config = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
   assert.match(config, /<button id="screen"[^>]*type="button"/);
   assert.match(jsCode, /api\("\/api\/control\/screen", \{ method: "POST"/);
+  // api() encodes the body; a pre-encoded string arrives as a JSON string and
+  // the server rejects it. Every control call passes an object with payload.
+  assert.doesNotMatch(jsCode, /api\("\/api\/control\/[a-z]+", \{[^}]*body: JSON\.stringify/);
+  assert.match(jsCode, /api\("\/api\/control\/screen", \{ method: "POST", body: \{ payload: \{\} \} \}\)/);
   // Rendering the page must never trigger it: the only call site is the click.
   assert.equal(jsCode.split("/api/control/screen").length - 1, 1);
 });
@@ -1161,4 +1165,66 @@ test("24.2: suggested range comes only from a fresh saved scan's row for the run
   assert.match(handler, /api\("\/api\/candidates"\)/, "reads the saved scan");
   assert.ok(!/control\(|\/api\/control\//.test(handler), "never scans and never saves");
   assert.match(handler, /configFullTouched\.add\(name\)/, "filled values count as edits, so Restart stays blocked until Save");
+});
+
+test("24.2: the backtest result reads as a past window with its caveat, never a projection", () => {
+  const raw = browserLogic() as unknown as {
+    backtestPresentation: (b: unknown, now: number) => Record<string, unknown>;
+  };
+  const plain = (v: unknown) => JSON.parse(JSON.stringify(v)) as Record<string, unknown>;
+  assert.equal(plain(raw.backtestPresentation({ state: "idle" }, 0))["status"], "");
+  const running = plain(raw.backtestPresentation({ state: "running", startedAtMs: 0, days: 7, overrides: {} }, 12_000));
+  assert.equal(running["running"], true);
+  assert.match(String(running["status"]), /last 7 days.*12s/);
+  const done = plain(
+    raw.backtestPresentation(
+      {
+        state: "done",
+        startedAtMs: 0,
+        finishedAtMs: 3000,
+        days: 7,
+        overrides: { numGrids: 8 },
+        summary: { days: 7, cycles: 12, netQuote: 1.17, feeQuote: 0.2, worstDrawdownQuote: -6.6, outOfRangePct: 0, gateRedPct: 6, halted: false, haltReason: null },
+      },
+      3000,
+    ),
+  );
+  assert.equal(done["showCaveat"], true, "the optimistic-fills caveat always accompanies a result");
+  assert.match(String(done["status"]), /Over the last 7 days with grids 8\./, "the form's words, not key names");
+  const crossesMidnight = plain(
+    raw.backtestPresentation(
+      { state: "done", startedAtMs: 0, finishedAtMs: 1, days: 1, overrides: {}, summary: { days: 2, cycles: 1, netQuote: 0, feeQuote: 0, worstDrawdownQuote: 0, outOfRangePct: 0, gateRedPct: 0, halted: false, haltReason: null } },
+      1,
+    ),
+  );
+  assert.match(String(crossesMidnight["status"]), /Over the last 1 days/, "the requested window, not calendar days touched");
+  const text = JSON.stringify(done).toLowerCase();
+  for (const forbidden of ["apr", "annual", "per year", "projected", "expected"]) {
+    assert.ok(!text.includes(forbidden), `no ${forbidden} (23.8)`);
+  }
+  const halted = plain(
+    raw.backtestPresentation(
+      { state: "done", startedAtMs: 0, finishedAtMs: 1, days: 7, overrides: {}, summary: { days: 7, cycles: 0, netQuote: -3, feeQuote: 0, worstDrawdownQuote: -30, outOfRangePct: 0, gateRedPct: 0, halted: true, haltReason: "unrealized loss limit" } },
+      1,
+    ),
+  );
+  assert.match(String(halted["status"]), /would have halted: unrealized loss limit/);
+  assert.match(html, /id="backtest-caveat"[^>]*hidden[\s\S]*?not a forecast[\s\S]*?optimistic/);
+  // The page sends an object body with payload, never a pre-encoded string.
+  assert.match(jsCode, /api\("\/api\/control\/backtest", \{ method: "POST", body: \{ payload \} \}\)/);
+});
+
+test("24.2: the engine runs the backtest on a worker with no inherited flags and the effective testnet flag", () => {
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const wiring = index.slice(index.indexOf("const startBacktest = ("), index.indexOf("controlServer = createControlServer({"));
+  assert.match(wiring, /new Worker\(new URL\("\.\/backtestWorker\.js", import\.meta\.url\)/);
+  assert.match(wiring, /execArgv: \[\]/, "npm run bot's --env-file flag must not reach the worker");
+  assert.match(wiring, /worker\.unref\(\)/, "a replay never holds the engine process open at shutdown");
+  assert.match(wiring, /baseRaw: \{ \.\.\.readRawConfig\(\), useTestnet: config\.useTestnet \}/, "deployment pins live in the env");
+  assert.match(wiring, /state === "running"\) return \{ started: false/, "one at a time");
+  assert.ok(!/await\s+new Promise|await worker/.test(wiring), "never awaited on the request path");
+  const worker = readFileSync(join(import.meta.dirname, "..", "src", "backtestWorker.ts"), "utf8");
+  assert.match(worker, /apiKey: "", apiSecret: ""/, "public market data only");
+  assert.match(worker, /keepDbs: false/, "the artifact database is removed");
+  assert.ok(!/alert|telegram/i.test(worker.replace(/\/\*[\s\S]*?\*\//g, "")), "a backtest never alerts");
 });

@@ -31,6 +31,7 @@ import {
   type StagedConfigSnapshot,
 } from "./webControl.js";
 import type { GridBotConfig } from "./config.js";
+import { BACKTEST_FIELDS, type BacktestState } from "./backtestPreview.js";
 import { candidatesPayload } from "./candidates.js";
 import type { ControlPhase } from "./sessionTransition.js";
 import type { CredentialRestrictionVerifier } from "./credentials.js";
@@ -43,6 +44,7 @@ const CONTROL_ROUTES: Readonly<Record<string, ControlAction>> = Object.freeze({
   "/api/control/restart": "restart",
   "/api/control/rotate": "rotate",
   "/api/control/screen": "screen",
+  "/api/control/backtest": "backtest",
 });
 
 /** 21.3a: reject oversized bodies BEFORE parsing. Every request this server
@@ -254,6 +256,9 @@ export interface WebServerDeps {
   /** 23.7: prebuilt performance snapshot. The heartbeat owns the build; a
    *  request reads the current value and nothing else. Omitted = 404. */
   performanceSnapshot?: { current: unknown };
+  /** 24.2: the Bot page's backtest job, written by the worker's completion
+   *  handler in index.ts. Requests only read it. */
+  backtestSnapshot?: { current: BacktestState };
   /** Prebuilt persisted credential snapshot. snapshot() is pure projection;
    * only the verifier's background tick owns its signed REST method. */
   credentials?: Pick<CredentialRestrictionVerifier, "snapshot">;
@@ -522,6 +527,39 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     if (deps.performanceSnapshot === undefined) return errorResponse(404, "not found");
     if (deps.performanceSnapshot.current === null) return errorResponse(503, "not ready");
     return json(200, deps.performanceSnapshot.current);
+  }
+
+  // 24.2: the latest backtest job, allow-listed. Never starts or computes one.
+  if (path === "/api/backtest") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.backtestSnapshot === undefined) return errorResponse(404, "not found");
+    const b = deps.backtestSnapshot.current;
+    if (b.state === "idle") return json(200, { state: "idle" });
+    // Field by field, never a spread (rule 11).
+    const overrides: Record<string, number> = {};
+    for (const field of BACKTEST_FIELDS) {
+      const value = b.overrides[field];
+      if (typeof value === "number") overrides[field] = value;
+    }
+    const base = { state: b.state, startedAtMs: b.startedAtMs, days: b.days, overrides };
+    if (b.state === "running") return json(200, base);
+    if (b.state === "failed") return json(200, { ...base, finishedAtMs: b.finishedAtMs, error: b.error });
+    const m = b.summary;
+    return json(200, {
+      ...base,
+      finishedAtMs: b.finishedAtMs,
+      summary: {
+        days: m.days,
+        cycles: m.cycles,
+        netQuote: m.netQuote,
+        feeQuote: m.feeQuote,
+        worstDrawdownQuote: m.worstDrawdownQuote,
+        outOfRangePct: m.outOfRangePct,
+        gateRedPct: m.gateRedPct,
+        halted: m.halted,
+        haltReason: m.haltReason,
+      },
+    });
   }
 
   if (path === "/api/credentials") {

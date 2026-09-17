@@ -1385,3 +1385,67 @@ test("24.1: orders and cycles answer 404 when the server has no running config",
     d.store.close();
   }
 });
+
+
+// ---- 24.2: backtest read endpoint and control body contract -----------------
+
+test("24.2: /api/backtest serves the job state by allow-list and never starts one", async () => {
+  const snapshot: { current: import("./backtestPreview.js").BacktestState } = { current: { state: "idle" } };
+  const d = deps({ backtestSnapshot: snapshot });
+  try {
+    const cookie = await directCookie(d);
+    assert.deepEqual(responseJson(await handleRequest(d, directGet("/api/backtest", cookie))), { state: "idle" });
+    snapshot.current = {
+      state: "done",
+      startedAtMs: 1,
+      finishedAtMs: 2,
+      days: 7,
+      overrides: { numGrids: 8, ...({ smuggled: 1 } as Record<string, number>) },
+      summary: {
+        days: 7,
+        cycles: 3,
+        netQuote: 0.5,
+        feeQuote: 0.01,
+        worstDrawdownQuote: -1,
+        outOfRangePct: 0,
+        gateRedPct: 5,
+        halted: false,
+        haltReason: null,
+        ...({ secret: "x" } as unknown as Record<string, never>),
+      },
+    };
+    const body = responseJson(await handleRequest(d, directGet("/api/backtest", cookie)));
+    assert.deepEqual(body["overrides"], { numGrids: 8 }, "only grid fields leave");
+    assert.equal(body["summary"]["secret"], undefined, "summary is allow-listed");
+    assert.equal(body["summary"]["cycles"], 3);
+    assert.equal((await handleRequest(d, directGet("/api/backtest", ""))).status, 401);
+  } finally {
+    d.store.close();
+  }
+  const none = deps();
+  try {
+    const cookie = await directCookie(none);
+    assert.equal((await handleRequest(none, directGet("/api/backtest", cookie))).status, 404);
+  } finally {
+    none.store.close();
+  }
+});
+
+test("a control body that arrives as a JSON string, not an object, is rejected (why Run screening never worked)", async () => {
+  const d = deps({ control: {} as unknown as WebServerDeps["control"] });
+  const server = await serve(d);
+  try {
+    const cookie = await loginCookie(server.call);
+    const post = (body: string) =>
+      server.call("/api/control/screen", {
+        method: "POST",
+        headers: { ...csrf, cookie, "content-type": "application/json" },
+        body,
+      });
+    // What the page used to send: api() re-encoded an already-encoded "{}".
+    assert.equal((await post(JSON.stringify(JSON.stringify({})))).status, 400);
+  } finally {
+    await server.close();
+    d.store.close();
+  }
+});

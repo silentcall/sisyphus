@@ -28,6 +28,7 @@ import {
   type GridBotConfig,
 } from "./config.js";
 import type { GridStore } from "./state.js";
+import { BACKTEST_COOLDOWN_MS, parseBacktestRequest, type BacktestField } from "./backtestPreview.js";
 import type { ControlPhase } from "./sessionTransition.js";
 
 /**
@@ -183,7 +184,7 @@ export function webConfigPayload(
 }
 
 /** Actions that require the server-side second confirmation (21.3a). */
-export type ControlAction = "config" | "kill" | "stop" | "restart" | "rotate" | "screen";
+export type ControlAction = "config" | "kill" | "stop" | "restart" | "rotate" | "screen" | "backtest";
 
 export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = ["config", "kill", "stop", "restart", "rotate"];
 
@@ -206,6 +207,14 @@ let lastScreeningAt = 0;
 /** Test seam: the cooldown is process state, not per-instance state. */
 export function resetScreeningCooldown(): void {
   lastScreeningAt = 0;
+}
+
+/** 24.2: same reasoning as screening — it fetches history over REST. */
+let lastBacktestAt = 0;
+
+/** Test seam for the backtest cooldown. */
+export function resetBacktestCooldown(): void {
+  lastBacktestAt = 0;
 }
 
 /** 21.3a: a valid session is still capped on how often it can act. */
@@ -484,6 +493,15 @@ export interface ControlDeps {
    * orders. Absent = the route does not exist.
    */
   startScreening?: () => { started: boolean; reason?: string };
+  /**
+   * 24.2: start a backtest of these grid settings in the BACKGROUND, on a
+   * worker thread, and return immediately. Never awaited by the handler.
+   * Absent = the route does not exist.
+   */
+  startBacktest?: (
+    overrides: Partial<Record<BacktestField, number>>,
+    days: number,
+  ) => { started: boolean; reason?: string };
   configPath?: string;
   /** The running config: alert context, and the risk ceilings a remote patch may not raise. */
   config: Pick<GridBotConfig, "symbol" | "useTestnet"> & Partial<Pick<GridBotConfig, RiskCeilingKey>>;
@@ -610,6 +628,27 @@ export async function runControlAction(
       summary = ["screen the universe and record the ranking (reads the market; places no orders)"];
       break;
     }
+    case "backtest": {
+      // Shape first, then the same config validation startup runs, over the
+      // raw file with the EFFECTIVE testnet flag (deployment pins live in the
+      // environment) and shadow mode forced, exactly as the lab builds variants.
+      const request = parseBacktestRequest(payload);
+      if (!request.ok) return { status: 400, body: { error: "invalid backtest", errors: request.errors } };
+      try {
+        buildConfig({
+          ...deps.readRawConfig(),
+          ...request.overrides,
+          useTestnet: deps.config.useTestnet,
+          shadowMode: true,
+          autopilotEnabled: false,
+        });
+      } catch (e) {
+        if (e instanceof ConfigError) return { status: 400, body: { error: "invalid backtest", errors: [...e.errors] } };
+        throw e;
+      }
+      summary = ["backtest these grid settings on recent history (reads the market; places no orders)"];
+      break;
+    }
     case "rotate": {
       const to = typeof payload["toSymbol"] === "string" ? payload["toSymbol"] : "";
       const kind = payload["kind"] === "rerange" ? "rerange" : "rotate";
@@ -733,6 +772,28 @@ export async function runControlAction(
       lastScreeningAt = now;
       deps.store.addEvent("web-control", "screening started from the control page", now);
       announce(deps, "screening started — the candidates panel updates when it finishes");
+      return { status: 202, body: { ok: true, started: true } };
+    }
+    case "backtest": {
+      if (deps.startBacktest === undefined) return { status: 404, body: { error: "not found" } };
+      const request = parseBacktestRequest(payload);
+      if (!request.ok) return { status: 400, body: { error: "invalid backtest", errors: request.errors } };
+      const since = now - lastBacktestAt;
+      if (lastBacktestAt > 0 && since < BACKTEST_COOLDOWN_MS) {
+        return {
+          status: 429,
+          body: {
+            error: "a backtest ran moments ago; it fetches history from the exchange, so it is limited to once every 2 minutes",
+            retryAfterSec: Math.ceil((BACKTEST_COOLDOWN_MS - since) / 1000),
+          },
+        };
+      }
+      const outcome = deps.startBacktest(request.overrides, request.days);
+      if (!outcome.started) {
+        return { status: 409, body: { error: outcome.reason ?? "a backtest is already running" } };
+      }
+      lastBacktestAt = now;
+      deps.store.addEvent("web-control", `backtest started from the control page (${request.days}d)`, now);
       return { status: 202, body: { ok: true, started: true } };
     }
     case "rotate": {

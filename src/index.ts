@@ -68,6 +68,8 @@ import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { assertMigrationStartupReady } from "./migration.js";
+import { Worker } from "node:worker_threads";
+import type { BacktestState, BacktestSummary } from "./backtestPreview.js";
 
 // ---------------------------------------------------------------------------
 // Helpers (exported for tests)
@@ -1278,6 +1280,74 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       }
     };
     refreshPerformanceSnapshot();
+    // 24.2: the Bot page's backtest, on a WORKER THREAD, one at a time. The
+    // replay yields on every tick, so it does not freeze this loop, but a long
+    // window is still real CPU and heap: on its own thread it shares neither
+    // with the engine that is trading. See backtestPreview.ts for the numbers.
+    const backtestSnapshot: { current: BacktestState } = { current: { state: "idle" } };
+    const startBacktest = (
+      overrides: Extract<BacktestState, { state: "running" }>["overrides"],
+      days: number,
+    ): { started: boolean; reason?: string } => {
+      if (backtestSnapshot.current.state === "running") return { started: false, reason: "a backtest is already running" };
+      const startedAtMs = Date.now();
+      backtestSnapshot.current = { state: "running", startedAtMs, days, overrides };
+      let settled = false;
+      const finish = (next: BacktestState): void => {
+        if (settled) return;
+        settled = true;
+        backtestSnapshot.current = next;
+      };
+      try {
+        const worker = new Worker(new URL("./backtestWorker.js", import.meta.url), {
+          // Never inherit the engine's Node flags (npm run bot passes
+          // --env-file-if-exists): a worker can refuse flags it does not
+          // support, and it needs none — it reads public market data only.
+          execArgv: [],
+          workerData: {
+            // The EFFECTIVE testnet flag: deployment pins are applied from the
+            // environment, not written to the file the worker would read.
+            baseRaw: { ...readRawConfig(), useTestnet: config.useTestnet },
+            overrides,
+            days,
+          },
+        });
+        // A backtest must never hold the process open: stop, restart and halt
+        // exit on their own schedule, and an unfinished replay just ends.
+        worker.unref();
+        worker.on("message", (m: { ok: boolean; summary?: BacktestSummary; error?: string }) => {
+          const finishedAtMs = Date.now();
+          if (m.ok && m.summary) {
+            finish({ state: "done", startedAtMs, finishedAtMs, days, overrides, summary: m.summary });
+            onEvent("web", `backtest finished: ${m.summary.cycles} cycle(s) over ${m.summary.days}d`);
+          } else {
+            finish({ state: "failed", startedAtMs, finishedAtMs, days, overrides, error: m.error ?? "unknown error" });
+            onEvent("web", `backtest failed: ${m.error ?? "unknown error"}`);
+          }
+        });
+        worker.on("error", (e) => {
+          finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: e.message });
+          onEvent("web", `backtest failed: ${e.message}`);
+        });
+        worker.on("exit", (code) => {
+          if (code !== 0) {
+            finish({
+              state: "failed",
+              startedAtMs,
+              finishedAtMs: Date.now(),
+              days,
+              overrides,
+              error: `worker exited with code ${code}`,
+            });
+          } else {
+            finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: "worker exited without a result" });
+          }
+        });
+      } catch (e) {
+        finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: (e as Error).message });
+      }
+      return { started: true };
+    };
     controlServer = createControlServer({
       auth,
       store,
@@ -1289,6 +1359,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       scanMaxAgeMs: config.scanIntervalHours * 3_600_000,
       reportSnapshot,
       performanceSnapshot,
+      backtestSnapshot,
       peerLinks,
       credentials: credentialVerifier,
       advise: (input) => adviseSizing({ ...input, filters }),
@@ -1304,6 +1375,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         // REST, and the request that asked for it shares this event loop with
         // the engine placing orders. The page learns the result by polling the
         // persisted snapshot, exactly as it does for an autopilot scan.
+        startBacktest,
         startScreening: () => {
           if (screeningInFlight) return { started: false, reason: "a screening is already running" };
           screeningInFlight = true;

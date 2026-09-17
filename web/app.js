@@ -19,6 +19,7 @@ const CSRF = { "X-Requested-With": "sisyphus-web", "Content-Type": "application/
 const POLL_MS = 5000;
 const {
   LOG_PAGE_CAP,
+  backtestPresentation,
   configValueState,
   credentialRowPresentation,
   describeEvent,
@@ -1398,6 +1399,57 @@ $("config-full-form").addEventListener("input", (e) => {
   applyRestartGate();
 });
 
+// ---- 24.2: backtest the typed settings -----------------------------------------
+// Starts a background job on a worker thread (the server never awaits it), then
+// the page polls /api/backtest. Reads the market; places no orders.
+
+let backtestPolling = null;
+
+function renderBacktest(b) {
+  const view = backtestPresentation(b, Date.now());
+  const status = $("backtest-status");
+  status.textContent = view.status;
+  status.className = view.failed || view.halted ? "control-note grid-preview-problem" : "control-note";
+  const list = $("backtest-result");
+  clear(list);
+  for (const [label, value] of view.rows) kv(list, label, value);
+  show(list, view.rows.length > 0);
+  show($("backtest-caveat"), view.showCaveat);
+  $("backtest-run").disabled = view.running;
+  if (!view.running && backtestPolling !== null) {
+    window.clearInterval(backtestPolling);
+    backtestPolling = null;
+  }
+}
+
+async function pollBacktest() {
+  const res = await api("/api/backtest");
+  if (res.status === 200) renderBacktest(res.body);
+}
+
+$("backtest-run").addEventListener("click", async () => {
+  const form = $("config-full-form");
+  const payload = { days: 7 };
+  for (const name of ["lowerBound", "upperBound", "numGrids", "quotePerOrder", "totalQuoteCapital"]) {
+    const raw = (form.elements[name]?.value ?? "").trim();
+    if (raw !== "") payload[name] = Number(raw);
+  }
+  $("backtest-run").disabled = true;
+  $("backtest-status").textContent = "Starting\u2026";
+  // api() encodes the body itself; passing a string here would double-encode it
+  // and the server would silently backtest the running settings instead.
+  const res = await api("/api/control/backtest", { method: "POST", body: { payload } });
+  if (res.status !== 202) {
+    const errors = Array.isArray(res.body?.errors) ? ` ${res.body.errors.join(" ")}` : "";
+    $("backtest-status").textContent = `${res.body?.error ?? "The backtest could not start."}${errors}`;
+    $("backtest-status").className = "control-note grid-preview-problem";
+    $("backtest-run").disabled = false;
+    return;
+  }
+  await pollBacktest();
+  if (backtestPolling === null) backtestPolling = window.setInterval(() => void pollBacktest(), 2000);
+});
+
 // 24.2: fill the range from the latest SAVED scan. It reads, it never scans,
 // and it never saves: the operator reviews the preview and presses Save.
 $("suggest-range").addEventListener("click", async () => {
@@ -1454,7 +1506,10 @@ $("screen").addEventListener("click", async () => {
   const status = $("screen-status");
   button.disabled = true;
   status.textContent = "Screening the universe…";
-  const result = await api("/api/control/screen", { method: "POST", body: JSON.stringify({}) });
+  // api() encodes the body itself. This used to pass JSON.stringify({}), which
+  // arrived as a JSON *string*; the server requires an object and answered 400,
+  // so the button never started a screening.
+  const result = await api("/api/control/screen", { method: "POST", body: { payload: {} } });
   if (result.status === 202) {
     // The scan runs in the background; the ranking below refreshes when the
     // next poll picks up the new snapshot.

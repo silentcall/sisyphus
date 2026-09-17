@@ -360,6 +360,51 @@
     };
   }
 
+  /** 24.2: the backtest job as words. Never a projection: past window only. */
+  function backtestPresentation(b, nowMs) {
+    if (!b || b.state === "idle") return { status: "", rows: [], showCaveat: false, running: false };
+    if (b.state === "running") {
+      const secs = Math.max(0, Math.round((nowMs - b.startedAtMs) / 1000));
+      return { status: `Replaying the last ${b.days} days\u2026 ${secs}s`, rows: [], showCaveat: false, running: true };
+    }
+    if (b.state === "failed") {
+      return { status: `The backtest failed: ${b.error}`, rows: [], showCaveat: false, running: false, failed: true };
+    }
+    const s = b.summary ?? {};
+    const money = (n) => `${n >= 0 ? "+" : "\u2212"}${Math.abs(Number(n)).toFixed(4)}`;
+    const rows = [
+      ["Completed grids", String(s.cycles)],
+      ["Net after fees", money(s.netQuote)],
+      ["Fees", Number(s.feeQuote).toFixed(4)],
+      ["Worst drop on held coin", Number(s.worstDrawdownQuote).toFixed(2)],
+      ["Time outside the range", `${Number(s.outOfRangePct).toFixed(0)}%`],
+      ["Time buying was paused", `${Number(s.gateRedPct).toFixed(0)}%`],
+    ];
+    // The same words as the settings form, never internal key names.
+    const words = {
+      lowerBound: "lowest price",
+      upperBound: "highest price",
+      numGrids: "grids",
+      quotePerOrder: "per order",
+      totalQuoteCapital: "budget",
+    };
+    const settings = Object.entries(b.overrides ?? {})
+      .filter(([k]) => Object.hasOwn(words, k))
+      .map(([k, v]) => `${words[k]} ${v}`)
+      .join(", ");
+    return {
+      status:
+        // The requested window, not the count of calendar days it touched (a
+        // one-day window that crosses midnight touches two).
+        `Over the last ${b.days} days${settings ? ` with ${settings}` : ""}` +
+        (s.halted ? `. The bot would have halted: ${s.haltReason ?? "reason not recorded"}.` : "."),
+      rows,
+      showCaveat: true,
+      running: false,
+      halted: Boolean(s.halted),
+    };
+  }
+
   /** One resting order as the Orders tab shows it (24.1). */
   function orderView(order, mid, nowMs, currentGeneration = null) {
     const price = Number(order?.price);
@@ -619,6 +664,7 @@
     gridPreview,
     hasUnsavedEdits,
     healthItems,
+    backtestPresentation,
     orderView,
     suggestedRange,
     settingCaption,

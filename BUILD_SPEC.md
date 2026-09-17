@@ -1798,7 +1798,16 @@ and an operator-run `/code-review` before it goes near live.
   claim it passed.
 - **Backtest in the preview.** Runs as a background job like screening,
   never on the request path (23.3), rate-limited, and reports cycles, fees and
-  worst drawdown over a stated window with Section 22's caveats beside it.
+  worst drawdown over a stated window with Section 22's caveats beside it. The
+  replay runs on a worker thread with no inherited Node flags, over public
+  market data on the EFFECTIVE testnet flag, capped at 30 days, one at a time.
+  Measured: one day replays in about 3s, and the engine thread's timers stay
+  on time both in a worker and in-process; the worker is for isolation of CPU,
+  heap and SQLite handles over longer windows, not a cure for a stall.
+- Found building it: Tools' "Run screening" button had never worked. It
+  passed a pre-encoded JSON string that `api()` encoded again; the server
+  requires an object and answered 400. Fixed, with a test pinning object
+  bodies for every control call.
 
 ## 24.3 Stage 3 — act like a mature bot (touches orders; each amended first)
 
