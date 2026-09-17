@@ -13,3 +13,4 @@ node_modules/
 PLAN.md
 AUDIT-*.md
 CODEBASE_REVIEW.md
+.run/

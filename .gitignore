@@ -21,3 +21,6 @@ node_modules/
 *.log
 .claude/settings.local.json
 *.bak-*
+compose.override.yaml
+compose.override.yml
+.run/

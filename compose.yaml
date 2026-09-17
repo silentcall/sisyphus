@@ -5,6 +5,8 @@ services:
     build:
       context: .
       target: runtime
+      args:
+        SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
     image: sisyphus:local
     restart: on-failure
     stop_grace_period: 20m
@@ -37,6 +39,8 @@ services:
     build:
       context: .
       target: runtime
+      args:
+        SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
     image: sisyphus:local
     restart: on-failure
     stop_grace_period: 20m
@@ -75,6 +79,8 @@ services:
     build:
       context: .
       target: runtime
+      args:
+        SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
     image: sisyphus:local
     restart: on-failure
     stop_grace_period: 20m

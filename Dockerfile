@@ -30,6 +30,15 @@ RUN npm run build && npm prune --omit=dev
 
 FROM base AS runtime
 
+# Stamp the source revision into the image. recenter.sh compares this against
+# `git rev-parse HEAD` before it flattens or rewrites bounds, because every
+# line it runs is the IMAGE's code, not the working tree's. Defaults to
+# "unknown" so an un-stamped build still runs; recenter.sh then warns for the
+# canary and REFUSES for live. Build through scripts/build.sh, which always
+# passes the stamp.
+ARG SISYPHUS_BUILD_SHA=unknown
+ENV SISYPHUS_BUILD_SHA=$SISYPHUS_BUILD_SHA
+
 WORKDIR /var/lib/sisyphus
 RUN install -d -o sisyphus -g sisyphus -m 0700 /var/lib/sisyphus /var/backups/sisyphus \
     && install -d -o root -g root -m 0755 /opt/sisyphus/defaults
