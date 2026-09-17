@@ -1420,6 +1420,42 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         },
         stop: requestStop,
         restart: (reason) => requestStop(reason, true),
+        // 24.3a: the plan, with the same checks requestRotation runs, shown
+        // before any confirmation token exists. The fingerprint binds the token
+        // to these bounds and this scan; a newer scan invalidates it.
+        previewRerange: () => {
+          if (transitions.phase !== "running") return { ok: false, reason: "a transition is already in flight" };
+          const cost = risk.unrealized(0).costQuote;
+          const cap = config.maxRotateInventoryQuote;
+          if (rotationInventoryRefusal(cost, cap) !== null) {
+            return {
+              ok: false,
+              reason:
+                `held coin costs ${cost.toFixed(2)}, more than the ${cap} a re-range may leave unsold; ` +
+                "wait for the resting sells to fill",
+            };
+          }
+          const nowMs = Date.now();
+          const prepared = prepareManualRotation({ kind: "rerange", toSymbol: config.symbol }, store, config, nowMs);
+          if (!prepared.ok) return { ok: false, reason: prepared.reason };
+          const plan = prepared.plan;
+          const open = store.openOrders().filter((o) => o.symbol === config.symbol);
+          const buys = open.filter((o) => o.side === "BUY").length;
+          const minutes = Math.max(0, Math.round((nowMs - plan.scanTs) / 60_000));
+          const age = minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+          return {
+            ok: true,
+            fingerprint: `${plan.lowerBound}|${plan.upperBound}|${plan.scanTs}`,
+            summary: [
+              `re-range ${config.symbol} from ${config.lowerBound} to ${config.upperBound}, ` +
+                `onto ${plan.lowerBound} to ${plan.upperBound} (from the latest scan, ${age})`,
+              `cancels all ${open.length} resting orders now (${buys} buys, ${open.length - buys} sells)`,
+              `held coin costing ${cost.toFixed(2)} is not sold: it stays in the account outside the new grid ` +
+                `(a re-range allows up to ${cap})`,
+              "then restarts on the new grid and places the buys below the price by itself",
+            ],
+          };
+        },
         requestRotation: (req): RotationRequestResult => {
           const inventoryRefusal = rotationInventoryRefusal(
             risk.unrealized(0).costQuote,

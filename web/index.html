@@ -244,16 +244,19 @@
         <section class="card controls overview-controls" aria-labelledby="controls-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Both confirm on the server and leave resting orders on the exchange</p>
+              <p class="card-eyebrow">Every action here shows its plan and confirms on the server</p>
               <h2 id="controls-title" class="section-title">Engine</h2>
             </div>
           </div>
           <div class="control-row">
+            <button id="rerange" class="button" type="button">Re-range to the latest scan</button>
             <button id="stop" class="button" type="button">Stop the bot</button>
           </div>
+          <p id="rerange-note" class="notice notice-warn" role="status" hidden></p>
           <p class="control-note">
-            Stopping stays down until it is started from the host. To cancel every order as well, use Halt at the
-            top of the page.
+            Re-range cancels the resting orders and restarts on the range the latest scan derived. Held coin is
+            kept, not sold. You see exactly what it will do before you confirm. Stopping leaves orders on the exchange and
+            stays down until started from the host. To cancel every order and halt, use Halt at the top.
           </p>
         </section>
 

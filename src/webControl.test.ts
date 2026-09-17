@@ -784,3 +784,65 @@ test("24.2: backtests are cooled down, never stacked, and absent without a runne
   assert.equal((await runControlAction(none.deps, { action: "backtest", payload: {}, sessionId: SESSION })).status, 404);
   none.store.close();
 });
+
+
+// ---- 24.3a: re-range with the plan shown first ---------------------------------
+
+test("24.3a: a re-range the engine would refuse is refused before any confirmation token exists", async () => {
+  let handedOff = 0;
+  const h = harness({
+    previewRerange: () => ({ ok: false, reason: "held coin costs 34.50, more than the 5 a re-range may leave unsold" }),
+    requestRotation: () => ({ ok: true, handoff: () => (handedOff += 1) }),
+  });
+  const r = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange" }, sessionId: SESSION });
+  assert.equal(r.status, 400);
+  assert.match(String(r.body["error"]), /34\.50/);
+  assert.equal(r.body["confirmToken"], undefined, "no token is issued for a plan that cannot run");
+  assert.equal(h.deps.confirms.size, 0);
+  assert.equal(handedOff, 0);
+  h.store.close();
+});
+
+test("24.3a: the confirmation shows the plan and is bound to it; a changed plan is refused, the same plan runs", async () => {
+  let fingerprint = "73636.1|79135.9|1000";
+  let handedOff = 0;
+  const h = harness({
+    previewRerange: () => ({
+      ok: true,
+      fingerprint,
+      summary: ["re-range LINKUSDT from 8 to 9, onto 8.1 to 9.1", "cancels all 7 resting orders now (5 buys, 2 sells)"],
+    }),
+    requestRotation: () => ({ ok: true, handoff: () => (handedOff += 1) }),
+  });
+  const first = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange" }, sessionId: SESSION });
+  assert.equal(first.status, 409);
+  assert.deepEqual(first.body["summary"], [
+    "re-range LINKUSDT from 8 to 9, onto 8.1 to 9.1",
+    "cancels all 7 resting orders now (5 buys, 2 sells)",
+  ]);
+  const token = first.body["confirmToken"] as string;
+
+  // A newer scan moved the target between preview and confirm.
+  fingerprint = "73700|79200|2000";
+  const changed = await runControlAction(h.deps, {
+    action: "rotate",
+    payload: { kind: "rerange" },
+    sessionId: SESSION,
+    confirmToken: token,
+  });
+  assert.equal(changed.status, 409);
+  assert.match(String(changed.body["error"]), /the plan changed since you were shown this/);
+  assert.equal(handedOff, 0, "nothing ran on a plan the operator did not see");
+
+  const again = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange" }, sessionId: SESSION });
+  const ok = await runControlAction(h.deps, {
+    action: "rotate",
+    payload: { kind: "rerange" },
+    sessionId: SESSION,
+    confirmToken: again.body["confirmToken"] as string,
+  });
+  assert.equal(ok.status, 200);
+  ok.afterResponse?.();
+  assert.equal(handedOff, 1, "the confirmed plan hands off exactly once");
+  h.store.close();
+});

@@ -564,7 +564,7 @@ test("a lifecycle transition is shown, and gates the actions the server would re
   assert.match(jsCode, /function gateControls/);
   assert.match(
     jsCode,
-    /\["stop", "config-full-submit"\]/,
+    /\["stop", "rerange", "config-full-submit"\]/,
     "the settings submit and stop are gated by the lifecycle phase",
   );
   // Restart is gated by the phase AND by unsaved edits, in one place.
@@ -1247,4 +1247,20 @@ test("24.1 review: the log mapping matches the engine's real halt and partial-cy
   const partial = d("cycle", "cycle partially closed at L4: PnL 0.1200 (fees 0.0100)");
   assert.match(partial.text, /Grid 4 partly completed a buy and sell: \+0\.1200 after 0\.0100/);
   assert.equal(partial.tone, "ok");
+});
+
+
+test("24.3a: Re-range sits in the Engine card, is gated by the lifecycle, and goes through the server's plan confirmation", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
+  assert.match(engine.slice(0, engine.indexOf("</section>")), /<button id="rerange"[^>]*type="button"/);
+  assert.match(jsCode, /control\("rotate", \{ kind: "rerange" \}\)/);
+  assert.match(jsCode, /Re-range not started: \$\{result\.message\}/, "a pre-confirmation refusal is shown");
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const preview = index.slice(index.indexOf("previewRerange: () => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
+  assert.match(preview, /transitions\.phase !== "running"/);
+  assert.match(preview, /rotationInventoryRefusal\(cost, cap\)/, "the same cap check the request runs");
+  assert.match(preview, /prepareManualRotation\(\{ kind: "rerange"/, "the same plan the request builds");
+  assert.match(preview, /fingerprint: `\$\{plan\.lowerBound\}\|\$\{plan\.upperBound\}\|\$\{plan\.scanTs\}`/);
+  assert.match(preview, /is not sold/, "the summary says held coin is kept");
 });

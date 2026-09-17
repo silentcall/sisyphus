@@ -642,7 +642,7 @@ function renderVerdict(status) {
  */
 function gateControls(status) {
   const settled = status.phase === undefined || status.phase === "running";
-  for (const id of ["stop", "config-full-submit"]) {
+  for (const id of ["stop", "rerange", "config-full-submit"]) {
     const el = $(id);
     if (el) el.disabled = !settled;
   }
@@ -1533,6 +1533,14 @@ $("logs-older").addEventListener("click", () => {
 
 $("logs-follow").addEventListener("change", () => {
   if ($("logs-follow").checked) requestRefresh();
+});
+
+// 24.3a: the server shows the plan (ranges, orders cancelled, coin kept) in the
+// confirmation, and refuses before any token when the re-range cannot run.
+$("rerange").addEventListener("click", async () => {
+  notice($("rerange-note"), null);
+  const result = await control("rotate", { kind: "rerange" });
+  if (result && !result.ok) notice($("rerange-note"), `Re-range not started: ${result.message}`);
 });
 
 $("stop").addEventListener("click", () => {

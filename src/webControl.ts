@@ -494,6 +494,15 @@ export interface ControlDeps {
    */
   startScreening?: () => { started: boolean; reason?: string };
   /**
+   * 24.3a: the re-range plan as the operator must see it BEFORE confirming —
+   * summary lines, and a fingerprint of the target (bounds + scan) that binds
+   * the confirmation token. Absent = the old one-line summary. Pure read: it
+   * never starts anything.
+   */
+  previewRerange?: () =>
+    | { ok: true; summary: string[]; fingerprint: string }
+    | { ok: false; reason: string };
+  /**
    * 24.2: start a backtest of these grid settings in the BACKGROUND, on a
    * worker thread, and return immediately. Never awaited by the handler.
    * Absent = the route does not exist.
@@ -655,6 +664,17 @@ export async function runControlAction(
       if (kind === "rotate" && !/^[A-Z0-9]{5,20}$/.test(to)) {
         return { status: 400, body: { error: "invalid symbol" } };
       }
+      if (kind === "rerange" && deps.previewRerange !== undefined) {
+        // 24.3a: the plan, and any refusal, before a token exists.
+        const preview = deps.previewRerange();
+        if (!preview.ok) {
+          deps.store.addEvent("web-control", `rerange refused before confirmation: ${preview.reason}`, now);
+          return { status: 400, body: { error: preview.reason } };
+        }
+        summary = preview.summary;
+        confirmationFingerprint = preview.fingerprint;
+        break;
+      }
       summary = [
         kind === "rerange"
           ? `re-range ${deps.config.symbol} (flatten, reconcile, restart on new bounds)`
@@ -672,6 +692,10 @@ export async function runControlAction(
         ? "invalid"
         : confirms.consume(token, action, payload, sessionId, now, confirmationFingerprint);
     if (consumed === "config-changed") {
+      if (action === "rotate") {
+        deps.store.addEvent("web-control", "rerange confirmation refused: the plan changed", now);
+        return { status: 409, body: { error: "the plan changed since you were shown this; review it again" } };
+      }
       deps.store.addEvent("web-control", "config confirmation refused: on-disk config changed", now);
       return { status: 409, body: { error: "the config changed since you were shown this" } };
     }

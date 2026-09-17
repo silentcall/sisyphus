@@ -1817,6 +1817,30 @@ operator-chosen bounds and a plan preview; expose re-range now on the page;
 one atomic Apply for non-geometry settings; stop with an exit choice (keep
 orders, cancel and keep coin, cancel and sell maker-only).
 
+### 24.3a Amendment 2026-09-17 — Re-range now, with the plan shown first
+
+Authorised by the operator ("continue" after Stage 2). The server's manual
+re-range (21.x `/api/control/rotate` with `kind: "rerange"`, the 13.3 machine,
+scan-derived bounds, `disposeAuthorized: false`) already exists and is
+confirmed server-side; the page never exposed it. This item exposes it, and
+fixes what the confirmation shows:
+
+- **Plan before confirmation.** The confirmation summary states the current
+  and target range, the scan's age, how many resting orders will be cancelled
+  (buys and sells), the held inventory's cost against
+  `maxRotateInventoryQuote`, and that the bot restarts on the new grid and
+  places its buys itself. Refusals the request would hit (inventory over the
+  cap, no or stale scan, a transition in flight) are returned BEFORE any token
+  is issued, not after the operator confirms.
+- **The confirmation is bound to that plan.** The token carries a fingerprint
+  of target bounds and scan timestamp. If a newer scan changes the plan between
+  preview and confirm, execution is refused with "the plan changed since you
+  were shown this" — the same mechanism config changes use.
+- The button sits in the Engine card, is disabled during any lifecycle
+  transition like Stop, and routes through the existing confirmation dialog.
+- No change to the 13.3 machine, the cap, disposal (still never authorised
+  from the page), or Stage B.
+
 ## 24.4 Non-goals
 
 No multi-user, hosting, custody, multi-exchange or pricing. No APR or
@@ -1830,3 +1854,4 @@ projection (23.8). No trailing. No new decision path in Stages 1 and 2.
 60. Health strip and bot summary.
 61. Suggested settings from the persisted scan.
 62. Background backtest job and its preview.
+63. Re-range now (24.3a): plan preview in the confirmation, fingerprint-bound token, Engine card button.
