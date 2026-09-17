@@ -250,6 +250,8 @@
     const budget = Number(input?.budget);
     const price = Number(input?.price);
     const fee = Number(input?.feeFraction);
+    const spacingMultiple = Number(input?.minSpacingFeeMultiple);
+    const minStepAbsPct = Number(input?.minStepAbsPct);
     if (!(lower > 0) || !(upper > lower) || !Number.isInteger(grids) || grids < 2) {
       return { ok: false, problem: "Enter a lower price below the upper price and at least 2 grids." };
     }
@@ -267,15 +269,39 @@
       netBestPct: feeBoth === null ? null : (grossBest - feeBoth) * 100,
       netWorstPct: feeBoth === null ? null : (grossWorst - feeBoth) * 100,
       losesAfterFees: feeBoth !== null && grossWorst - feeBoth <= 0,
+      // config.ts's fee-aware spacing rule, verbatim: the step measured against
+      // the UPPER bound must clear max(multiple x round-trip fee, absolute
+      // floor). Save is refused otherwise, so the preview must say so first.
+      stepPctAtTop: (step / upper) * 100,
+      requiredStepPct: null,
+      tooTight: false,
       maxCapital: perOrder > 0 ? perOrder * grids : null,
       overBudget: perOrder > 0 && budget > 0 ? perOrder * grids > budget : false,
       priceState: "unknown",
     };
+    if (feeBoth !== null && Number.isFinite(spacingMultiple)) {
+      const feeFloorPct = spacingMultiple * feeBoth * 100;
+      const required = Math.max(feeFloorPct, Number.isFinite(minStepAbsPct) ? minStepAbsPct : 0);
+      result.requiredStepPct = required;
+      result.tooTight = result.stepPctAtTop < required;
+    }
     if (price > 0) {
       result.priceState =
         price < lower + step || price > upper - step ? "outside" : "inside";
     }
     return result;
+  }
+
+  /** True when any settings box holds something other than what was last
+   *  loaded into it — i.e. typed but not saved. Restart applies only what is
+   *  SAVED, so restarting over unsaved edits would keep the old grid while the
+   *  boxes still show the new one. */
+  function hasUnsavedEdits(current, loaded) {
+    for (const [name, value] of Object.entries(current ?? {})) {
+      const was = loaded && Object.hasOwn(loaded, name) ? loaded[name] : "";
+      if (String(value ?? "").trim() !== String(was ?? "").trim()) return true;
+    }
+    return false;
   }
 
   /** Points a stroke cannot show: a segment that is a single "Mx y" with no
@@ -395,6 +421,7 @@
     seriesPath,
     isolatedPoints,
     gridPreview,
+    hasUnsavedEdits,
     settingCaption,
     stagedBanner,
     stagedBaselineValue,

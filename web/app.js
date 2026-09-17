@@ -25,6 +25,7 @@ const {
   duration,
   equityPresentation,
   gridPreview,
+  hasUnsavedEdits,
   isolatedPoints,
   settingCaption,
   mergeEvents,
@@ -546,10 +547,12 @@ function renderVerdict(status) {
  */
 function gateControls(status) {
   const settled = status.phase === undefined || status.phase === "running";
-  for (const id of ["restart", "stop", "config-full-submit"]) {
+  for (const id of ["stop", "config-full-submit"]) {
     const el = $(id);
     if (el) el.disabled = !settled;
   }
+  lastSettled = settled;
+  applyRestartGate();
   const note = $("phase-note");
   if (note) {
     note.textContent = settled
@@ -745,7 +748,9 @@ async function runPending() {
   };
   notice($("panel-error"), done[action] ?? "Done. Watch the log below.");
   $("panel-error").className = "notice notice-ok";
-  if (action === "config") {
+  if (action === "config" || action === "restart") {
+    // After a save or a restart the boxes must reload from the server, not
+    // keep whatever was typed.
     configFullTouched.clear();
   }
   if (action !== "stop" && action !== "restart") requestRefresh();
@@ -831,6 +836,31 @@ const REFUSED_IDS = Object.freeze({
 });
 const configFullTouched = new Set();
 const configFullBaseline = new Map();
+// What renderConfig last put into each settings box, to tell typed-but-unsaved
+// from loaded. Restart is blocked while they differ.
+const configFullLoaded = {};
+
+function settingsFormValues() {
+  const form = $("config-full-form");
+  const values = {};
+  for (const name of NUMERIC_FIELDS) values[name] = form.elements[name]?.value ?? "";
+  return values;
+}
+
+function settingsUnsaved() {
+  return hasUnsavedEdits(settingsFormValues(), configFullLoaded);
+}
+
+let lastSettled = true;
+function applyRestartGate() {
+  const unsaved = settingsUnsaved();
+  const restart = $("restart");
+  if (restart) restart.disabled = !lastSettled || unsaved;
+  notice(
+    $("restart-note"),
+    unsaved ? "You have unsaved changes. Save them first: restarting now would keep the old grid." : null,
+  );
+}
 
 function renderConfig(payload) {
   const banner = stagedBanner(payload.staged);
@@ -848,12 +878,17 @@ function renderConfig(payload) {
   if (!hasKnownStaged) configFullBaseline.clear();
   for (const entry of Array.isArray(payload.keys) ? payload.keys : []) {
     if (entry.key === "feePctPerSide" && typeof entry.running === "number") previewFee = entry.running;
+    if (entry.key === "minSpacingFeeMultiple" && typeof entry.running === "number") {
+      previewSpacingMultiple = entry.running;
+    }
+    if (entry.key === "minStepAbsPct" && typeof entry.running === "number") previewMinStepAbsPct = entry.running;
     if (entry.access === "editable" && Object.hasOwn(CONFIG_STATE_IDS, entry.key)) {
       const input = form.elements[entry.key];
       const hasStaged = Object.hasOwn(entry, "staged");
       const shown = hasStaged ? entry.staged : entry.running;
       if (!configFullTouched.has(entry.key) && document.activeElement !== input) {
         input.value = shown === undefined || shown === null ? "" : String(shown);
+        configFullLoaded[entry.key] = input.value;
         const baseline = stagedBaselineValue(payload.staged, entry);
         if (baseline === undefined) configFullBaseline.delete(entry.key);
         else configFullBaseline.set(entry.key, baseline);
@@ -880,6 +915,7 @@ function renderConfig(payload) {
   $("geometry-refusal").className = "notice notice-warn";
   $("geometry-restart-summary").textContent = payload.geometry?.restartSummary ?? "";
   renderGridPreview();
+  applyRestartGate();
 }
 
 // ---- grid settings preview -------------------------------------------------
@@ -890,6 +926,8 @@ function renderConfig(payload) {
 
 let previewFee = null;
 let previewPrice = null;
+let previewSpacingMultiple = null;
+let previewMinStepAbsPct = null;
 
 function previewNumber(form, name) {
   const raw = (form.elements[name]?.value ?? "").trim();
@@ -913,6 +951,8 @@ function renderGridPreview() {
     budget: previewNumber(form, "totalQuoteCapital"),
     price: previewPrice ?? NaN,
     feeFraction: previewFee ?? NaN,
+    minSpacingFeeMultiple: previewSpacingMultiple ?? NaN,
+    minStepAbsPct: previewMinStepAbsPct ?? NaN,
   });
   if (!p.ok) {
     note.textContent = p.problem;
@@ -932,6 +972,11 @@ function renderGridPreview() {
     kv(list, "Most the grid can use", plain(p.maxCapital), p.overBudget ? "kv-alarm" : "");
   }
   const problems = [];
+  if (p.tooTight) {
+    problems.push(
+      `The gap is ${pct(p.stepPctAtTop)} at the top of the range, below the ${pct(p.requiredStepPct)} minimum, so Save will be refused: widen the range or use fewer grids.`,
+    );
+  }
   if (p.losesAfterFees) problems.push("A completed grid loses money after fees: widen the range or use fewer grids.");
   if (p.overBudget) problems.push("The grid can use more than the total budget: lower the amount per order or the grids.");
   if (p.priceState === "outside") {
@@ -939,6 +984,7 @@ function renderGridPreview() {
       `The price ${plain(previewPrice)} is not at least one grid inside this range, so the bot will refuse to start.`,
     );
   }
+  if (p.tooTight) note.className = "control-note grid-preview-problem";
   if (problems.length > 0) {
     note.textContent = problems.join(" ");
     note.className = "control-note grid-preview-problem";
@@ -1247,6 +1293,7 @@ window.addEventListener("hashchange", applyRoute);
 $("config-full-form").addEventListener("input", (e) => {
   if (e.target && e.target.name) configFullTouched.add(e.target.name);
   renderGridPreview();
+  applyRestartGate();
 });
 
 $("config-full-form").addEventListener("submit", async (e) => {

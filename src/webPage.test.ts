@@ -564,9 +564,12 @@ test("a lifecycle transition is shown, and gates the actions the server would re
   assert.match(jsCode, /function gateControls/);
   assert.match(
     jsCode,
-    /\["restart", "stop", "config-full-submit"\]/,
-    "the Config panel submit and lifecycle actions are gated",
+    /\["stop", "config-full-submit"\]/,
+    "the settings submit and stop are gated by the lifecycle phase",
   );
+  // Restart is gated by the phase AND by unsaved edits, in one place.
+  assert.match(jsCode, /lastSettled = settled;\s*applyRestartGate\(\)/);
+  assert.match(jsCode, /restart\.disabled = !lastSettled \|\| unsaved/);
   assert.match(html, /id="config-full-submit"/);
   assert.match(html, /id="phase-note"[^>]*role="status"/);
   // The kill switch is a safety action the server never refuses; gating it
@@ -614,7 +617,8 @@ test("the staged banner starts hidden before the first config snapshot", () => {
 });
 
 test("a successful config action releases the Config panel from stale typed values", () => {
-  const success = jsCode.match(/if \(action === "config"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+  const success =
+    jsCode.match(/if \(action === "config" \|\| action === "restart"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
   assert.match(success, /configFullTouched\.clear\(\)/);
 });
 
@@ -976,4 +980,49 @@ test("2026-09-17: a lone chart value is drawn as a point instead of an invisible
   assert.deepEqual(logic.isolatedPoints(""), []);
   assert.match(jsCode, /isolatedPoints\(bot\.d\)/);
   assert.match(jsCode, /isolatedPoints\(geo\.path\)/);
+});
+
+test("2026-09-17 review: the preview applies config.ts's fee-aware spacing rule, so it never says 'can start' on a grid Save refuses", () => {
+  const raw = browserLogic() as unknown as { gridPreview: (i: Record<string, number>) => Record<string, unknown> };
+  const plainData = (v: unknown) => JSON.parse(JSON.stringify(v)) as Record<string, number | boolean | null>;
+  // The reviewer's case: 100-101 in 3 grids at 0.075% per side. The gap is
+  // 0.33% of the upper bound; the rule needs max(4 x 0.15%, 0.15%) = 0.6%.
+  const tight = plainData(
+    raw.gridPreview({ lower: 100, upper: 101, grids: 3, price: 100.5, feeFraction: 0.00075, minSpacingFeeMultiple: 4, minStepAbsPct: 0.15 }),
+  );
+  assert.equal(tight["tooTight"], true);
+  assert.ok(Math.abs((tight["requiredStepPct"] as number) - 0.6) < 1e-9);
+  assert.ok(Math.abs((tight["stepPctAtTop"] as number) - (1 / 3 / 101) * 100) < 1e-9, "measured against the UPPER bound, as config.ts does");
+  // The canary's live grid clears it.
+  const live = plainData(
+    raw.gridPreview({ lower: 73196.52, upper: 78663.48, grids: 8, feeFraction: 0.00075, minSpacingFeeMultiple: 4, minStepAbsPct: 0.15 }),
+  );
+  assert.equal(live["tooTight"], false);
+  // At zero fees the absolute floor takes over, exactly as in config.ts.
+  const zeroFee = plainData(
+    raw.gridPreview({ lower: 100, upper: 101, grids: 10, feeFraction: 0, minSpacingFeeMultiple: 4, minStepAbsPct: 0.15 }),
+  );
+  assert.equal(zeroFee["requiredStepPct"], 0.15);
+  assert.equal(zeroFee["tooTight"], true);
+  assert.match(jsCode, /if \(p\.tooTight\) \{\s*problems\.push/);
+});
+
+test("2026-09-17 review: Restart is blocked while the settings boxes hold unsaved edits", () => {
+  const raw = browserLogic() as unknown as {
+    hasUnsavedEdits: (current: Record<string, string>, loaded: Record<string, string>) => boolean;
+  };
+  assert.equal(raw.hasUnsavedEdits({ lowerBound: "100", numGrids: "8" }, { lowerBound: "100", numGrids: "8" }), false);
+  assert.equal(raw.hasUnsavedEdits({ lowerBound: "99", numGrids: "8" }, { lowerBound: "100", numGrids: "8" }), true);
+  assert.equal(raw.hasUnsavedEdits({ lowerBound: " 100 " }, { lowerBound: "100" }), false, "whitespace is not an edit");
+  assert.equal(raw.hasUnsavedEdits({ lowerBound: "" }, {}), false, "an empty box before config loads is not an edit");
+  assert.equal(raw.hasUnsavedEdits({ lowerBound: "5" }, {}), true);
+
+  // Restart applies only what is saved. The phase gate and the unsaved gate
+  // decide it together, every poll, so neither can re-enable it over the other.
+  assert.match(jsCode, /restart\.disabled = !lastSettled \|\| unsaved/);
+  assert.doesNotMatch(jsCode, /\["restart", "stop", "config-full-submit"\]/, "the phase gate no longer sets restart on its own");
+  assert.match(jsCode, /configFullLoaded\[entry\.key\] = input\.value/);
+  // After a restart the boxes reload from the server instead of keeping typed values.
+  assert.match(jsCode, /action === "config" \|\| action === "restart"\) \{[\s\S]*?configFullTouched\.clear\(\)/);
+  assert.match(html, /id="restart-note"[^>]*hidden/);
 });
