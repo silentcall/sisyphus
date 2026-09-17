@@ -1621,6 +1621,12 @@ $("restart").addEventListener("click", () => {
   void control("restart");
 });
 
+// 24.3d: the second exit choice is the kill switch itself, offered where the
+// operator is deciding how to stop. Never gated, like the masthead Halt.
+$("stop-cancel").addEventListener("click", () => {
+  void control("kill");
+});
+
 $("kill").addEventListener("click", () => {
   void control("kill");
 });

@@ -860,6 +860,22 @@ body {
   font-weight: 600;
 }
 
+.stop-choice {
+  margin: 0;
+  padding: 0.85rem 1rem 0.2rem;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  display: grid;
+  gap: 0.6rem;
+}
+
+.stop-choice > legend {
+  padding: 0 0.35rem;
+  color: var(--text-dim);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
 .settings-actions {
   padding-top: 0.25rem;
 }

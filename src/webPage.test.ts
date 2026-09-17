@@ -1310,3 +1310,16 @@ test("24.3c: Save and restart is the primary settings action; Restart itself liv
   assert.match(handler, /configPayload\(\$\("config-full-form"\), configFullBaseline\)/, "only changed boxes are sent");
   assert.match(handler, /control\("apply", payload\)/);
 });
+
+test("24.3d: stopping offers keep-orders or cancel-and-halt; the cancel choice is the ungated kill switch", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  const choice = bot.slice(bot.indexOf('<fieldset class="stop-choice">'), bot.indexOf("</fieldset>"));
+  assert.match(choice, /id="stop"[^>]*>Stop, leave orders resting</);
+  assert.match(choice, /id="stop-cancel"[^>]*>Cancel all orders and halt</);
+  assert.match(choice, /Selling held coin at stop is not offered yet/, "the missing third choice is stated, not implied");
+  assert.match(jsCode, /\$\("stop-cancel"\)\.addEventListener\("click", \(\) => \{\s*void control\("kill"\);/);
+  const gate = jsCode.slice(jsCode.indexOf("function gateControls"));
+  assert.ok(!/"stop-cancel"/.test(gate.slice(0, gate.indexOf("\n}"))), "a way to cancel everything is never disabled");
+  const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
+  assert.ok(globalArea.includes('id="kill"'), "the masthead Halt stays");
+});

@@ -253,14 +253,25 @@
           <div class="control-row">
             <button id="restart" class="button" type="button">Restart</button>
             <button id="rerange" class="button" type="button">Re-range to the latest scan</button>
-            <button id="stop" class="button" type="button">Stop the bot</button>
           </div>
+          <!-- 24.3d: stopping is a choice about the orders, as grid products ask it. -->
+          <fieldset class="stop-choice">
+            <legend>Stop the bot, and choose what happens to the orders</legend>
+            <div class="control-row">
+              <button id="stop" class="button" type="button">Stop, leave orders resting</button>
+              <button id="stop-cancel" class="button button-alarm" type="button">Cancel all orders and halt</button>
+            </div>
+            <p class="control-note">
+              Leaving orders resting means fills keep happening while the bot is down, and their paired sells are
+              placed when it starts again. Cancelling halts the bot and keeps whatever coin it holds; restart to
+              resume. Selling held coin at stop is not offered yet.
+            </p>
+          </fieldset>
           <p id="rerange-note" class="notice notice-warn" role="status" hidden></p>
           <p class="control-note">
             Restart runs whatever is saved and leaves resting orders in place. Re-range cancels the resting orders
             and restarts on the range the latest scan derived; held coin is kept, not sold. You see exactly what
-            each will do before you confirm. Stopping leaves orders on the exchange and
-            stays down until started from the host. To cancel every order and halt, use Halt at the top.
+            each will do before you confirm.
           </p>
         </section>
 

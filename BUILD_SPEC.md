@@ -1882,6 +1882,21 @@ summary. Destructive, so confirmed; refused mid-transition. The page makes
 "Save and restart" the primary settings button, keeps "Save only", and moves
 Restart to the Engine card so it is not mistaken for applying the form.
 
+### 24.3d Amendment 2026-09-17 — Stop with an exit choice (two of three)
+
+Grid products ask what happens to the orders at stop. Two answers already
+exist server-side and are now offered together in the Engine card: "Stop,
+leave orders resting" (the stop action) and "Cancel all orders and halt"
+(the kill action, never gated, same as the masthead Halt; held coin is kept).
+
+NOT built, deliberately: "sell held coin at stop". Selling inventory
+maker-only can take many attempts and must survive a crash or restart part
+way, which today exists only inside the persisted 13.3 rotation machine
+(its DISPOSED step, `disposeInventoryCore`, the disposal ledger). A stop path
+that sells without that persistence could double-sell or strand a partial
+sale across a restart. It needs its own design and amendment first; the page
+says it is not offered yet.
+
 ## 24.4 Non-goals
 
 No multi-user, hosting, custody, multi-exchange or pricing. No APR or
@@ -1898,3 +1913,4 @@ projection (23.8). No trailing. No new decision path in Stages 1 and 2.
 63. Re-range now (24.3a): plan preview in the confirmation, fingerprint-bound token, Engine card button.
 64. Apply a chosen range to a running grid (24.3b): optional bounds on the manual re-range, double validation, Grid settings button.
 65. Save and restart as one confirmed action (24.3c).
+66. Stop with an exit choice, keep-or-cancel (24.3d); sell-at-stop deferred pending its own persisted design.
