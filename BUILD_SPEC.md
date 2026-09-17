@@ -1789,9 +1789,13 @@ and an operator-run `/code-review` before it goes near live.
 
 ## 24.2 Stage 2 — set up like a mature bot (fills the form, never trades)
 
-- **Suggested settings.** A button fills Grid settings from the latest
-  persisted scan's derived range for the running symbol, and lists the checks
-  that range passed. It never scans on request (the Candidates rule).
+- **Suggested settings.** A button fills the range in Grid settings from the
+  latest persisted scan's derived range for the running symbol, stating the
+  scan's age and the derived gap. It never scans on request (the Candidates
+  rule), refuses a stale scan instead of suggesting old numbers, and never
+  saves: the operator still reviews the preview and presses Save. The 13.3
+  re-range checklist is not persisted in the snapshot, so the button does not
+  claim it passed.
 - **Backtest in the preview.** Runs as a background job like screening,
   never on the request path (23.3), rate-limited, and reports cycles, fees and
   worst drawdown over a stated window with Section 22's caveats beside it.

@@ -131,3 +131,17 @@ test("the list is capped so one panel cannot render the whole universe", () => {
   assert.equal(p.candidates.length, 10);
   assert.equal(p.candidates[0]!.symbol, "S39USDT", "capped after ranking, not before");
 });
+
+test("24.2: the incumbent's own row is always served, even when it ranks below the capped lists", () => {
+  const rows = [
+    row("BTCUSDT", 13.9, { role: "incumbent", range: { lowerBound: 73765.36, upperBound: 79274.82, stepPctAtTop: 0.87 } }),
+    ...Array.from({ length: 15 }, (_, i) => row(`HOT${i}USDT`, 100 + i)),
+  ];
+  const p = candidatesPayload(rows, NOW, 6 * HOUR, 10);
+  assert.equal(p.candidates.length, 10);
+  assert.ok(!p.candidates.some((c) => c.symbol === "BTCUSDT"), "the incumbent is outranked out of the list");
+  assert.equal(p.incumbent, "BTCUSDT");
+  assert.equal(p.incumbentRow?.symbol, "BTCUSDT");
+  assert.equal(p.incumbentRow?.lowerBound, 73765.36);
+  assert.equal(candidatesPayload([], NOW, 6 * HOUR).incumbentRow, null);
+});

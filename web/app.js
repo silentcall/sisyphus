@@ -30,6 +30,7 @@ const {
   healthItems,
   isolatedPoints,
   settingCaption,
+  suggestedRange,
   mergeEvents,
   olderButtonState,
   orderView,
@@ -1393,6 +1394,41 @@ window.addEventListener("hashchange", applyRoute);
 
 $("config-full-form").addEventListener("input", (e) => {
   if (e.target && e.target.name) configFullTouched.add(e.target.name);
+  renderGridPreview();
+  applyRestartGate();
+});
+
+// 24.2: fill the range from the latest SAVED scan. It reads, it never scans,
+// and it never saves: the operator reviews the preview and presses Save.
+$("suggest-range").addEventListener("click", async () => {
+  const note = $("suggest-note");
+  const symbol = lastStatus?.symbol;
+  if (!symbol) {
+    notice(note, "Waiting for the bot's status.");
+    return;
+  }
+  const res = await api("/api/candidates");
+  if (res.status !== 200) {
+    notice(note, "Could not read the latest scan.");
+    return;
+  }
+  const s = suggestedRange(res.body, symbol);
+  if (!s.ok) {
+    notice(note, s.problem);
+    note.className = "control-note grid-preview-problem";
+    return;
+  }
+  const form = $("config-full-form");
+  for (const [name, value] of [
+    ["lowerBound", s.lower],
+    ["upperBound", s.upper],
+  ]) {
+    form.elements[name].value = String(value);
+    configFullTouched.add(name);
+  }
+  const gap = s.stepPctAtTop === null ? "" : ` with a ${s.stepPctAtTop.toFixed(2)}% gap at the top`;
+  notice(note, `Filled from the scan ${s.age}: ${s.lower} to ${s.upper}${gap}. Check the preview, then Save.`);
+  note.className = "control-note";
   renderGridPreview();
   applyRestartGate();
 });

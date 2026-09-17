@@ -1132,3 +1132,33 @@ test("24.1: the Bot page has one tabbed Activity card, fetches orders and cycles
   const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
   assert.ok(globalArea.includes('id="health"'), "health is visible from every route");
 });
+
+test("24.2: suggested range comes only from a fresh saved scan's row for the running symbol, and never saves", () => {
+  const raw = browserLogic() as unknown as {
+    suggestedRange: (p: unknown, symbol: string) => Record<string, unknown>;
+  };
+  const plain = (v: unknown) => JSON.parse(JSON.stringify(v)) as Record<string, unknown>;
+  const row = { symbol: "BTCUSDT", role: "incumbent", eligible: true, lowerBound: 73765.36, upperBound: 79274.82, stepPctAtTop: 0.87 };
+  const fresh = { scanTs: 1, ageMs: 20 * 60_000, stale: false, incumbent: "BTCUSDT", candidates: [row], rejected: [] };
+  const ok = plain(raw.suggestedRange(fresh, "BTCUSDT"));
+  assert.equal(ok["ok"], true);
+  assert.equal(ok["lower"], 73765.36);
+  assert.equal(ok["upper"], 79274.82);
+  assert.equal(ok["age"], "20m ago");
+  // The capped lists can omit a low-scoring incumbent; its own row is still used.
+  const outranked = { ...fresh, candidates: [{ ...row, symbol: "HOTUSDT", role: "candidate" }], incumbentRow: row };
+  assert.equal(plain(raw.suggestedRange(outranked, "BTCUSDT"))["ok"], true);
+  // An unhealthy incumbent lands in `rejected`; its derived range is still its own.
+  assert.equal(plain(raw.suggestedRange({ ...fresh, candidates: [], rejected: [row] }, "BTCUSDT"))["ok"], true);
+  assert.match(String(plain(raw.suggestedRange({ ...fresh, stale: true }, "BTCUSDT"))["problem"]), /too old/);
+  assert.match(String(plain(raw.suggestedRange({ scanTs: null }, "BTCUSDT"))["problem"]), /No scan/);
+  assert.match(String(plain(raw.suggestedRange(fresh, "ETHUSDT"))["problem"]), /no row for ETHUSDT/);
+  // A candidate row for the same symbol is not the incumbent's derived range.
+  assert.equal(plain(raw.suggestedRange({ ...fresh, candidates: [{ ...row, role: "candidate" }] }, "BTCUSDT"))["ok"], false);
+  assert.match(String(plain(raw.suggestedRange({ ...fresh, candidates: [{ ...row, lowerBound: null }] }, "BTCUSDT"))["problem"]), /could not derive/);
+
+  const handler = jsCode.slice(jsCode.indexOf('$("suggest-range").addEventListener'), jsCode.indexOf('$("config-full-form").addEventListener("submit"'));
+  assert.match(handler, /api\("\/api\/candidates"\)/, "reads the saved scan");
+  assert.ok(!/control\(|\/api\/control\//.test(handler), "never scans and never saves");
+  assert.match(handler, /configFullTouched\.add\(name\)/, "filled values count as edits, so Restart stays blocked until Save");
+});

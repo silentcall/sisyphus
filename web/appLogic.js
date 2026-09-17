@@ -331,6 +331,35 @@
     return said(message);
   }
 
+  /** 24.2: the range the latest persisted scan derived for the running symbol,
+   *  or the reason there is none. Reads /api/candidates' shape; never scans. */
+  function suggestedRange(payload, symbol) {
+    if (!payload || payload.scanTs === null || payload.scanTs === undefined) {
+      return { ok: false, problem: "No scan has been saved yet. Run screening in Tools first." };
+    }
+    const age = duration(Number(payload.ageMs));
+    if (payload.stale) {
+      return { ok: false, problem: `The latest scan is from ${age}, too old to suggest from. Run screening in Tools first.` };
+    }
+    // The incumbent's own row first: the best-first lists are capped and a
+    // low-scoring incumbent falls off them. The lists remain a fallback.
+    const views = [payload.incumbentRow, ...(payload.candidates ?? []), ...(payload.rejected ?? [])];
+    const mine = views.find((v) => v && v.symbol === symbol && v.role === "incumbent");
+    if (!mine) {
+      return { ok: false, problem: `The latest scan (${age}) has no row for ${symbol}. Run screening in Tools first.` };
+    }
+    if (!(mine.lowerBound > 0) || !(mine.upperBound > mine.lowerBound)) {
+      return { ok: false, problem: `The latest scan (${age}) could not derive a range for ${symbol}.` };
+    }
+    return {
+      ok: true,
+      lower: mine.lowerBound,
+      upper: mine.upperBound,
+      stepPctAtTop: typeof mine.stepPctAtTop === "number" ? mine.stepPctAtTop : null,
+      age,
+    };
+  }
+
   /** One resting order as the Orders tab shows it (24.1). */
   function orderView(order, mid, nowMs, currentGeneration = null) {
     const price = Number(order?.price);
@@ -591,6 +620,7 @@
     hasUnsavedEdits,
     healthItems,
     orderView,
+    suggestedRange,
     settingCaption,
     stagedBanner,
     stagedBaselineValue,

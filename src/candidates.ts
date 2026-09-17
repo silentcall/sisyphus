@@ -34,6 +34,10 @@ export interface CandidatesPayload {
   /** Older than the caller's threshold. Shown, never hidden — with its age. */
   stale: boolean;
   incumbent: string | null;
+  /** 24.2: the incumbent's own row, always, whatever its rank. The best-first
+   *  lists are capped, and a healthy but low-scoring incumbent falls off them,
+   *  which left "use the suggested range" with nothing to read. */
+  incumbentRow: CandidateView | null;
   /** Eligible rows, best first. */
   candidates: CandidateView[];
   /** Ineligible rows with the scanner's reasons — often the more useful half. */
@@ -92,7 +96,15 @@ export function candidatesPayload(
   limit = 10,
 ): CandidatesPayload {
   if (rows.length === 0) {
-    return { scanTs: null, ageMs: null, stale: true, incumbent: null, candidates: [], rejected: [] };
+    return {
+      scanTs: null,
+      ageMs: null,
+      stale: true,
+      incumbent: null,
+      incumbentRow: null,
+      candidates: [],
+      rejected: [],
+    };
   }
   const scanTs = rows[0]!.ts;
   const views = rows.map(toView);
@@ -102,6 +114,7 @@ export function candidatesPayload(
     ageMs: Math.max(0, nowMs - scanTs),
     stale: nowMs - scanTs > maxAgeMs,
     incumbent: views.find((v) => v.role === "incumbent")?.symbol ?? null,
+    incumbentRow: views.find((v) => v.role === "incumbent") ?? null,
     candidates: views
       .filter((v) => v.eligible)
       .sort(byScore)
