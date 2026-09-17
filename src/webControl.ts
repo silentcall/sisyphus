@@ -204,6 +204,20 @@ export const SCREEN_COOLDOWN_MS = 10 * 60_000;
  *  exchange weight budget, not one operator's patience. */
 let lastScreeningAt = 0;
 
+/** 24.3b: the operator's chosen range from a request, if any. Both bounds as
+ *  finite numbers, or neither; anything else is "invalid". */
+export function chosenBounds(
+  payload: Record<string, unknown>,
+): { lowerBound: number; upperBound: number } | null | "invalid" {
+  const lower = payload["lowerBound"];
+  const upper = payload["upperBound"];
+  if (lower === undefined && upper === undefined) return null;
+  if (typeof lower !== "number" || typeof upper !== "number" || !Number.isFinite(lower) || !Number.isFinite(upper)) {
+    return "invalid";
+  }
+  return { lowerBound: lower, upperBound: upper };
+}
+
 /** Test seam: the cooldown is process state, not per-instance state. */
 export function resetScreeningCooldown(): void {
   lastScreeningAt = 0;
@@ -472,7 +486,16 @@ export type RotationRefusalReason =
   | "the requested symbol is not eligible in the latest scan"
   | "the latest scan has no current-symbol range"
   | "the latest scan could not derive a current-symbol range"
-  | "the latest scan data is invalid";
+  | "the latest scan data is invalid"
+  | "the chosen range is not valid";
+
+/** 24.3b: a re-range may carry the operator's own range; both bounds or none. */
+export interface RerangeRequest {
+  kind: "rotate" | "rerange";
+  toSymbol: string;
+  lowerBound?: number;
+  upperBound?: number;
+}
 
 export type RotationRequestResult =
   { ok: true; handoff: () => void } | { ok: false; reason: RotationRefusalReason };
@@ -499,7 +522,7 @@ export interface ControlDeps {
    * the confirmation token. Absent = the old one-line summary. Pure read: it
    * never starts anything.
    */
-  previewRerange?: () =>
+  previewRerange?: (bounds?: { lowerBound: number; upperBound: number }) =>
     | { ok: true; summary: string[]; fingerprint: string }
     | { ok: false; reason: string };
   /**
@@ -528,7 +551,7 @@ export interface ControlDeps {
   restart: (reason: string) => void;
   /** Validates and prepares the same rotation request Stage B raises. The
    *  returned handoff stops the engine and runs rotate.ts's state machine. */
-  requestRotation: (req: { kind: "rotate" | "rerange"; toSymbol: string }) => RotationRequestResult;
+  requestRotation: (req: RerangeRequest) => RotationRequestResult;
   alert: (text: string) => Promise<boolean>;
   now?: () => number;
   /**
@@ -664,9 +687,20 @@ export async function runControlAction(
       if (kind === "rotate" && !/^[A-Z0-9]{5,20}$/.test(to)) {
         return { status: 400, body: { error: "invalid symbol" } };
       }
+      const chosen = chosenBounds(payload);
+      if (chosen === "invalid") {
+        return { status: 400, body: { error: "give both the lowest and the highest price, as numbers" } };
+      }
+      if (chosen !== null && kind !== "rerange") {
+        return { status: 400, body: { error: "a rotation to another symbol takes the scan's range, not a chosen one" } };
+      }
+      if (chosen !== null && deps.previewRerange === undefined) {
+        // A chosen range is only ever validated through the preview.
+        return { status: 404, body: { error: "not found" } };
+      }
       if (kind === "rerange" && deps.previewRerange !== undefined) {
-        // 24.3a: the plan, and any refusal, before a token exists.
-        const preview = deps.previewRerange();
+        // 24.3a/b: the plan, and any refusal, before a token exists.
+        const preview = deps.previewRerange(chosen ?? undefined);
         if (!preview.ok) {
           deps.store.addEvent("web-control", `rerange refused before confirmation: ${preview.reason}`, now);
           return { status: 400, body: { error: preview.reason } };
@@ -823,7 +857,10 @@ export async function runControlAction(
     case "rotate": {
       const kind = payload["kind"] === "rerange" ? "rerange" : "rotate";
       const to = kind === "rerange" ? deps.config.symbol : String(payload["toSymbol"]);
-      const result = deps.requestRotation({ kind, toSymbol: to });
+      const chosen = chosenBounds(payload);
+      const result = deps.requestRotation(
+        chosen !== null && chosen !== "invalid" && kind === "rerange" ? { kind, toSymbol: to, ...chosen } : { kind, toSymbol: to },
+      );
       if (!result.ok) {
         deps.store.addEvent("web-control", `${kind} refused: ${result.reason}`, now);
         return {

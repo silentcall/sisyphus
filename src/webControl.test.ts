@@ -8,6 +8,7 @@ import {
   ActionLimiter,
   ConfirmStore,
   runControlAction,
+  chosenBounds,
   resetScreeningCooldown,
   resetBacktestCooldown,
   validateConfigPatch,
@@ -22,7 +23,7 @@ import {
 } from "./webControl.js";
 import { buildConfig } from "./config.js";
 import { GridStore } from "./state.js";
-import { rangeMarginViolation } from "./index.js";
+import { chosenRangeErrors, manualRotationPlan, rangeMarginViolation } from "./index.js";
 
 const NOW = Date.UTC(2026, 7, 1, 9, 0, 0);
 const SESSION = "session-hash-a";
@@ -845,4 +846,87 @@ test("24.3a: the confirmation shows the plan and is bound to it; a changed plan 
   ok.afterResponse?.();
   assert.equal(handedOff, 1, "the confirmed plan hands off exactly once");
   h.store.close();
+});
+
+
+// ---- 24.3b: a chosen range on a running grid -----------------------------------
+
+test("24.3b: a chosen range must give both bounds as numbers, and only a re-range takes one", async () => {
+  assert.equal(chosenBounds({}), null);
+  assert.deepEqual(chosenBounds({ lowerBound: 8, upperBound: 9 }), { lowerBound: 8, upperBound: 9 });
+  assert.equal(chosenBounds({ lowerBound: 8 }), "invalid");
+  assert.equal(chosenBounds({ lowerBound: "8", upperBound: 9 }), "invalid");
+  assert.equal(chosenBounds({ lowerBound: Number.NaN, upperBound: 9 }), "invalid");
+
+  const h = harness({ previewRerange: () => ({ ok: true, summary: ["x"], fingerprint: "f" }) });
+  const one = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange", lowerBound: 8 }, sessionId: SESSION });
+  assert.equal(one.status, 400);
+  const toOther = await runControlAction(h.deps, {
+    action: "rotate",
+    payload: { toSymbol: "ADAUSDT", lowerBound: 8, upperBound: 9 },
+    sessionId: SESSION,
+  });
+  assert.equal(toOther.status, 400, "a symbol rotation never takes a chosen range");
+  assert.equal(h.deps.confirms.size, 0, "no token for a malformed request");
+  h.store.close();
+
+  const noPreview = harness();
+  const r = await runControlAction(noPreview.deps, {
+    action: "rotate",
+    payload: { kind: "rerange", lowerBound: 8, upperBound: 9 },
+    sessionId: SESSION,
+  });
+  assert.equal(r.status, 404, "a chosen range is only ever validated through the preview");
+  noPreview.store.close();
+});
+
+test("24.3b: the chosen bounds reach the preview and, once confirmed, the rotation request", async () => {
+  const seen: unknown[] = [];
+  const requests: unknown[] = [];
+  const h = harness({
+    previewRerange: (bounds) => {
+      seen.push(bounds);
+      return { ok: true, summary: ["plan"], fingerprint: `${bounds?.lowerBound}|${bounds?.upperBound}|chosen` };
+    },
+    requestRotation: (req) => {
+      requests.push(req);
+      return { ok: true, handoff: () => {} };
+    },
+  });
+  const payload = { kind: "rerange", lowerBound: 8.1, upperBound: 8.9 };
+  const r = await confirmed(h, "rotate", payload);
+  assert.equal(r.status, 200);
+  assert.deepEqual(seen[0], { lowerBound: 8.1, upperBound: 8.9 });
+  assert.deepEqual(requests, [{ kind: "rerange", toSymbol: "LINKUSDT", lowerBound: 8.1, upperBound: 8.9 }]);
+  h.store.close();
+});
+
+test("24.3b: a chosen range is refused by startup's own rules and by the live-price margin", () => {
+  const ok = chosenRangeErrors(BASE_RAW, { lowerBound: 8.0, upperBound: 8.6 }, 8.3);
+  assert.deepEqual(ok, []);
+  const inverted = chosenRangeErrors(BASE_RAW, { lowerBound: 9, upperBound: 8 }, 8.3);
+  assert.ok(inverted.length > 0, "bound order is startup's rule");
+  const tight = chosenRangeErrors(BASE_RAW, { lowerBound: 8.29, upperBound: 8.31 }, 8.3);
+  assert.ok(tight.some((e) => /fee-aware spacing/.test(e)), "spacing is startup's rule");
+  const outside = chosenRangeErrors(BASE_RAW, { lowerBound: 8.25, upperBound: 8.9 }, 8.3);
+  assert.ok(outside.some((e) => /not inside/.test(e)), "the price must sit a step inside, or the restart would refuse");
+  const noPrice = chosenRangeErrors(BASE_RAW, { lowerBound: 8.0, upperBound: 8.6 }, 0);
+  assert.deepEqual(noPrice, ["there is no live price yet to check the range against"], "no price is a refusal, not a pass");
+});
+
+test("24.3b: a chosen-range plan uses the operator's bounds and never reads the scan", () => {
+  let scanned = 0;
+  const store = { latestScanRows: () => { scanned += 1; return []; } };
+  const plan = manualRotationPlan(
+    { kind: "rerange", toSymbol: "LINKUSDT", lowerBound: 8.1, upperBound: 8.9 },
+    store as never,
+    { symbol: "LINKUSDT", scanIntervalHours: 6 },
+    1234,
+  );
+  assert.equal(plan.lowerBound, 8.1);
+  assert.equal(plan.upperBound, 8.9);
+  assert.equal(plan.disposeAuthorized, false, "the page never authorises disposal");
+  assert.equal(plan.origin, "manual");
+  assert.equal(plan.scanTs, 1234);
+  assert.equal(scanned, 0);
 });

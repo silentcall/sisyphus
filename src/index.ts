@@ -312,12 +312,50 @@ export function rotationInventoryRefusal(
     : null;
 }
 
+/**
+ * 24.3b: why an operator-chosen range cannot be applied, or [] when it can.
+ * Startup's own rules over the raw config file (which is what the restart
+ * after the re-range will actually load), then the live-price margin: a range
+ * the price is not a step inside would flatten the grid and refuse to restart.
+ */
+export function chosenRangeErrors(
+  raw: Record<string, unknown>,
+  bounds: { lowerBound: number; upperBound: number },
+  price: number,
+): string[] {
+  let next: GridBotConfig;
+  try {
+    next = buildConfig({ ...raw, lowerBound: bounds.lowerBound, upperBound: bounds.upperBound });
+  } catch (e) {
+    if (e instanceof ConfigError) return [...e.errors];
+    throw e;
+  }
+  if (!(price > 0)) return ["there is no live price yet to check the range against"];
+  const violation = rangeMarginViolation(next, price);
+  return violation === null ? [] : [violation];
+}
+
 export function manualRotationPlan(
-  req: { kind: "rotate" | "rerange"; toSymbol: string },
+  req: { kind: "rotate" | "rerange"; toSymbol: string; lowerBound?: number; upperBound?: number },
   store: Pick<GridStore, "latestScanRows">,
   config: Pick<GridBotConfig, "symbol" | "scanIntervalHours">,
   nowMs: number,
 ): RotationPlan {
+  if (req.kind === "rerange" && req.lowerBound !== undefined && req.upperBound !== undefined) {
+    // 24.3b: the operator's range. No scan is involved; scanTs is only logged.
+    return {
+      kind: "rerange",
+      origin: "manual",
+      fromSymbol: config.symbol,
+      toSymbol: config.symbol,
+      lowerBound: req.lowerBound,
+      upperBound: req.upperBound,
+      disposeQty: "0",
+      disposeAuthorized: false,
+      scanTs: nowMs,
+      createdAt: nowMs,
+    };
+  }
   const rows = store.latestScanRows();
   if (req.kind === "rerange") {
     const range = rerangeFromScan(rows, config, nowMs);
@@ -353,7 +391,7 @@ export type ManualRotationPreparation =
   { ok: true; plan: RotationPlan } | { ok: false; reason: RotationRefusalReason; detail: string };
 
 export function prepareManualRotation(
-  req: { kind: "rotate" | "rerange"; toSymbol: string },
+  req: { kind: "rotate" | "rerange"; toSymbol: string; lowerBound?: number; upperBound?: number },
   store: Pick<GridStore, "latestScanRows">,
   config: Pick<GridBotConfig, "shadowMode" | "symbol" | "scanIntervalHours">,
   nowMs: number,
@@ -1423,7 +1461,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         // 24.3a: the plan, with the same checks requestRotation runs, shown
         // before any confirmation token exists. The fingerprint binds the token
         // to these bounds and this scan; a newer scan invalidates it.
-        previewRerange: () => {
+        previewRerange: (bounds) => {
           if (transitions.phase !== "running") return { ok: false, reason: "a transition is already in flight" };
           const cost = risk.unrealized(0).costQuote;
           const cap = config.maxRotateInventoryQuote;
@@ -1436,7 +1474,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
             };
           }
           const nowMs = Date.now();
-          const prepared = prepareManualRotation({ kind: "rerange", toSymbol: config.symbol }, store, config, nowMs);
+          if (bounds !== undefined) {
+            const errors = chosenRangeErrors(readRawConfig(), bounds, (lastBid + lastAsk) / 2);
+            if (errors.length > 0) return { ok: false, reason: errors.join("; ") };
+          }
+          const prepared = prepareManualRotation(
+            { kind: "rerange", toSymbol: config.symbol, ...(bounds ?? {}) },
+            store,
+            config,
+            nowMs,
+          );
           if (!prepared.ok) return { ok: false, reason: prepared.reason };
           const plan = prepared.plan;
           const open = store.openOrders().filter((o) => o.symbol === config.symbol);
@@ -1445,10 +1492,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           const age = minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
           return {
             ok: true,
-            fingerprint: `${plan.lowerBound}|${plan.upperBound}|${plan.scanTs}`,
+            // A chosen range is fixed by the request itself; a scan range is
+            // bound to the scan it came from.
+            fingerprint:
+              bounds !== undefined
+                ? `${plan.lowerBound}|${plan.upperBound}|chosen`
+                : `${plan.lowerBound}|${plan.upperBound}|${plan.scanTs}`,
             summary: [
               `re-range ${config.symbol} from ${config.lowerBound} to ${config.upperBound}, ` +
-                `onto ${plan.lowerBound} to ${plan.upperBound} (from the latest scan, ${age})`,
+                `onto ${plan.lowerBound} to ${plan.upperBound} ` +
+                (bounds !== undefined ? "(the range you chose)" : `(from the latest scan, ${age})`),
               `cancels all ${open.length} resting orders now (${buys} buys, ${open.length - buys} sells)`,
               `held coin costing ${cost.toFixed(2)} is not sold: it stays in the account outside the new grid ` +
                 `(a re-range allows up to ${cap})`,
@@ -1462,6 +1515,19 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
             config.maxRotateInventoryQuote,
           );
           if (inventoryRefusal !== null) return { ok: false, reason: inventoryRefusal };
+          if (req.lowerBound !== undefined && req.upperBound !== undefined) {
+            // 24.3b: validated again at execution. The price or the file may
+            // have moved since the operator was shown the plan.
+            const errors = chosenRangeErrors(
+              readRawConfig(),
+              { lowerBound: req.lowerBound, upperBound: req.upperBound },
+              (lastBid + lastAsk) / 2,
+            );
+            if (errors.length > 0) {
+              onEvent("web-control", `manual rerange to a chosen range refused: ${errors.join("; ")}`);
+              return { ok: false, reason: "the chosen range is not valid" };
+            }
+          }
           const prepared = prepareManualRotation(req, store, config, Date.now());
           if (!prepared.ok) {
             // The client gets only a closed-set reason; the operator log keeps

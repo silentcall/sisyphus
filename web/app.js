@@ -846,7 +846,7 @@ async function runPending() {
   };
   notice($("panel-error"), done[action] ?? "Done. Watch the log below.");
   $("panel-error").className = "notice notice-ok";
-  if (action === "config" || action === "restart") {
+  if (action === "config" || action === "restart" || action === "rotate") {
     // After a save or a restart the boxes must reload from the server, not
     // keep whatever was typed.
     configFullTouched.clear();
@@ -949,8 +949,37 @@ function settingsUnsaved() {
   return hasUnsavedEdits(settingsFormValues(), configFullLoaded);
 }
 
+// 24.3b: the running range, to enable "Apply this range now" only when the
+// typed range differs from what the engine is trading.
+let runningRange = null;
+
+function applyRangeGate() {
+  const button = $("apply-range");
+  const note = $("apply-range-note");
+  if (!button) return;
+  const form = $("config-full-form");
+  const lower = Number((form.elements["lowerBound"]?.value ?? "").trim());
+  const upper = Number((form.elements["upperBound"]?.value ?? "").trim());
+  const typed = Number.isFinite(lower) && Number.isFinite(upper) && lower > 0 && upper > lower;
+  const differs = typed && runningRange !== null && (lower !== runningRange.lower || upper !== runningRange.upper);
+  button.disabled = !lastSettled || !differs;
+  // Only the range moves this way; say so when other boxes were changed too.
+  const others = ["numGrids", "quotePerOrder", "totalQuoteCapital"].some(
+    (name) => String(form.elements[name]?.value ?? "").trim() !== String(configFullLoaded[name] ?? "").trim(),
+  );
+  note.className = "control-note";
+  if (differs && others) {
+    notice(note, "Apply this range now moves only the range. Grids, amount per order and budget still need Save and Restart.");
+  } else if (differs) {
+    notice(note, "Apply this range now cancels the resting orders first, so it works even while sells are resting.");
+  } else {
+    notice(note, null);
+  }
+}
+
 let lastSettled = true;
 function applyRestartGate() {
+  applyRangeGate();
   const unsaved = settingsUnsaved();
   const restart = $("restart");
   if (restart) restart.disabled = !lastSettled || unsaved;
@@ -976,6 +1005,12 @@ function renderConfig(payload) {
   if (!hasKnownStaged) configFullBaseline.clear();
   for (const entry of Array.isArray(payload.keys) ? payload.keys : []) {
     if (entry.key === "feePctPerSide" && typeof entry.running === "number") previewFee = entry.running;
+    if (entry.key === "lowerBound" && typeof entry.running === "number") {
+      runningRange = { lower: entry.running, upper: runningRange?.upper ?? NaN };
+    }
+    if (entry.key === "upperBound" && typeof entry.running === "number") {
+      runningRange = { lower: runningRange?.lower ?? NaN, upper: entry.running };
+    }
     if (entry.key === "minSpacingFeeMultiple" && typeof entry.running === "number") {
       previewSpacingMultiple = entry.running;
     }
@@ -1542,6 +1577,20 @@ $("rerange").addEventListener("click", async () => {
   notice($("rerange-note"), null);
   const result = await control("rotate", { kind: "rerange" });
   if (result && !result.ok) notice($("rerange-note"), `Re-range not started: ${result.message}`);
+});
+
+// 24.3b: the typed range through the same plan-first confirmation as Re-range.
+$("apply-range").addEventListener("click", async () => {
+  const form = $("config-full-form");
+  const lowerBound = Number(form.elements["lowerBound"].value.trim());
+  const upperBound = Number(form.elements["upperBound"].value.trim());
+  const result = await control("rotate", { kind: "rerange", lowerBound, upperBound });
+  // A first call opens the plan confirmation and returns null; only a refusal
+  // made before any token (range invalid, cap, transition) comes back here.
+  if (result && !result.ok) {
+    notice($("apply-range-note"), `Range not applied: ${result.message}`);
+    $("apply-range-note").className = "control-note grid-preview-problem";
+  }
 });
 
 $("stop").addEventListener("click", () => {

@@ -618,7 +618,7 @@ test("the staged banner starts hidden before the first config snapshot", () => {
 
 test("a successful config action releases the Config panel from stale typed values", () => {
   const success =
-    jsCode.match(/if \(action === "config" \|\| action === "restart"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+    jsCode.match(/if \(action === "config" \|\| action === "restart" \|\| action === "rotate"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
   assert.match(success, /configFullTouched\.clear\(\)/);
 });
 
@@ -1027,7 +1027,7 @@ test("2026-09-17 review: Restart is blocked while the settings boxes hold unsave
   assert.doesNotMatch(jsCode, /\["restart", "stop", "config-full-submit"\]/, "the phase gate no longer sets restart on its own");
   assert.match(jsCode, /configFullLoaded\[entry\.key\] = input\.value/);
   // After a restart the boxes reload from the server instead of keeping typed values.
-  assert.match(jsCode, /action === "config" \|\| action === "restart"\) \{[\s\S]*?configFullTouched\.clear\(\)/);
+  assert.match(jsCode, /action === "config" \|\| action === "restart" \|\| action === "rotate"\) \{[\s\S]*?configFullTouched\.clear\(\)/);
   assert.match(html, /id="restart-note"[^>]*hidden/);
 });
 
@@ -1257,11 +1257,16 @@ test("24.3a: Re-range sits in the Engine card, is gated by the lifecycle, and go
   assert.match(jsCode, /control\("rotate", \{ kind: "rerange" \}\)/);
   assert.match(jsCode, /Re-range not started: \$\{result\.message\}/, "a pre-confirmation refusal is shown");
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const preview = index.slice(index.indexOf("previewRerange: () => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
+  const preview = index.slice(index.indexOf("previewRerange: (bounds) => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
   assert.match(preview, /transitions\.phase !== "running"/);
   assert.match(preview, /rotationInventoryRefusal\(cost, cap\)/, "the same cap check the request runs");
-  assert.match(preview, /prepareManualRotation\(\{ kind: "rerange"/, "the same plan the request builds");
-  assert.match(preview, /fingerprint: `\$\{plan\.lowerBound\}\|\$\{plan\.upperBound\}\|\$\{plan\.scanTs\}`/);
+  assert.match(preview, /prepareManualRotation\(\s*\{ kind: "rerange"/, "the same plan the request builds");
+  assert.match(preview, /chosenRangeErrors\(readRawConfig\(\), bounds, \(lastBid \+ lastAsk\) \/ 2\)/, "24.3b: a chosen range is validated at preview");
+  const request = index.slice(index.indexOf("requestRotation: (req): RotationRequestResult"));
+  assert.match(request.slice(0, 1500), /chosenRangeErrors\(/, "24.3b: and again when the confirmed request executes");
+  // A scan plan is bound to its scan; a chosen range to its bounds.
+  assert.match(preview, /`\$\{plan\.lowerBound\}\|\$\{plan\.upperBound\}\|\$\{plan\.scanTs\}`/);
+  assert.match(preview, /`\$\{plan\.lowerBound\}\|\$\{plan\.upperBound\}\|chosen`/);
   assert.match(preview, /is not sold/, "the summary says held coin is kept");
 });
 
@@ -1280,4 +1285,15 @@ test("review: prices keep their precision below $1, in the Orders tab and the gr
   assert.equal(raw.priceText(1.23456789), "1.23457");
   assert.equal(raw.priceText("x"), "\u2014");
   assert.match(jsCode, /kv\(list, "Gap between grids", priceText\(p\.step\)\)/);
+});
+
+
+test("24.3b: Apply this range now sends the typed range through the plan confirmation, gated like the lifecycle actions", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  assert.match(bot, /<button id="apply-range"[^>]*type="button"[^>]*disabled/, "starts disabled until the typed range differs");
+  assert.match(jsCode, /control\("rotate", \{ kind: "rerange", lowerBound, upperBound \}\)/);
+  assert.match(jsCode, /button\.disabled = !lastSettled \|\| !differs/, "no range change during a transition or with nothing to change");
+  assert.match(jsCode, /moves only the range\. Grids, amount per order and budget still need Save and Restart/);
+  // A confirmed re-range releases the typed boxes so they reload from the new running config.
+  assert.match(jsCode, /action === "rotate"\) \{[\s\S]{0,200}?configFullTouched\.clear\(\)/);
 });

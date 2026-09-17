@@ -1841,6 +1841,34 @@ fixes what the confirmation shows:
 - No change to the 13.3 machine, the cap, disposal (still never authorised
   from the page), or Stage B.
 
+### 24.3b Amendment 2026-09-17 — Apply a chosen range to a running grid
+
+Authorised by the operator ("continue" after the 24.3a review). Today a new
+range typed in Grid settings is refused while any sell is resting (21.4's
+geometry refusal), which leaves no way to move a running grid short of a
+host-side edit. This routes the operator's own range through the same 13.3
+machine 24.3a exposes (stop, flatten, reconcile, reconfigure, restart), which
+cancels first and so never renumbers resting sells:
+
+- `/api/control/rotate` with `kind: "rerange"` accepts an optional
+  `lowerBound` and `upperBound`. Both or neither; one alone is refused.
+  Neither keeps 24.3a's scan-derived plan unchanged.
+- A chosen range is validated TWICE, at preview and again when the confirmed
+  request executes: `buildConfig` over the running raw config with the new
+  bounds (so spacing, budget and bound order are startup's own rules), and
+  `rangeMarginViolation` at the live price, because a range the price does not
+  sit a step inside would flatten the grid and then refuse to restart. No
+  live price yet is a refusal, not a pass.
+- The confirmation shows current and chosen range, the orders cancelled, that
+  held coin is kept and not sold, and the inventory cap check — the same
+  preview contract as 24.3a — bound to a fingerprint of the chosen bounds.
+- Only the range moves. Number of grids, amount per order and budget still go
+  through Save and Restart; the page says so when those boxes differ.
+- The plan's `scanTs` is the request time for a chosen range (it is only ever
+  logged), and its event reads as manual.
+- Page: "Apply this range now" beside Save, enabled when the typed range
+  differs from the running one and no transition is in flight.
+
 ## 24.4 Non-goals
 
 No multi-user, hosting, custody, multi-exchange or pricing. No APR or
@@ -1855,3 +1883,4 @@ projection (23.8). No trailing. No new decision path in Stages 1 and 2.
 61. Suggested settings from the persisted scan.
 62. Background backtest job and its preview.
 63. Re-range now (24.3a): plan preview in the confirmation, fingerprint-bound token, Engine card button.
+64. Apply a chosen range to a running grid (24.3b): optional bounds on the manual re-range, double validation, Grid settings button.
