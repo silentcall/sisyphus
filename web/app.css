@@ -1058,10 +1058,134 @@ body {
 
 /* ---- row lists --------------------------------------------------------------- */
 
+/* 24.1: one Activity card with tabs. A flex column, so the fills/log grid
+   areas (kept for the desktop layout contract) never split a tab in half. */
 .stream-pair {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.activity-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 999px;
+  background: var(--void);
+  align-self: flex-start;
+}
+
+.activity-tab {
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 0.4rem 0.9rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.activity-tab:hover {
+  color: var(--text);
+}
+
+.activity-tab[aria-selected="true"] {
+  background: var(--slab-hi);
+  color: var(--text);
+}
+
+.tab-count {
+  margin-left: 0.3rem;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--text-faint);
+  align-self: center;
+}
+
+.row-tone-ok .row-dot {
+  background: var(--ok);
+}
+
+.row-tone-warn .row-dot {
+  background: var(--warn);
+}
+
+.row-tone-alarm .row-dot {
+  background: var(--alarm);
+}
+
+.row-tone-alarm .row-body {
+  color: var(--text);
+}
+
+.row-meta,
+.row-net {
+  color: var(--text-faint);
+  font-size: 0.8rem;
+  text-align: right;
+}
+
+.row-net.num-up {
+  color: var(--gain);
+}
+
+.row-net.num-down {
+  color: var(--loss);
+}
+
+/* 24.1 health strip: label and value per item, tone on the leading mark. */
+.health-strip {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.5rem;
+}
+
+.health-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.3rem 0.7rem;
+  border-radius: var(--radius);
+  background: var(--slab);
+  border-left: 3px solid var(--line-soft);
+  font-size: 0.82rem;
+}
+
+.health-label {
+  color: var(--text-faint);
+}
+
+.health-value {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.health-ok {
+  border-left-color: var(--ok);
+}
+
+.health-warn {
+  border-left-color: var(--warn);
+}
+
+.health-alarm {
+  border-left-color: var(--alarm);
+}
+
+.health-alarm .health-value {
+  color: var(--alarm);
 }
 
 .rows {
@@ -1436,8 +1560,6 @@ body {
 
   .stream-pair {
     grid-area: streams;
-    grid-template-columns: 1fr 1fr;
-    grid-template-areas: "fills log";
   }
 
   .fills-card {

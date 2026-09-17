@@ -21,15 +21,18 @@ const {
   LOG_PAGE_CAP,
   configValueState,
   credentialRowPresentation,
+  describeEvent,
   drawdownSpan,
   duration,
   equityPresentation,
   gridPreview,
   hasUnsavedEdits,
+  healthItems,
   isolatedPoints,
   settingCaption,
   mergeEvents,
   olderButtonState,
+  orderView,
   performancePresentation,
   priceChartGeometry,
   resolveRoute,
@@ -446,7 +449,8 @@ function renderHeroMoney(snap) {
   const p = performancePresentation(snap);
   node.textContent = p.totalPnl;
   node.className = p.totalTone ? `hero-money money-${p.totalTone}` : "hero-money";
-  detail.textContent = `${p.returnOnAllocation}. Realized ${p.realized}, unrealized ${p.unrealized}.`;
+  const running = p.running === "no orders yet" ? "" : ` Running ${p.running}.`;
+  detail.textContent = `${p.returnOnAllocation}. Realized ${p.realized}, unrealized ${p.unrealized}.${running}`;
 }
 
 function renderPerformance(snap) {
@@ -478,12 +482,101 @@ function renderEvents(events) {
   const rows = Array.isArray(events) ? events : [];
   show($("events-empty"), rows.length === 0);
   for (const event of rows) {
-    const row = el("li", "row");
+    // 24.1: a plain sentence and a tone. The raw engine text stays reachable
+    // as the row's title here, and in full on the Logs route.
+    const said = describeEvent(event);
+    const row = el("li", `row row-tone-${said.tone}`);
     row.appendChild(el("span", "row-time", clock(event.ts)));
-    row.appendChild(el("span", "row-side", event.kind));
-    row.appendChild(el("span", "row-body", event.message));
+    row.appendChild(el("span", "row-dot"));
+    const body = el("span", "row-body", said.text);
+    if (said.text !== said.raw) body.setAttribute("title", said.raw);
+    row.appendChild(body);
     list.appendChild(row);
   }
+}
+
+// ---- 24.1: orders, cycles, health -------------------------------------------
+
+function renderOrders(payload, status) {
+  const list = $("orders");
+  clear(list);
+  const orders = Array.isArray(payload?.orders) ? [...payload.orders] : [];
+  // Sells above buys, highest price first: the same reading order as the ladder.
+  orders.sort((a, b) => Number(b.price) - Number(a.price));
+  $("orders-count").textContent = orders.length > 0 ? String(orders.length) : "";
+  show($("orders-empty"), orders.length === 0);
+  const mid = status && status.bid > 0 && status.ask > 0 ? (status.bid + status.ask) / 2 : 0;
+  const now = Date.now();
+  for (const order of orders) {
+    const v = orderView(order, mid, now, payload?.currentGeneration ?? null);
+    const row = el("li", `row row-order row-${v.side === "BUY" ? "buy" : "sell"}`);
+    row.appendChild(el("span", "row-side", v.side === "BUY" ? "Buy" : "Sell"));
+    row.appendChild(el("span", "row-body", `${v.size} at ${v.price}, ${v.level}`));
+    row.appendChild(el("span", "row-meta", `${v.distance} from price, placed ${v.age}`));
+    if (v.partial) row.appendChild(el("span", "row-flag", "partly filled"));
+    list.appendChild(row);
+  }
+}
+
+function renderCycles(payload) {
+  const list = $("cycles");
+  clear(list);
+  const cycles = Array.isArray(payload?.cycles) ? payload.cycles : [];
+  show($("cycles-empty"), cycles.length === 0);
+  for (const c of cycles) {
+    const row = el("li", "row row-cycle");
+    row.appendChild(el("span", "row-time", clock(c.closedAt)));
+    row.appendChild(el("span", "row-side", `grid ${c.level}`));
+    const net = Number(c.pnlQuote);
+    const signed = Number.isFinite(net) ? `${net >= 0 ? "+" : "\u2212"}${Math.abs(net).toFixed(4)}` : "\u2014";
+    const body = el("span", "row-body", `${c.qty} bought for ${Number(c.buyQuote).toFixed(2)}, sold for ${Number(c.sellQuote).toFixed(2)}`);
+    row.appendChild(body);
+    const result = el(
+      "span",
+      `row-net ${c.unvalued ? "" : net > 0 ? "num-up" : net < 0 ? "num-down" : ""}`.trim(),
+      c.unvalued ? `${signed}, fee not valued yet` : `${signed} after ${Number(c.feeQuote).toFixed(4)} fees`,
+    );
+    row.appendChild(result);
+    list.appendChild(row);
+  }
+}
+
+let lastStatus = null;
+
+function renderHealth() {
+  const list = $("health");
+  if (!list || !lastStatus) return;
+  clear(list);
+  const age = lastBeatAt > 0 ? Date.now() - lastBeatAt : NaN;
+  for (const item of healthItems(lastStatus, age, POLL_MS)) {
+    const chip = el("li", `health-item health-${item.tone}`);
+    chip.appendChild(el("span", "health-label", item.label));
+    chip.appendChild(el("span", "health-value", item.value));
+    list.appendChild(chip);
+  }
+}
+
+// Activity tabs: one panel at a time, arrow keys move between tabs.
+const ACTIVITY_TABS = ["orders", "cycles", "fills", "log"];
+function selectActivityTab(name, focus) {
+  for (const tab of ACTIVITY_TABS) {
+    const on = tab === name;
+    const button = $(`tab-${tab}`);
+    button.setAttribute("aria-selected", String(on));
+    button.tabIndex = on ? 0 : -1;
+    show($(`panel-${tab}`), on);
+    if (on && focus) button.focus();
+  }
+}
+for (const [index, tab] of ACTIVITY_TABS.entries()) {
+  const button = $(`tab-${tab}`);
+  button.addEventListener("click", () => selectActivityTab(tab, false));
+  button.addEventListener("keydown", (e) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) return;
+    e.preventDefault();
+    selectActivityTab(ACTIVITY_TABS[(index + step + ACTIVITY_TABS.length) % ACTIVITY_TABS.length], true);
+  });
 }
 
 /**
@@ -588,6 +681,7 @@ function beat() {
 }
 
 function checkStale() {
+  renderHealth();
   const pulse = $("pulse");
   const stale = lastBeatAt > 0 && Date.now() - lastBeatAt > POLL_MS * 3;
   pulse.classList.toggle("pulse-stale", stale);
@@ -662,6 +756,7 @@ function renderPeerLinks(links) {
 }
 
 function renderStatus(status) {
+  lastStatus = status;
   if (status && status.bid > 0 && status.ask > 0) previewPrice = (status.bid + status.ask) / 2;
   renderPeerLinks(status.links);
   const mode = $("mode");
@@ -1147,6 +1242,12 @@ async function refresh() {
       const settings = await api("/api/config");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
       if (settings.status === 200) renderConfig(settings.body);
+      const orders = await api("/api/orders");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
+      if (orders.status === 200) renderOrders(orders.body, status.body);
+      const cycles = await api("/api/cycles?limit=50");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
+      if (cycles.status === 200) renderCycles(cycles.body);
       const events = await api("/api/events?limit=20");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
       if (events.status === 200) renderEvents(events.body.events ?? []);

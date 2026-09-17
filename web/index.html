@@ -84,6 +84,8 @@
             <p id="hero-pnl-detail" class="hero-money-detail">Waiting for the first ledger snapshot.</p>
           </div>
         </div>
+        <!-- 24.1 health strip: the detail beside the verdict, one glance. -->
+        <ul id="health" class="health-strip" aria-label="Bot health"></ul>
       </header>
 
       <nav class="primary-nav" aria-label="Control plane">
@@ -323,29 +325,49 @@
            No network: the daily ledger stays CLI-only because it fetches
            klines, and this renders inside the process holding live orders. -->
 
-        <div class="stream-pair">
-          <section class="card fills-card" aria-labelledby="fills-title">
-            <div class="card-head">
-              <div class="card-heading">
-                <p class="card-eyebrow">As it happens</p>
-                <h2 id="fills-title" class="section-title">Fills</h2>
-              </div>
+        <!-- 24.1 Activity: what the bot is doing, as grid products show it — resting
+             orders, completed cycles, fills and a plain-language log, one tab at
+             a time. The Logs route keeps the raw, searchable history. -->
+        <section class="card stream-pair activity-card" aria-labelledby="activity-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">What the bot is doing, newest first</p>
+              <h2 id="activity-title" class="section-title">Activity</h2>
             </div>
+          </div>
+          <div class="activity-tabs" role="tablist" aria-label="Activity">
+            <button id="tab-orders" class="activity-tab" role="tab" type="button" aria-selected="true"
+              aria-controls="panel-orders">Orders <span id="orders-count" class="tab-count"></span></button>
+            <button id="tab-cycles" class="activity-tab" role="tab" type="button" aria-selected="false"
+              aria-controls="panel-cycles" tabindex="-1">Cycles</button>
+            <button id="tab-fills" class="activity-tab" role="tab" type="button" aria-selected="false"
+              aria-controls="panel-fills" tabindex="-1">Fills</button>
+            <button id="tab-log" class="activity-tab" role="tab" type="button" aria-selected="false"
+              aria-controls="panel-log" tabindex="-1">Log</button>
+          </div>
+
+          <div id="panel-orders" class="activity-panel" role="tabpanel" aria-labelledby="tab-orders">
+            <ol id="orders" class="rows"></ol>
+            <p id="orders-empty" class="empty">No resting orders.</p>
+          </div>
+
+          <div id="panel-cycles" class="activity-panel" role="tabpanel" aria-labelledby="tab-cycles" hidden>
+            <ol id="cycles" class="rows"></ol>
+            <p id="cycles-empty" class="empty">No completed cycles yet. One completes when a buy fills and its sell fills.</p>
+          </div>
+
+          <div id="panel-fills" class="activity-panel fills-card" role="tabpanel" aria-labelledby="tab-fills" hidden>
+            <h3 id="fills-title" class="visually-hidden">Fills</h3>
             <ol id="fills" class="rows"></ol>
             <p id="fills-empty" class="empty">No fills yet. Buys fill as the price comes down to them.</p>
-          </section>
+          </div>
 
-          <section class="card log-card" aria-labelledby="events-title">
-            <div class="card-head">
-              <div class="card-heading">
-                <p class="card-eyebrow">Live stream</p>
-                <h2 id="events-title" class="section-title">Log</h2>
-              </div>
-            </div>
+          <div id="panel-log" class="activity-panel log-card" role="tabpanel" aria-labelledby="tab-log" hidden>
+            <h3 id="events-title" class="visually-hidden">Log</h3>
             <ol id="events" class="rows"></ol>
             <p id="events-empty" class="empty">No events recorded yet.</p>
-          </section>
-        </div>
+          </div>
+        </section>
 
         <!-- Controls last: reachable, never the first thing a thumb lands on. -->
       </section>

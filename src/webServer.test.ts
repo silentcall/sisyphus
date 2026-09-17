@@ -19,6 +19,7 @@ import {
   statusPayload,
   MAX_BODY_BYTES,
   MAX_CONNECTIONS,
+  MAX_CYCLES_PER_RESPONSE,
   SECURITY_HEADERS,
   type WebServerDeps,
 } from "./webServer.js";
@@ -1255,6 +1256,131 @@ test("23.7: /api/performance serves only the prebuilt snapshot, behind the gate"
     assert.deepEqual(responseJson(res), { capturedAtMs: 7, headline: { totalPnlQuote: 1 } });
     await handleRequest(d, directGet("/api/performance", cookie));
     assert.equal(builds, 0, "a request never assigns or rebuilds the snapshot");
+  } finally {
+    d.store.close();
+  }
+});
+
+
+// ---- 24.1: orders and cycles -------------------------------------------------
+
+test("24.1: /api/orders and /api/cycles are behind the session gate", async () => {
+  const d = deps({ config: configFixture({ symbol: "BTCUSDT" }) });
+  try {
+    for (const path of ["/api/orders", "/api/cycles"]) {
+      assert.equal((await handleRequest(d, directGet(path, ""))).status, 401, `${path} needs a session`);
+    }
+  } finally {
+    d.store.close();
+  }
+});
+
+test("24.1: /api/orders serves only the running symbol's open orders, allow-listed", async () => {
+  const d = deps({ config: configFixture({ symbol: "BTCUSDT" }) });
+  try {
+    d.store.recordPendingNew({
+      clientOrderId: "g1_B_L2_x",
+      symbol: "BTCUSDT",
+      side: "BUY",
+      generation: 1,
+      level: 2,
+      price: "75000.00",
+      origQty: "0.00016",
+      now: 1_000,
+    });
+    d.store.recordPendingNew({
+      clientOrderId: "g1_B_L2_other",
+      symbol: "ETHUSDT",
+      side: "BUY",
+      generation: 1,
+      level: 2,
+      price: "3000.00",
+      origQty: "0.01",
+      now: 1_000,
+    });
+    const cookie = await directCookie(d);
+    const body = responseJson(await handleRequest(d, directGet("/api/orders", cookie)));
+    assert.equal(body["symbol"], "BTCUSDT");
+    assert.equal(body["currentGeneration"], 1, "defaults to generation 1 when meta is unset");
+    d.store.setMeta("generation", "3");
+    const later = responseJson(await handleRequest(d, directGet("/api/orders", cookie)));
+    assert.equal(later["currentGeneration"], 3, "the engine's current generation is reported");
+    assert.equal(body["orders"].length, 1, "another symbol's orders are not listed");
+    assert.deepEqual(Object.keys(body["orders"][0]).sort(), [
+      "clientOrderId",
+      "createdAt",
+      "executedQty",
+      "generation",
+      "level",
+      "origQty",
+      "price",
+      "side",
+      "status",
+    ]);
+    assert.equal(body["orders"][0]["price"], "75000.00");
+  } finally {
+    d.store.close();
+  }
+});
+
+test("24.1: /api/cycles is scoped like the performance snapshot, newest first, capped and allow-listed", async () => {
+  const d = deps({ config: configFixture({ symbol: "BTCUSDT", useTestnet: true, shadowMode: false }) });
+  const cycle = (over: Record<string, unknown>) =>
+    d.store.recordCycle({
+      symbol: "BTCUSDT",
+      environment: "testnet",
+      generation: 1,
+      level: 1,
+      qty: "0.001",
+      buyClientOrderId: `b${String(over["closedAt"])}${String(over["symbol"] ?? "")}${String(over["environment"] ?? "")}`,
+      sellClientOrderId: `s${String(over["closedAt"])}${String(over["symbol"] ?? "")}${String(over["environment"] ?? "")}`,
+      buyQuote: 50,
+      sellQuote: 51,
+      feeQuote: 0.1,
+      pnlQuote: 0.9,
+      unvalued: 0,
+      closedAt: 0,
+      ...over,
+    } as Parameters<GridStore["recordCycle"]>[0]);
+  try {
+    cycle({ closedAt: 10 });
+    cycle({ closedAt: 20, unvalued: 1 });
+    cycle({ closedAt: 30, symbol: "ETHUSDT" });
+    cycle({ closedAt: 40, environment: "live" });
+    const cookie = await directCookie(d);
+    const body = responseJson(await handleRequest(d, directGet("/api/cycles", cookie)));
+    const closed = body["cycles"].map((c: { closedAt: number }) => c.closedAt);
+    assert.deepEqual(closed, [20, 10], "only this symbol and environment, newest first");
+    assert.equal(body["cycles"][0]["unvalued"], true, "an unvalued cycle is flagged, not passed as ordinary");
+    assert.equal(body["cycles"][1]["unvalued"], false);
+    assert.deepEqual(Object.keys(body["cycles"][0]).sort(), [
+      "buyQuote",
+      "closedAt",
+      "feeQuote",
+      "generation",
+      "id",
+      "level",
+      "pnlQuote",
+      "qty",
+      "sellQuote",
+      "unvalued",
+    ]);
+    assert.equal(body["cap"], MAX_CYCLES_PER_RESPONSE);
+    const one = responseJson(await handleRequest(d, directGet("/api/cycles?limit=1", cookie)));
+    assert.deepEqual(one["cycles"].map((c: { closedAt: number }) => c.closedAt), [20], "limit keeps the newest");
+    const huge = await handleRequest(d, directGet("/api/cycles?limit=99999", cookie));
+    assert.equal(huge.status, 200);
+  } finally {
+    d.store.close();
+  }
+});
+
+test("24.1: orders and cycles answer 404 when the server has no running config", async () => {
+  const d = deps();
+  try {
+    const cookie = await directCookie(d);
+    assert.equal((await handleRequest(d, directGet("/api/orders", cookie))).status, 404);
+    assert.equal((await handleRequest(d, directGet("/api/cycles", cookie))).status, 404);
   } finally {
     d.store.close();
   }

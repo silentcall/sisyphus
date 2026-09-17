@@ -1026,3 +1026,109 @@ test("2026-09-17 review: Restart is blocked while the settings boxes hold unsave
   assert.match(jsCode, /action === "config" \|\| action === "restart"\) \{[\s\S]*?configFullTouched\.clear\(\)/);
   assert.match(html, /id="restart-note"[^>]*hidden/);
 });
+
+// ---- Section 24 stage 1 ---------------------------------------------------------
+
+interface Section24Logic {
+  describeEvent: (e: { kind: string; message: string }) => { text: string; tone: string; raw: string };
+  orderView: (o: Record<string, unknown>, mid: number, now: number) => Record<string, unknown>;
+  healthItems: (s: Record<string, unknown>, beatAgeMs: number, pollMs: number) => { label: string; value: string; tone: string }[];
+}
+function section24(): Section24Logic {
+  const raw = browserLogic() as unknown as Section24Logic;
+  const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+  return {
+    describeEvent: (e) => plain(raw.describeEvent(e)),
+    orderView: (o, m, n) => plain(raw.orderView(o, m, n)),
+    healthItems: (s, a, p) => plain(raw.healthItems(s, a, p)),
+  };
+}
+
+test("24.1: engine events read as plain sentences with a tone, and unknown text is never hidden", () => {
+  const { describeEvent } = section24();
+  const cases: [string, string, RegExp, string][] = [
+    ["gate", "gate RED: spike cooldown: 12 min remaining", /Buying paused: a sharp price spike, 12 min/, "warn"],
+    ["gate", "gate GREEN: trading enabled", /buying is allowed/, "ok"],
+    ["halt", "market data stale for 41s (> 30s) — never trade blind", /Bot halted: no market data for 41s/, "alarm"],
+    ["halt", "daily loss limit reached", /Bot halted: daily loss limit reached/, "alarm"],
+    ["cycle", "cycle closed at L3: PnL 0.2051 (fees 0.0180)", /Grid 3 completed a buy and sell: \+0\.2051 after 0\.0180/, "ok"],
+    ["cycle", "cycle closed at L3: PnL -0.0100 (fees 0.0180)", /−0\.0100/, "warn"],
+    ["stream", "user-data stream gap epoch 2: pausing new orders — closed", /new orders paused/, "alarm"],
+    ["warn", "feePctPerSide 0.00075 assumes the BNB discount but fees are paid in USDT — discount NOT active", /BNB discount.*not active/, "warn"],
+    ["pair", "repricing SELL: level L4 -> L5 (price moved)", /from grid 4 to grid 5/, "neutral"],
+  ];
+  for (const [kind, message, expected, tone] of cases) {
+    const said = describeEvent({ kind, message });
+    assert.match(said.text, expected, `${kind}: ${message}`);
+    assert.equal(said.tone, tone, `${kind} tone`);
+    assert.equal(said.raw, message, "the raw text always travels with the sentence");
+  }
+  const unknown = describeEvent({ kind: "something-new", message: "an event nobody mapped" });
+  assert.equal(unknown.text, "an event nobody mapped", "unmapped events show verbatim");
+  // Halts and stream gaps are never softened below alarm.
+  assert.equal(describeEvent({ kind: "halt", message: "anything" }).tone, "alarm");
+  assert.equal(describeEvent({ kind: "quarantine", message: "anything" }).tone, "alarm");
+});
+
+test("24.1: an order row shows side, grid, distance from price and age", () => {
+  const { orderView } = section24();
+  const now = 10 * 3_600_000;
+  const sell = orderView({ side: "SELL", level: 7, price: "102.00", origQty: "0.5", executedQty: "0", createdAt: now - 3 * 3_600_000 }, 100, now);
+  assert.equal(sell["side"], "SELL");
+  assert.equal(sell["level"], "grid 7");
+  assert.equal(sell["distance"], "+2.00%");
+  assert.equal(sell["age"], "3h ago");
+  assert.equal(sell["partial"], false);
+  const buy = orderView({ side: "BUY", level: 1, price: "97.00", origQty: "0.5", executedQty: "0.1", createdAt: now }, 100, now);
+  assert.equal(buy["distance"], "−3.00%");
+  assert.equal(buy["partial"], true);
+  assert.equal(orderView({ side: "BUY", level: 1, price: "97", origQty: "1", executedQty: "0" }, 0, now)["distance"], "—");
+  // A previous generation's order is not labelled with a current grid level.
+  const raw = browserLogic() as unknown as {
+    orderView: (o: Record<string, unknown>, mid: number, now: number, gen: number | null) => Record<string, unknown>;
+  };
+  const old = { side: "SELL", level: 5, generation: 1, price: "102", origQty: "1", executedQty: "0", createdAt: now };
+  assert.equal(raw.orderView(old, 100, now, 2)["level"], "left from the previous grid");
+  assert.equal(raw.orderView({ ...old, generation: 2 }, 100, now, 2)["level"], "grid 5");
+  assert.equal(raw.orderView(old, 100, now, null)["level"], "grid 5", "unknown generation falls back to the level");
+});
+
+test("24.1: the health strip judges freshness, engine state, stream, gate and loss budget, and never judges API weight", () => {
+  const { healthItems } = section24();
+  const ok = healthItems({ gate: { green: true }, perf: { unrealized: 0, unrealizedLimit: 30 }, apiWeight: 7 }, 1000, 5000);
+  assert.deepEqual(ok.map((i) => i.tone), ["ok", "ok", "ok", "ok", "ok", "neutral"]);
+  const bad = healthItems(
+    { halted: true, userStreamGap: true, gate: { green: false }, perf: { unrealized: -27, unrealizedLimit: 30 }, apiWeight: 5000 },
+    60_000,
+    5000,
+  );
+  const byLabel = Object.fromEntries(bad.map((i) => [i.label, i]));
+  assert.equal(byLabel["Data"]!.tone, "alarm");
+  assert.equal(byLabel["Engine"]!.value, "halted");
+  assert.equal(byLabel["Order updates"]!.tone, "alarm");
+  assert.equal(byLabel["Market"]!.tone, "warn");
+  assert.equal(byLabel["Loss budget"]!.value, "90% used");
+  assert.equal(byLabel["Loss budget"]!.tone, "alarm");
+  assert.equal(byLabel["API weight, last minute"]!.tone, "neutral", "no guessed limit");
+  assert.equal(healthItems({}, NaN, 5000)[0]!.value, "waiting");
+});
+
+test("24.1: the Bot page has one tabbed Activity card, fetches orders and cycles, and keeps the raw log route", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  for (const tab of ["orders", "cycles", "fills", "log"]) {
+    assert.match(bot, new RegExp(`id="tab-${tab}"[^>]*role="tab"`), `${tab} is a tab`);
+    assert.match(bot, new RegExp(`id="panel-${tab}"[^>]*role="tabpanel"`), `${tab} has a panel`);
+  }
+  assert.match(bot, /id="panel-orders"[^>]*role="tabpanel"(?![^>]*hidden)/, "Orders opens first");
+  for (const tab of ["cycles", "fills", "log"]) assert.match(bot, new RegExp(`id="panel-${tab}"[^>]*hidden`));
+  assert.match(jsCode, /e\.key === "ArrowRight" \? 1 : e\.key === "ArrowLeft" \? -1/, "arrow keys move between tabs");
+  assert.match(jsCode, /route === "overview"\) \{[\s\S]*?api\("\/api\/orders"\)[\s\S]*?api\("\/api\/cycles\?limit=50"\)/);
+  assert.match(jsCode, /const said = describeEvent\(event\)/);
+  assert.match(jsCode, /body\.setAttribute\("title", said\.raw\)/, "the raw engine text stays reachable");
+  // The Logs route still renders raw kind and message, unmapped.
+  const eventRow = jsCode.slice(jsCode.indexOf("function eventRow"), jsCode.indexOf("function updateLogMeta"));
+  assert.ok(!eventRow.includes("describeEvent"), "Logs is the raw record");
+  assert.match(html, /<ul id="health" class="health-strip"/);
+  const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
+  assert.ok(globalArea.includes('id="health"'), "health is visible from every route");
+});

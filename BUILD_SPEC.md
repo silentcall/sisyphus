@@ -1752,3 +1752,68 @@ No per-request computation. No change to any decision path.
     resting orders, capture 7d, drawdown budget.
 55. Equity chart and price-with-grid chart.
 56. Daily table, the Section 22 card and its page tests.
+
+# Section 24 — A mature grid bot for one operator (2026-09-17)
+
+## 24.0 Intent
+
+The operator runs this self-hosted, for personal use, and wants it to look
+and behave like a mature grid product (Pionex, Binance spot grid) rather than
+an engineering console. Nothing here is multi-user, hosted or commercial.
+Section 2's strategy is unchanged: no trailing down (averaging down), and
+trailing up stays out unless the operator amends Section 2.
+
+Three stages, ordered by risk. Stages 1 and 2 never touch order state. Every
+Stage 3 item gets its own amendment here before it is built, its own tests,
+and an operator-run `/code-review` before it goes near live.
+
+## 24.1 Stage 1 — read like a mature bot (read-only)
+
+- **Orders.** Every resting order for the running symbol: side, grid level,
+  price, size, distance from the current price, age. Served at `/api/orders`
+  behind the session gate, allow-listed fields only (rule 11), one SQLite read.
+- **Cycles.** Each completed buy-then-sell: level, size, buy and sell quote,
+  fees, net, closed-at, from the existing `cycles` ledger scoped to the
+  running symbol and environment exactly as the performance snapshot scopes
+  it. Served at `/api/cycles`, same rules. Unvalued-fee cycles are marked,
+  never summed as if valued.
+- **Activity in plain language.** Engine events rendered as a sentence and a
+  severity (ok, warn, alarm) by a pure mapping in the page logic; anything
+  unmapped shows the raw text, so nothing is hidden by translation.
+- **Health strip.** One row: data freshness (the page's own poll age),
+  engine state (trading, buys paused, halted), user-stream gap, regime gate,
+  loss budget used, API weight. All from data the page already receives.
+- **Bot summary.** Running time and investment beside the Total PnL headline
+  (23.1 unchanged).
+- Orders, Cycles, Fills and Log share one tabbed Activity card on the Bot page.
+
+## 24.2 Stage 2 — set up like a mature bot (fills the form, never trades)
+
+- **Suggested settings.** A button fills Grid settings from the latest
+  persisted scan's derived range for the running symbol, and lists the checks
+  that range passed. It never scans on request (the Candidates rule).
+- **Backtest in the preview.** Runs as a background job like screening,
+  never on the request path (23.3), rate-limited, and reports cycles, fees and
+  worst drawdown over a stated window with Section 22's caveats beside it.
+
+## 24.3 Stage 3 — act like a mature bot (touches orders; each amended first)
+
+Listed for sequencing only; none is authorised to build until its own
+amendment lands: modify a running grid through the 13.3 machine with
+operator-chosen bounds and a plan preview; expose re-range now on the page;
+one atomic Apply for non-geometry settings; stop with an exit choice (keep
+orders, cancel and keep coin, cancel and sell maker-only).
+
+## 24.4 Non-goals
+
+No multi-user, hosting, custody, multi-exchange or pricing. No APR or
+projection (23.8). No trailing. No new decision path in Stages 1 and 2.
+
+## 24.5 Build order (extends 23.9)
+
+57. `/api/orders` and `/api/cycles`: allow-list, session gate, scope tests.
+58. Activity card with Orders, Cycles, Fills and Log tabs.
+59. Plain-language event mapping with a raw-text fallback, and its tests.
+60. Health strip and bot summary.
+61. Suggested settings from the persisted scan.
+62. Background backtest job and its preview.

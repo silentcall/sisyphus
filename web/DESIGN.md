@@ -1,5 +1,20 @@
 # Sisyphus control panel design
 
+## 2026-09-17 Section 24 stage 1 — reads like a mature bot
+
+The Bot page now carries what grid products show about a running bot. A health
+strip under the headline gives data freshness, engine state, order-update
+stream, market gate, loss budget used and API weight, each with a tone; API
+weight is shown but never judged, because the engine holds no limit to judge
+it against. The two stream cards became one Activity card with Orders (sells
+above buys, distance from price, age; orders from an earlier generation are
+labelled as left from the previous grid, never with a current level number),
+Cycles (each buy-then-sell with its net after fees; unvalued fees flagged),
+Fills, and a Log in plain sentences. The sentence mapping falls back to the raw
+text for anything it does not know, keeps the raw text as the row's title, and
+never touches the Logs route, which stays the raw record. Rendered and checked
+over the canary ledger at 1440 wide.
+
 ## 2026-09-17 one page: grid and settings side by side
 
 Grid products put the settings beside the chart and show what they mean

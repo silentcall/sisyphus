@@ -235,6 +235,172 @@
     return { d, min, max, gaps };
   }
 
+  // ---- Section 24: read like a mature bot, pure ------------------------------
+
+  /** An engine event as one plain sentence and a tone (24.1). The mapping is
+   *  a convenience over the raw text, never a replacement: anything it does
+   *  not recognise comes back verbatim, and the Logs tab always shows raw. */
+  function describeEvent(event) {
+    const kind = String(event?.kind ?? "");
+    const message = String(event?.message ?? "");
+    const said = (text, tone = "neutral") => ({ text, tone, raw: message });
+    let m;
+    switch (kind) {
+      case "gate":
+        if (/^gate GREEN/.test(message)) return said("Market calm again: buying is allowed", "ok");
+        if ((m = /^gate RED: spike cooldown: (\d+) min remaining/.exec(message))) {
+          return said(`Buying paused: a sharp price spike, ${m[1]} min of cooldown left`, "warn");
+        }
+        if (/^gate RED: spread/.test(message)) return said("Buying paused: the spread is unusually wide", "warn");
+        if ((m = /^gate RED: (.+)$/.exec(message))) return said(`Buying paused: ${m[1]}`, "warn");
+        if ((m = /^re-arm BUY at L(\d+) deferred/.exec(message))) {
+          return said(`The buy at grid ${m[1]} waits until buying is allowed again`, "warn");
+        }
+        break;
+      case "halt":
+        if ((m = /^market data stale for (\d+)s/.exec(message))) {
+          return said(`Bot halted: no market data for ${m[1]}s, and it never trades blind`, "alarm");
+        }
+        return said(`Bot halted: ${message}`, "alarm");
+      case "risk":
+        if ((m = /^buys paused: (.+)$/.exec(message))) return said(`Buying paused: ${m[1]}`, "warn");
+        if (/^buys resumed/.test(message)) return said("Buying resumed: the price is back inside the range", "ok");
+        break;
+      case "cycle":
+        if ((m = /^cycle closed at L(\d+): PnL (-?[\d.]+) \(fees ([\d.]+)\)/.exec(message))) {
+          const pnl = Number(m[2]);
+          const signed = `${pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toFixed(4)}`;
+          return said(`Grid ${m[1]} completed a buy and sell: ${signed} after ${Number(m[3]).toFixed(4)} in fees`, pnl >= 0 ? "ok" : "warn");
+        }
+        break;
+      case "order":
+        if ((m = /^(BUY|SELL) ([\d.]+) @ ([\d.]+) \(L(\d+)\) placed/.exec(message))) {
+          return said(`Placed a ${m[1] === "BUY" ? "buy" : "sell"} for ${m[2]} at ${m[3]} on grid ${m[4]}`);
+        }
+        break;
+      case "pair":
+        if (/^PENDING_PAIR for .+ placed/.test(message)) return said("Placed the sell that pairs a filled buy");
+        if (/rejected: would immediately match/.test(message)) {
+          return said("Held a sell back: the price was already past it, so it would have filled at once");
+        }
+        if ((m = /^repricing SELL: level L(\d+) -> L(\d+)/.exec(message))) {
+          return said(`Moved a sell from grid ${m[1]} to grid ${m[2]} because the price moved`);
+        }
+        break;
+      case "reconcile":
+        if (/^retroactive replace-on-fill/.test(message)) {
+          return said("Caught up on a fill that happened while the bot was offline", "ok");
+        }
+        break;
+      case "ws":
+        if (/^websocket connected/.test(message)) return said("Connected to the exchange", "ok");
+        if (/^user data stream subscribed/.test(message)) return said("Receiving live updates about your orders", "ok");
+        if (/^reconnecting: market data stale/.test(message)) return said("Market data went quiet, reconnecting", "warn");
+        if (/^websocket reconnect in/.test(message)) return said("Connection dropped, reconnecting", "warn");
+        break;
+      case "stream":
+        if (/pausing new orders/.test(message)) {
+          return said("Order updates interrupted: new orders paused until nothing missed is confirmed", "alarm");
+        }
+        if (/reconciled/.test(message)) return said("Order updates restored and checked: resuming", "ok");
+        break;
+      case "fee":
+        if (/^buys paused for fee integrity/.test(message)) return said("Buying paused: a fee could not be valued yet", "warn");
+        if (/resolved/.test(message)) return said("Fee valuation resolved: buying can resume", "ok");
+        break;
+      case "warn":
+        if (/assumes the BNB discount but fees are paid in/.test(message)) {
+          return said("The fee setting assumes the BNB discount, but the discount is not active on the account", "warn");
+        }
+        return said(message, "warn");
+      case "quarantine":
+        return said(`Quarantined: ${message}`, "alarm");
+      case "alert":
+        return said(message, "warn");
+      case "shutdown":
+        return said("The bot was stopped on the host");
+      case "credentials":
+        if (/unsupported on this venue/.test(message)) return said("Key permissions cannot be checked on this exchange");
+        break;
+      case "web-auth":
+        if ((m = /^login from (.+)$/.exec(message))) return said(`Signed in to this page from ${m[1]}`);
+        break;
+      default:
+        break;
+    }
+    return said(message);
+  }
+
+  /** One resting order as the Orders tab shows it (24.1). */
+  function orderView(order, mid, nowMs, currentGeneration = null) {
+    const price = Number(order?.price);
+    const size = Number(order?.origQty);
+    const filled = Number(order?.executedQty);
+    const distance =
+      mid > 0 && price > 0
+        ? `${price >= mid ? "+" : "−"}${Math.abs(((price - mid) / mid) * 100).toFixed(2)}%`
+        : "—";
+    return {
+      side: order?.side === "SELL" ? "SELL" : "BUY",
+      // An order from an earlier generation rests on the PREVIOUS grid; its level
+      // number is not a level of the current grid, so it is never shown as one.
+      level:
+        Number.isInteger(currentGeneration) && Number.isInteger(order?.generation) && order.generation < currentGeneration
+          ? "left from the previous grid"
+          : Number.isInteger(order?.level)
+            ? `grid ${order.level}`
+            : "grid ?",
+      price: Number.isFinite(price) ? price.toFixed(2) : "—",
+      size: Number.isFinite(size) ? String(order.origQty) : "—",
+      partial: Number.isFinite(filled) && filled > 0,
+      distance,
+      age: typeof order?.createdAt === "number" ? duration(nowMs - order.createdAt) : "age unknown",
+    };
+  }
+
+  /** The health strip (24.1): each item a label, a short value and a tone,
+   *  from data the page already has. Worst-first ordering is the verdict's
+   *  job; this row is the detail beside it. */
+  function healthItems(status, beatAgeMs, pollMs) {
+    const items = [];
+    const stale = !(beatAgeMs >= 0) || beatAgeMs > pollMs * 3;
+    items.push({
+      label: "Data",
+      value: !(beatAgeMs >= 0) ? "waiting" : stale ? `stale ${Math.round(beatAgeMs / 1000)}s` : "live",
+      tone: stale ? "alarm" : "ok",
+    });
+    items.push(
+      status?.halted
+        ? { label: "Engine", value: "halted", tone: "alarm" }
+        : status?.buysPaused
+          ? { label: "Engine", value: "buys paused", tone: "warn" }
+          : { label: "Engine", value: "trading", tone: "ok" },
+    );
+    items.push(
+      status?.userStreamGap
+        ? { label: "Order updates", value: "interrupted", tone: "alarm" }
+        : { label: "Order updates", value: "live", tone: "ok" },
+    );
+    const green = status?.gate?.green !== false;
+    items.push({ label: "Market", value: green ? "calm" : "buying paused", tone: green ? "ok" : "warn" });
+    const limit = Number(status?.perf?.unrealizedLimit);
+    const unrealized = Number(status?.perf?.unrealized);
+    if (limit > 0 && Number.isFinite(unrealized)) {
+      const used = (Math.max(0, -unrealized) / limit) * 100;
+      items.push({
+        label: "Loss budget",
+        value: `${used.toFixed(0)}% used`,
+        tone: used >= 80 ? "alarm" : used >= 50 ? "warn" : "ok",
+      });
+    }
+    if (typeof status?.apiWeight === "number") {
+      // Shown, never judged: the engine holds no limit constant, and a guessed
+      // threshold would warn at the wrong number.
+      items.push({ label: "API weight, last minute", value: String(status.apiWeight), tone: "neutral" });
+    }
+    return items;
+  }
+
   /** What a set of grid settings means before it is saved — the preview every
    *  grid product shows beside its settings. Pure arithmetic over the same
    *  rules the engine uses: levels are evenly spaced (grid.ts), a buy at level
@@ -420,8 +586,11 @@
     resolveRoute,
     seriesPath,
     isolatedPoints,
+    describeEvent,
     gridPreview,
     hasUnsavedEdits,
+    healthItems,
+    orderView,
     settingCaption,
     stagedBanner,
     stagedBaselineValue,

@@ -20,7 +20,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 
-import type { GridStore } from "./state.js";
+import { ledgerEnvironment, type GridStore } from "./state.js";
 import type { DashboardModel } from "./ui.js";
 import { clearedSessionCookie, hasCsrfHeader, sessionCookie, WebAuth, SESSION_TTL_MS } from "./webAuth.js";
 import {
@@ -63,6 +63,8 @@ export const MAX_CONNECTIONS = 128;
 
 /** One response can never ask SQLite for more than this many event rows. */
 export const MAX_EVENTS_PER_RESPONSE = 200;
+/** 24.1: cycles per response. The Activity card shows the recent ones. */
+export const MAX_CYCLES_PER_RESPONSE = 500;
 
 /**
  * How often Node sweeps connections for expired timeouts. The default is 30s,
@@ -438,6 +440,63 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
       ...(kind === undefined ? {} : { kind }),
     });
     return json(200, { events, cap: MAX_EVENTS_PER_RESPONSE });
+  }
+
+  // 24.1: resting orders for the running symbol. One SQLite read, explicit
+  // allow-list (rule 11): no exchange ids, pair ids or fee internals leave.
+  if (path === "/api/orders") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.config === undefined) return errorResponse(404, "not found");
+    const symbol = deps.config.symbol;
+    const orders = deps.store
+      .openOrders()
+      .filter((o) => o.symbol === symbol)
+      .map((o) => ({
+        clientOrderId: o.clientOrderId,
+        side: o.side,
+        generation: o.generation,
+        level: o.level,
+        price: o.price,
+        origQty: o.origQty,
+        executedQty: o.executedQty,
+        status: o.status,
+        createdAt: o.createdAt,
+      }));
+    // The engine's current generation, from the same meta key index.ts reads at
+    // start. An order from an earlier generation is resting on the PREVIOUS
+    // grid: its level number means a different price on the current one.
+    const generationRaw = Number(deps.store.getMeta("generation") ?? "1");
+    const currentGeneration = Number.isSafeInteger(generationRaw) && generationRaw > 0 ? generationRaw : null;
+    return json(200, { symbol, currentGeneration, orders });
+  }
+
+  // 24.1: completed buy-then-sell cycles, scoped exactly as the performance
+  // snapshot scopes realized PnL (symbol + ledger environment), so this list
+  // and the Result card can never disagree about which cycles count.
+  if (path === "/api/cycles") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.config === undefined) return errorResponse(404, "not found");
+    const raw = Number(url.searchParams.get("limit") ?? "50");
+    const limit = Number.isFinite(raw) ? Math.min(MAX_CYCLES_PER_RESPONSE, Math.max(1, Math.trunc(raw))) : 50;
+    const scope = { symbol: deps.config.symbol, environment: ledgerEnvironment(deps.config) };
+    const cycles = deps.store
+      .recentCycles(limit, scope)
+      .reverse()
+      .map((c) => ({
+        id: c.id,
+        generation: c.generation,
+        level: c.level,
+        qty: c.qty,
+        buyQuote: c.buyQuote,
+        sellQuote: c.sellQuote,
+        feeQuote: c.feeQuote,
+        pnlQuote: c.pnlQuote,
+        // Excluded from realized totals until every fee is valued; the page
+        // must say so rather than show it as an ordinary net.
+        unvalued: c.unvalued === 1,
+        closedAt: c.closedAt,
+      }));
+    return json(200, { symbol: deps.config.symbol, cycles, cap: MAX_CYCLES_PER_RESPONSE });
   }
 
   // Read-only: the LATEST PERSISTED scan, never a fresh one. A scan fetches
