@@ -583,15 +583,25 @@ test("the halt switch and phase note remain outside every routed panel", () => {
   assert.equal(html.match(/id="phase-note"/g)?.length, 1);
 });
 
-test("the Overview panel contains no config input and no config submit", () => {
+test("2026-09-17: grid settings sit beside the grid on the Bot page, and act only through the server", () => {
+  // Operator decision 2026-09-17: watching and changing the grid on one page,
+  // as grid products lay it out. The safety comes from the server, not the tab:
+  // staged changes, ceilings that only tighten remotely, server confirmation.
   const start = html.indexOf('id="overview-panel"');
   const end = html.indexOf('id="config-panel"');
-  const overview = html.slice(start, end);
-  const controls = overview.slice(overview.indexOf('<section class="card controls"'));
-  assert.ok(start >= 0 && end > start, "the Overview panel is bounded before the Config panel");
-  assert.doesNotMatch(overview, /id="config(?:-full)?-form"/);
-  assert.doesNotMatch(overview, /id="config(?:-full)?-submit"/);
-  assert.doesNotMatch(controls, /<input\b/, "the Overview Controls card is action-only");
+  const bot = html.slice(start, end);
+  assert.ok(start >= 0 && end > start, "the Bot panel is bounded before the Tools panel");
+  assert.ok(bot.indexOf('id="ladder"') < bot.indexOf('id="config-full-form"'), "settings follow the grid");
+  assert.match(bot, /id="config-full-submit"/);
+  assert.match(bot, /id="grid-preview"/, "the effect of the settings is shown before saving");
+  assert.match(bot, /you never place orders by hand|places and replaces every order itself/i);
+  // Staging goes through control("config"), i.e. the server's confirmation.
+  assert.match(jsCode, /await control\("config", payload\)/);
+  // The Bot page reads config, or the settings would render empty there.
+  assert.match(jsCode, /route === "overview"\) \{[\s\S]*?api\("\/api\/config"\)/);
+  // The engine card holds no inputs: stop is an action, not a setting.
+  const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
+  assert.doesNotMatch(engine.slice(0, engine.indexOf("</section>")), /<input\b/);
 });
 
 test("follow mode advances from the newest loaded event with afterId", () => {
@@ -620,21 +630,52 @@ test("Config panel fields are validated against config.ts's own rules, no strict
   assert.match(jsCode, /payload\.lowerBound !== undefined && payload\.upperBound !== undefined/);
 });
 
-test("Overview holds only the live view; the tools an operator acts with live in Config", () => {
-  const overview = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
-  const config = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+test("2026-09-17: the Bot page holds the grid, its settings and the engine; research tools live in Tools", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  const tools = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
 
-  for (const id of ["candidates", "sizing-form", "report-toggle", "restart", "stop"]) {
-    assert.ok(!overview.includes(`id="${id}"`), `${id} should have moved out of Overview`);
-    assert.ok(config.includes(`id="${id}"`), `${id} belongs in Config`);
+  for (const id of ["candidates", "sizing-form", "report-toggle"]) {
+    assert.ok(!bot.includes(`id="${id}"`), `${id} is a research tool and stays off the Bot page`);
+    assert.ok(tools.includes(`id="${id}"`), `${id} belongs in Tools`);
   }
-  // The live view keeps exactly what answers "is the bot fine".
-  for (const id of ["ladder", "figures-title", "fills-title", "events-title"]) {
-    assert.ok(overview.includes(id), `${id} is the live view and stays on Overview`);
+  for (const id of ["ladder", "config-full-form", "restart", "stop", "figures-title", "fills-title", "events-title"]) {
+    assert.ok(bot.includes(`id="${id}"`), `${id} is on the Bot page`);
   }
-  // The kill switch stays outside both, reachable from every route.
+  assert.match(html, /id="nav-config"[^>]*>Tools</);
+  // The kill switch stays outside every panel, reachable from every route.
   const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
   assert.ok(globalArea.includes('id="kill"'), "the halt button is never behind a tab");
+});
+
+test("2026-09-17: the settings preview uses the engine's own geometry and a fee fraction", () => {
+  const raw = browserLogic() as unknown as {
+    gridPreview: (i: Record<string, number>) => Record<string, unknown>;
+    settingCaption: (e: { running: unknown; staged?: unknown }) => string;
+  };
+  const p = JSON.parse(
+    JSON.stringify(
+      raw.gridPreview({ lower: 100, upper: 110, grids: 10, perOrder: 12, budget: 100, price: 105, feeFraction: 0.00075 }),
+    ),
+  ) as Record<string, number | boolean | string>;
+  assert.equal(p["ok"], true);
+  assert.equal(p["step"], 1);
+  // Best cycle buys at the floor: 1/100 = 1%, less 2 x 0.075% = 0.85%.
+  assert.ok(Math.abs((p["netBestPct"] as number) - 0.85) < 1e-9);
+  // Worst buys one step under the ceiling: 1/109, less fees.
+  assert.ok(Math.abs((p["netWorstPct"] as number) - ((1 / 109 - 0.0015) * 100)) < 1e-9);
+  assert.equal(p["maxCapital"], 120);
+  assert.equal(p["overBudget"], true);
+  assert.equal(p["priceState"], "inside");
+  // One step of margin, exactly as rangeMarginViolation: 100.5 is inside [100,110] but not by a step.
+  const edge = raw.gridPreview({ lower: 100, upper: 110, grids: 10, price: 100.5, feeFraction: 0.00075 });
+  assert.equal(edge["priceState"], "outside");
+  const thin = raw.gridPreview({ lower: 100, upper: 101, grids: 10, feeFraction: 0.00075 });
+  assert.equal(thin["losesAfterFees"], true, "a step thinner than two fees is flagged");
+  assert.equal(raw.gridPreview({ lower: 5, upper: 4, grids: 8 })["ok"], false);
+
+  assert.equal(raw.settingCaption({ running: 8, staged: 8 }), "in use");
+  assert.equal(raw.settingCaption({ running: 8, staged: 10 }), "running 8 now, 10 after restart");
+  assert.equal(raw.settingCaption({ running: 8 }), "running 8; saved value unknown");
 });
 
 test("the screening button is a control, not a link that scans on render", () => {

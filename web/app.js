@@ -24,7 +24,9 @@ const {
   drawdownSpan,
   duration,
   equityPresentation,
+  gridPreview,
   isolatedPoints,
+  settingCaption,
   mergeEvents,
   olderButtonState,
   performancePresentation,
@@ -657,6 +659,7 @@ function renderPeerLinks(links) {
 }
 
 function renderStatus(status) {
+  if (status && status.bid > 0 && status.ask > 0) previewPrice = (status.bid + status.ask) / 2;
   renderPeerLinks(status.links);
   const mode = $("mode");
   mode.textContent = status.mode ?? "";
@@ -844,6 +847,7 @@ function renderConfig(payload) {
   const hasKnownStaged = payload.staged?.state === "in-sync" || payload.staged?.state === "different";
   if (!hasKnownStaged) configFullBaseline.clear();
   for (const entry of Array.isArray(payload.keys) ? payload.keys : []) {
+    if (entry.key === "feePctPerSide" && typeof entry.running === "number") previewFee = entry.running;
     if (entry.access === "editable" && Object.hasOwn(CONFIG_STATE_IDS, entry.key)) {
       const input = form.elements[entry.key];
       const hasStaged = Object.hasOwn(entry, "staged");
@@ -855,7 +859,7 @@ function renderConfig(payload) {
         else configFullBaseline.set(entry.key, baseline);
       }
       const state = $(`config-state-${CONFIG_STATE_IDS[entry.key]}`);
-      if (state) state.textContent = configValueState(entry);
+      if (state) state.textContent = settingCaption(entry);
       continue;
     }
     if (entry.access === "refused" && Object.hasOwn(REFUSED_IDS, entry.key)) {
@@ -870,8 +874,81 @@ function renderConfig(payload) {
       readonly.appendChild(row);
     }
   }
-  $("geometry-refusal").textContent = payload.geometry?.refusal ?? "";
+  // The server's reason a grid change cannot be saved right now. It is the
+  // most important sentence in the panel when present, so it is a warning.
+  notice($("geometry-refusal"), payload.geometry?.refusal ? payload.geometry.refusal : null);
+  $("geometry-refusal").className = "notice notice-warn";
   $("geometry-restart-summary").textContent = payload.geometry?.restartSummary ?? "";
+  renderGridPreview();
+}
+
+// ---- grid settings preview -------------------------------------------------
+// The effect of the settings in the form, shown before anything is saved. It
+// reads the boxes as they are (typed or loaded), the fee from config and the
+// latest price, and says in words what a completed buy-then-sell earns, how
+// much of the budget the grid can use, and whether the bot would start.
+
+let previewFee = null;
+let previewPrice = null;
+
+function previewNumber(form, name) {
+  const raw = (form.elements[name]?.value ?? "").trim();
+  return raw === "" ? NaN : Number(raw);
+}
+
+function pct(value) {
+  return `${value >= 0 ? "" : "\u2212"}${Math.abs(value).toFixed(2)}%`;
+}
+
+function renderGridPreview() {
+  const form = $("config-full-form");
+  const list = $("grid-preview");
+  const note = $("grid-preview-note");
+  clear(list);
+  const p = gridPreview({
+    lower: previewNumber(form, "lowerBound"),
+    upper: previewNumber(form, "upperBound"),
+    grids: previewNumber(form, "numGrids"),
+    perOrder: previewNumber(form, "quotePerOrder"),
+    budget: previewNumber(form, "totalQuoteCapital"),
+    price: previewPrice ?? NaN,
+    feeFraction: previewFee ?? NaN,
+  });
+  if (!p.ok) {
+    note.textContent = p.problem;
+    note.className = "control-note";
+    return;
+  }
+  kv(list, "Gap between grids", plain(p.step));
+  kv(
+    list,
+    "Profit per completed grid",
+    p.netWorstPct === null
+      ? `${pct(p.grossWorstPct)} to ${pct(p.grossBestPct)} before fees`
+      : `${pct(p.netWorstPct)} to ${pct(p.netBestPct)} after fees`,
+    p.losesAfterFees ? "kv-alarm" : "",
+  );
+  if (p.maxCapital !== null) {
+    kv(list, "Most the grid can use", plain(p.maxCapital), p.overBudget ? "kv-alarm" : "");
+  }
+  const problems = [];
+  if (p.losesAfterFees) problems.push("A completed grid loses money after fees: widen the range or use fewer grids.");
+  if (p.overBudget) problems.push("The grid can use more than the total budget: lower the amount per order or the grids.");
+  if (p.priceState === "outside") {
+    problems.push(
+      `The price ${plain(previewPrice)} is not at least one grid inside this range, so the bot will refuse to start.`,
+    );
+  }
+  if (problems.length > 0) {
+    note.textContent = problems.join(" ");
+    note.className = "control-note grid-preview-problem";
+  } else {
+    note.textContent =
+      p.priceState === "inside"
+        ? `The price ${plain(previewPrice)} sits inside this range, so the bot can start on it.`
+        : "";
+    note.className = "control-note";
+  }
 }
 
 function renderCredentials(payload) {
@@ -1020,6 +1097,10 @@ async function refresh() {
     const route = activeRoute;
     const version = routeVersion;
     if (route === "overview") {
+      // Grid settings live beside the grid now, so the Bot page reads config too.
+      const settings = await api("/api/config");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
+      if (settings.status === 200) renderConfig(settings.body);
       const events = await api("/api/events?limit=20");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
       if (events.status === 200) renderEvents(events.body.events ?? []);
@@ -1165,6 +1246,7 @@ window.addEventListener("hashchange", applyRoute);
 
 $("config-full-form").addEventListener("input", (e) => {
   if (e.target && e.target.name) configFullTouched.add(e.target.name);
+  renderGridPreview();
 });
 
 $("config-full-form").addEventListener("submit", async (e) => {

@@ -87,8 +87,8 @@
       </header>
 
       <nav class="primary-nav" aria-label="Control plane">
-        <a id="nav-overview" class="nav-item" href="#/overview">Overview</a>
-        <a id="nav-config" class="nav-item" href="#/config">Config</a>
+        <a id="nav-overview" class="nav-item" href="#/overview">Bot</a>
+        <a id="nav-config" class="nav-item" href="#/config">Tools</a>
         <a id="nav-credentials" class="nav-item" href="#/credentials">Credentials</a>
         <a id="nav-logs" class="nav-item" href="#/logs">Logs</a>
         <!-- Sibling instances (Amendment 2026-09-15). Each is its own process,
@@ -140,6 +140,105 @@
           </div>
           <p id="ladder-empty" class="empty">No levels yet.</p>
         </section>
+
+        <!-- Grid settings sit beside the grid they change, the way every grid
+             product lays it out (settings beside the chart, the effect shown
+             before you commit). Watching and acting were split across two tabs
+             until 2026-09-17; the operator asked for one page. The server-side
+             rules are unchanged: changes are staged, risk ceilings can only be
+             tightened remotely, and every action confirms on the server. -->
+        <section class="card controls config-settings-card" aria-labelledby="settings-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Change the grid here. The bot places and replaces every order itself.</p>
+              <h2 id="settings-title" class="section-title">Grid settings</h2>
+            </div>
+            <p id="config-snapshot-age" class="section-meta"></p>
+          </div>
+          <ol class="how-it-works">
+            <li>Set the price range, the number of grids and the amount per order.</li>
+            <li>Save. Nothing changes on the exchange yet.</li>
+            <li>Restart to apply. The bot then places the buy orders below the price by itself.</li>
+          </ol>
+          <p id="staged-banner" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
+          <form id="config-full-form" class="config">
+            <p class="control-note">
+              Each box shows the value saved for the next restart, with what is running now beneath it. Blank
+              fields stay unchanged.
+            </p>
+            <div class="config-grid">
+              <label class="field">
+                <span class="field-label">Lowest price</span>
+                <input class="field-input" type="text" inputmode="decimal" name="lowerBound" />
+                <span id="config-state-lowerBound" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Highest price</span>
+                <input class="field-input" type="text" inputmode="decimal" name="upperBound" />
+                <span id="config-state-upperBound" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Number of grids</span>
+                <input class="field-input" type="text" inputmode="numeric" name="numGrids" />
+                <span id="config-state-numGrids" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Amount per order</span>
+                <input class="field-input" type="text" inputmode="decimal" name="quotePerOrder" />
+                <span id="config-state-quotePerOrder" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Total budget</span>
+                <input class="field-input" type="text" inputmode="decimal" name="totalQuoteCapital" />
+                <span id="config-state-totalQuoteCapital" class="config-value-state"></span>
+              </label>
+            </div>
+            <div class="grid-preview" aria-live="polite">
+              <p class="grid-preview-title">What these settings mean</p>
+              <dl id="grid-preview" class="grid-preview-list"></dl>
+              <p id="grid-preview-note" class="control-note"></p>
+            </div>
+            <details class="risk-limits">
+              <summary>Risk limits</summary>
+              <div class="config-grid">
+                <label class="field">
+                  <span class="field-label">Max daily loss</span>
+                  <input class="field-input" type="text" inputmode="decimal" name="maxDailyLossQuote" />
+                  <span id="config-state-maxDailyLossQuote" class="config-value-state"></span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Max unrealized loss</span>
+                  <input class="field-input" type="text" inputmode="decimal" name="maxUnrealizedLossQuote" />
+                  <span id="config-state-maxUnrealizedLossQuote" class="config-value-state"></span>
+                </label>
+              </div>
+              <p class="control-note">From this page a limit can only be lowered. Raising one is done on the host.</p>
+            </details>
+            <p id="geometry-refusal" class="notice notice-warn" role="status" hidden></p>
+            <div class="control-row settings-actions">
+              <button id="config-full-submit" class="button button-primary" type="submit">Save changes</button>
+              <button id="restart" class="button" type="button">Restart to apply</button>
+            </div>
+            <p id="geometry-restart-summary" class="control-note"></p>
+          </form>
+        </section>
+
+        <section class="card controls overview-controls" aria-labelledby="controls-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <p class="card-eyebrow">Both confirm on the server and leave resting orders on the exchange</p>
+              <h2 id="controls-title" class="section-title">Engine</h2>
+            </div>
+          </div>
+          <div class="control-row">
+            <button id="stop" class="button" type="button">Stop the bot</button>
+          </div>
+          <p class="control-note">
+            Stopping stays down until it is started from the host. To cancel every order as well, use Halt at the
+            top of the page.
+          </p>
+        </section>
+
 
         <section class="card figures" aria-labelledby="figures-title">
           <div class="card-head">
@@ -251,65 +350,12 @@
       </section>
 
       <section id="config-panel" class="route-panel config-panel" aria-labelledby="config-title" hidden>
-        <section class="card controls config-settings-card">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">
-                What the engine is running now, and what is staged for the next restart
-              </p>
-              <h1 id="config-title" class="section-title">Configuration</h1>
-            </div>
-            <p id="config-snapshot-age" class="section-meta"></p>
-          </div>
-          <p id="staged-banner" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
-          <form id="config-full-form" class="config">
-            <h2 class="control-subtitle">Editable staged values</h2>
-            <p class="control-note">
-              Inputs show the staged value when it is known, with the running engine value beneath. Blank
-              fields stay unchanged. Changes use config validation and server confirmation.
-            </p>
-            <div class="config-grid">
-              <label class="field">
-                <span class="field-label">Lower bound</span>
-                <input class="field-input" type="text" inputmode="decimal" name="lowerBound" />
-                <span id="config-state-lowerBound" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Upper bound</span>
-                <input class="field-input" type="text" inputmode="decimal" name="upperBound" />
-                <span id="config-state-upperBound" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Grid levels</span>
-                <input class="field-input" type="text" inputmode="numeric" name="numGrids" />
-                <span id="config-state-numGrids" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Quote per order</span>
-                <input class="field-input" type="text" inputmode="decimal" name="quotePerOrder" />
-                <span id="config-state-quotePerOrder" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Total capital</span>
-                <input class="field-input" type="text" inputmode="decimal" name="totalQuoteCapital" />
-                <span id="config-state-totalQuoteCapital" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Max daily loss</span>
-                <input class="field-input" type="text" inputmode="decimal" name="maxDailyLossQuote" />
-                <span id="config-state-maxDailyLossQuote" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Max unrealized loss</span>
-                <input class="field-input" type="text" inputmode="decimal" name="maxUnrealizedLossQuote" />
-                <span id="config-state-maxUnrealizedLossQuote" class="config-value-state"></span>
-              </label>
-            </div>
-            <button id="config-full-submit" class="button" type="submit">Stage config changes</button>
-          </form>
-          <p id="geometry-refusal" class="control-note"></p>
-          <p id="geometry-restart-summary" class="control-note"></p>
-        </section>
+        <div class="tools-intro">
+          <h1 id="config-title" class="section-title">Tools</h1>
+          <p class="control-note">
+            Research and reference. To change what the bot trades, use Grid settings on the Bot page.
+          </p>
+        </div>
 
         <section class="card config-refused-card" aria-labelledby="refused-title">
           <h2 id="refused-title" class="section-title">Not remotely editable</h2>
@@ -336,23 +382,6 @@
         <section class="card config-readonly-card" aria-labelledby="readonly-title">
           <h2 id="readonly-title" class="section-title">Read-only settings</h2>
           <dl id="readonly-config" class="config-read-list"></dl>
-        </section>
-        <section class="card controls overview-controls" aria-labelledby="controls-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">Every action here confirms twice on the server</p>
-              <h2 id="controls-title" class="section-title">Controls</h2>
-            </div>
-          </div>
-
-          <div class="control-row">
-            <button id="restart" class="button" type="button">Restart the engine</button>
-            <button id="stop" class="button" type="button">Stop the engine</button>
-          </div>
-          <p class="control-note">
-            Restarting applies staged config changes and comes back on its own. Stopping stays down until you
-            start it from the host. Both leave resting orders on the exchange.
-          </p>
         </section>
         <section class="card tool-card candidates-card" aria-labelledby="candidates-title">
           <div class="card-head">

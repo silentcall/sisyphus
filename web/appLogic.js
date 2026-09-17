@@ -39,6 +39,18 @@
       : `running ${display(entry.running)}, staged unknown`;
   }
 
+  /** The caption under a grid setting, in words an operator reads at a glance.
+   *  Silent-by-default when nothing is pending: "in use" is enough, and the
+   *  number is already in the box. It only spells out both values when the
+   *  saved value differs from what the engine is running. */
+  function settingCaption(entry) {
+    const display = (value) =>
+      typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
+    if (!Object.hasOwn(entry, "staged")) return `running ${display(entry.running)}; saved value unknown`;
+    if (JSON.stringify(entry.staged) === JSON.stringify(entry.running)) return "in use";
+    return `running ${display(entry.running)} now, ${display(entry.staged)} after restart`;
+  }
+
   function stagedBaselineValue(staged, entry) {
     const known = staged?.state === "in-sync" || staged?.state === "different";
     return known && Object.hasOwn(entry, "staged") ? Number(entry.staged) : undefined;
@@ -223,6 +235,49 @@
     return { d, min, max, gaps };
   }
 
+  /** What a set of grid settings means before it is saved — the preview every
+   *  grid product shows beside its settings. Pure arithmetic over the same
+   *  rules the engine uses: levels are evenly spaced (grid.ts), a buy at level
+   *  L sells one step above it, and startup refuses unless the price sits at
+   *  least one step inside the range (rangeMarginViolation). The fee is a
+   *  FRACTION per side (0.00075 = 0.075%), never a percentage. Nothing here is
+   *  a forecast: it is the profit of one completed buy-then-sell. */
+  function gridPreview(input) {
+    const lower = Number(input?.lower);
+    const upper = Number(input?.upper);
+    const grids = Number(input?.grids);
+    const perOrder = Number(input?.perOrder);
+    const budget = Number(input?.budget);
+    const price = Number(input?.price);
+    const fee = Number(input?.feeFraction);
+    if (!(lower > 0) || !(upper > lower) || !Number.isInteger(grids) || grids < 2) {
+      return { ok: false, problem: "Enter a lower price below the upper price and at least 2 grids." };
+    }
+    const step = (upper - lower) / grids;
+    const feeBoth = Number.isFinite(fee) && fee >= 0 ? 2 * fee : null;
+    // Lowest buy (at the floor) earns the most per cycle; the highest buy
+    // (one step under the ceiling) earns the least.
+    const grossBest = step / lower;
+    const grossWorst = step / (upper - step);
+    const result = {
+      ok: true,
+      step,
+      grossBestPct: grossBest * 100,
+      grossWorstPct: grossWorst * 100,
+      netBestPct: feeBoth === null ? null : (grossBest - feeBoth) * 100,
+      netWorstPct: feeBoth === null ? null : (grossWorst - feeBoth) * 100,
+      losesAfterFees: feeBoth !== null && grossWorst - feeBoth <= 0,
+      maxCapital: perOrder > 0 ? perOrder * grids : null,
+      overBudget: perOrder > 0 && budget > 0 ? perOrder * grids > budget : false,
+      priceState: "unknown",
+    };
+    if (price > 0) {
+      result.priceState =
+        price < lower + step || price > upper - step ? "outside" : "inside";
+    }
+    return result;
+  }
+
   /** Points a stroke cannot show: a segment that is a single "Mx y" with no
    *  following "L". That is every series with one value (a ledger's first
    *  day) and any value isolated between two NULL days. Without a mark the
@@ -339,6 +394,8 @@
     resolveRoute,
     seriesPath,
     isolatedPoints,
+    gridPreview,
+    settingCaption,
     stagedBanner,
     stagedBaselineValue,
   });

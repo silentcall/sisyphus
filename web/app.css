@@ -809,6 +809,66 @@ body {
   color: var(--warn);
 }
 
+/* ---- grid settings ------------------------------------------------------- */
+
+.how-it-works {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.3rem;
+  color: var(--text-dim);
+  font-size: 0.9rem;
+}
+
+.grid-preview {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  background: var(--slab-hi);
+}
+
+.grid-preview-title {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-faint);
+}
+
+.grid-preview-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.6rem 1.25rem;
+  margin: 0;
+}
+
+/* Compound selector on purpose: .kv-value sets its own colour later in this
+   file, and a bare .kv-alarm would lose on source order. */
+.grid-preview-problem,
+.kv-value.kv-alarm {
+  color: var(--warn);
+}
+
+.risk-limits {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.risk-limits > summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.settings-actions {
+  padding-top: 0.25rem;
+}
+
+.tools-intro {
+  display: grid;
+  gap: 0.35rem;
+}
+
 .figures-note {
   margin-top: 1rem;
   white-space: normal;
@@ -1335,16 +1395,18 @@ body {
 }
 
 @media (min-width: 64rem) and (min-height: 42rem) {
-  /* Overview: the ladder is a fixed instrument on the left; the money, the
-     equity and the closes read down the right; the day table runs full width;
-     the two live streams close the page. */
+  /* Bot page, laid out the way grid products lay out a running bot: the grid
+     on the left with its settings beside it (change it where you see it), then
+     the result, the two charts side by side, the day table, and the live
+     streams. */
   .overview-panel {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
     grid-template-areas:
-      "ladder ladder ladder ladder result result result result result result result result"
-      "ladder ladder ladder ladder equity equity equity equity equity equity equity equity"
-      "ladder ladder ladder ladder price price price price price price price price"
+      "ladder ladder ladder ladder ladder settings settings settings settings settings settings settings"
+      "ladder ladder ladder ladder ladder controls controls controls controls controls controls controls"
+      "result result result result result result result result result result result result"
+      "equity equity equity equity equity equity price price price price price price"
       "days days days days days days days days days days days days"
       "streams streams streams streams streams streams streams streams streams streams streams streams";
     align-items: start;
@@ -1386,17 +1448,19 @@ body {
     grid-area: log;
   }
 
-  /* Config is a working surface, not a dashboard: settings first at full
-     width, then the controls, then the three tools side by side. */
+  /* Tools: research and reference only; the settings moved beside the grid. */
   .config-panel {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     grid-template-areas:
-      "settings settings settings settings settings settings"
+      "intro intro intro intro intro intro"
       "refused refused refused readonly readonly readonly"
-      "controls controls controls controls controls controls"
       "candidates candidates sizing sizing report report";
     align-items: start;
+  }
+
+  .tools-intro {
+    grid-area: intro;
   }
 
   .config-settings-card {

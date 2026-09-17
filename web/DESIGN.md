@@ -1,5 +1,19 @@
 # Sisyphus control panel design
 
+## 2026-09-17 one page: grid and settings side by side
+
+Grid products put the settings beside the chart and show what they mean
+before you commit. This page split watching (Overview) from acting (Config),
+and the operator could not find where to change the grid or how orders get
+placed. The Bot tab now opens on the ladder with Grid settings beside it: a
+three-step note saying the bot places every order itself, the five grid
+fields, a preview (gap, profit per completed grid after fees, most the grid
+can use, whether the price lets the bot start), risk limits under a fold, and
+Save then Restart to apply. The server's geometry refusal is a warning
+directly above Save, because it is the reason a save will be refused. Captions
+under settings say "in use" unless the saved value differs. Tools holds the
+research cards. Rendered and checked at 1440 wide; spec amendment in 23.
+
 ## 2026-09-17 first real render — what it showed and what changed
 
 The page was rendered for the first time on 2026-09-17: the real server and

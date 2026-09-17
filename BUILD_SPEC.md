@@ -1643,6 +1643,20 @@ the operator. **Measured results only** (18.5): no APR, no projection, no
 target. Overview = watch, Config = act (21.7) is unchanged; nothing here adds
 a control.
 
+**Amendment 2026-09-17 (operator decision): one page to watch and change the
+grid.** The operator found the watch/act split unusable ("where to place
+order, what to config... order and config should be in the same page") and
+asked for the layout grid products use. The Bot tab (route `overview`) now
+holds the ladder with Grid settings beside it (range, grids, amount per
+order, budget, risk limits under a fold), a pre-save preview (gap between
+grids, profit per completed grid after fees from `feePctPerSide`, most the
+grid can use, and whether the price clears `rangeMarginViolation`), Save and
+Restart, and Stop. Research tools (candidates, sizing, report) and the
+refused/read-only rows move to a Tools tab (route `config`). Nothing on the
+server changes: staging, remote risk ceilings that only tighten, and
+server-side confirmation are exactly as before. The preview is geometry, not
+a forecast; 23.8's no-APR rule stands.
+
 ## 23.1 One honest headline
 
 The Result card leads with **Total PnL = realized net (fees already netted)
