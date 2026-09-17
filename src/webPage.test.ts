@@ -1264,3 +1264,20 @@ test("24.3a: Re-range sits in the Engine card, is gated by the lifecycle, and go
   assert.match(preview, /fingerprint: `\$\{plan\.lowerBound\}\|\$\{plan\.upperBound\}\|\$\{plan\.scanTs\}`/);
   assert.match(preview, /is not sold/, "the summary says held coin is kept");
 });
+
+
+test("review: prices keep their precision below $1, in the Orders tab and the grid gap", () => {
+  const raw = browserLogic() as unknown as {
+    priceText: (v: unknown) => string;
+    orderView: (o: Record<string, unknown>, mid: number, now: number) => Record<string, unknown>;
+  };
+  const view = (price: string) =>
+    (JSON.parse(JSON.stringify(raw.orderView({ side: "BUY", level: 1, price, origQty: "100", executedQty: "0", createdAt: 0 }, 0.125, 0))) as Record<string, unknown>)["price"];
+  assert.notEqual(view("0.12340"), view("0.12410"), "neighbouring levels on a sub-dollar pair stay distinct");
+  assert.equal(view("0.12340"), "0.12340", "the exchange's tick precision is kept");
+  assert.equal(raw.priceText(683.37), "683.37");
+  assert.equal(raw.priceText(0.0007), "0.0007", "a small gap is not shown as 0.00");
+  assert.equal(raw.priceText(1.23456789), "1.23457");
+  assert.equal(raw.priceText("x"), "\u2014");
+  assert.match(jsCode, /kv\(list, "Gap between grids", priceText\(p\.step\)\)/);
+});

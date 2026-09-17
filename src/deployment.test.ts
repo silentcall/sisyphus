@@ -461,3 +461,14 @@ test("recenter's exit report distinguishes a rotation that had started from one 
   assert.match(recenter, /rotate\.js never ran, so no orders were cancelled/);
   assert.doesNotMatch(recenter, /Nothing was written unless rotate printed/);
 });
+
+
+test("review: recenter checks the image revision BEFORE stopping, so a stamp refusal never takes live down", () => {
+  const recenter = read("scripts/recenter.sh");
+  const gate = recenter.indexOf("run_probe BUILD ");
+  const stop = recenter.indexOf('docker compose stop "$svc"');
+  const ledger = recenter.indexOf("run_probe ROTATION ");
+  assert.ok(gate !== -1 && stop !== -1 && ledger !== -1);
+  assert.ok(gate < stop, "the revision gate runs while the instance is still up");
+  assert.ok(stop < ledger, "the ledger is still only opened after the stop");
+});

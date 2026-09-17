@@ -36,6 +36,7 @@ const {
   olderButtonState,
   orderView,
   performancePresentation,
+  priceText,
   priceChartGeometry,
   resolveRoute,
   seriesPath,
@@ -1056,7 +1057,7 @@ function renderGridPreview() {
     note.className = "control-note";
     return;
   }
-  kv(list, "Gap between grids", plain(p.step));
+  kv(list, "Gap between grids", priceText(p.step));
   kv(
     list,
     "Profit per completed grid",

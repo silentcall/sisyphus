@@ -332,6 +332,19 @@
     return said(message);
   }
 
+  /** A price or price gap with as many decimals as its size needs. Two fixed
+   *  decimals collapse neighbouring grid lines on a pair priced under $1
+   *  ("0.12" for every level) and show a real gap as "0.00". */
+  function priceText(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return "\u2014";
+    const abs = Math.abs(n);
+    if (abs === 0) return "0";
+    if (abs >= 100) return n.toFixed(2);
+    // Six significant figures, then trailing zeros trimmed.
+    return String(Number(n.toPrecision(6)));
+  }
+
   /** 24.2: the range the latest persisted scan derived for the running symbol,
    *  or the reason there is none. Reads /api/candidates' shape; never scans. */
   function suggestedRange(payload, symbol) {
@@ -425,7 +438,9 @@
           : Number.isInteger(order?.level)
             ? `grid ${order.level}`
             : "grid ?",
-      price: Number.isFinite(price) ? price.toFixed(2) : "—",
+      // The exchange's own price string: it already carries the symbol's tick
+      // precision, which two fixed decimals would destroy below $1.
+      price: Number.isFinite(price) ? String(order.price) : "—",
       size: Number.isFinite(size) ? String(order.origQty) : "—",
       partial: Number.isFinite(filled) && filled > 0,
       distance,
@@ -667,6 +682,7 @@
     healthItems,
     backtestPresentation,
     orderView,
+    priceText,
     suggestedRange,
     settingCaption,
     stagedBanner,

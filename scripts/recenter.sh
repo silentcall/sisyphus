@@ -124,18 +124,6 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# Stop FIRST. The probe below must run against a quiet database:
-#   - Stage B in the running engine persists rotation plans itself, so probing
-#     before the stop is a time-of-check/time-of-use race with a window that
-#     spans the scan and the 95s heartbeat wait.
-#   - GridStore's constructor runs exec(SCHEMA) and #migrate(), which includes
-#     a DROP TABLE branch. That is DDL, not a read, and must not run beside a
-#     live writer holding the lock.
-echo "==> stopping $svc so the probe and the re-range hold the database alone"
-stopped=1
-docker compose stop "$svc"
-stopped_at=$(date +%s)
-
 # STEP 1: the image revision ALONE. Nothing may open the ledger before this
 # gate. GridStore's constructor migrates and stamps schemaVersion forward, so
 # probing with a NEWER-than-HEAD image would migrate the ledger, then this
@@ -208,6 +196,22 @@ else
   [ "$build_dirty" -eq 1 ] && echo "    note: image was built from a dirty tree ($build)." >&2
   [ -n "$dirty" ] && echo "    note: tree is dirty; the stamp may not describe the image." >&2
 fi
+
+# Stop only NOW, after the revision gate and before anything opens the ledger.
+# The revision check reads an env var in a throwaway container and touches no
+# database, so a refusal there must not take the instance down (for live, that
+# would leave fills without their paired orders until a manual restart).
+# The ledger probe below, however, must run against a quiet database:
+#   - Stage B in the running engine persists rotation plans itself, so probing
+#     before the stop is a time-of-check/time-of-use race with a window that
+#     spans the scan and the 95s heartbeat wait.
+#   - GridStore's constructor runs exec(SCHEMA) and #migrate(), which includes
+#     a DROP TABLE branch. That is DDL, not a read, and must not run beside a
+#     live writer holding the lock.
+echo "==> stopping $svc so the probe and the re-range hold the database alone"
+stopped=1
+docker compose stop "$svc"
+stopped_at=$(date +%s)
 
 # STEP 2: only now may anything open the ledger.
 echo "==> checking for a pending rotation plan"
