@@ -621,6 +621,12 @@ export class ShadowGateway implements OrderGateway {
 // Signal/rejection handlers are registered ONCE in main and dispatch to the
 // live session through these — sessions come and go across Stage B rotations.
 let currentShutdown: (reason: string) => void = () => process.exit(0);
+
+/** 24.2: the backtest job is PROCESS state, not session state. A Stage B
+ *  rotation starts a new session in this same process while an old worker may
+ *  still be replaying; per-session state would let a second worker start on
+ *  the same artifact database and each would delete the other's file. */
+const backtestJob: { current: import("./backtestPreview.js").BacktestState } = { current: { state: "idle" } };
 let currentUnhandled: (e: unknown) => void = (e) => {
   throw e instanceof Error ? e : new Error(String(e));
 };
@@ -1284,7 +1290,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     // replay yields on every tick, so it does not freeze this loop, but a long
     // window is still real CPU and heap: on its own thread it shares neither
     // with the engine that is trading. See backtestPreview.ts for the numbers.
-    const backtestSnapshot: { current: BacktestState } = { current: { state: "idle" } };
+    const backtestSnapshot = backtestJob;
     const startBacktest = (
       overrides: Extract<BacktestState, { state: "running" }>["overrides"],
       days: number,
@@ -1297,6 +1303,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         if (settled) return;
         settled = true;
         backtestSnapshot.current = next;
+      };
+      // The worker can outlive this session (a rotation starts a new one and
+      // closes this session's store). Logging is best effort: a closed store
+      // must never turn a finished backtest into an uncaught exception.
+      const note = (message: string): void => {
+        try {
+          onEvent("web", message);
+        } catch {
+          // the session that started this backtest has ended
+        }
       };
       try {
         const worker = new Worker(new URL("./backtestWorker.js", import.meta.url), {
@@ -1319,15 +1335,15 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           const finishedAtMs = Date.now();
           if (m.ok && m.summary) {
             finish({ state: "done", startedAtMs, finishedAtMs, days, overrides, summary: m.summary });
-            onEvent("web", `backtest finished: ${m.summary.cycles} cycle(s) over ${m.summary.days}d`);
+            note(`backtest finished: ${m.summary.cycles} cycle(s) over ${m.summary.days}d`);
           } else {
             finish({ state: "failed", startedAtMs, finishedAtMs, days, overrides, error: m.error ?? "unknown error" });
-            onEvent("web", `backtest failed: ${m.error ?? "unknown error"}`);
+            note(`backtest failed: ${m.error ?? "unknown error"}`);
           }
         });
         worker.on("error", (e) => {
           finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: e.message });
-          onEvent("web", `backtest failed: ${e.message}`);
+          note(`backtest failed: ${e.message}`);
         });
         worker.on("exit", (code) => {
           if (code !== 0) {
@@ -1344,7 +1360,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           }
         });
       } catch (e) {
+        // The worker never started: say so, so the control action answers an
+        // error instead of 202 and does not start the retry cooldown.
         finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: (e as Error).message });
+        return { started: false, reason: `the backtest could not start: ${(e as Error).message}` };
       }
       return { started: true };
     };

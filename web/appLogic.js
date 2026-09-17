@@ -258,7 +258,7 @@
         }
         break;
       case "halt":
-        if ((m = /^market data stale for (\d+)s/.exec(message))) {
+        if ((m = /^market data stale for (\d+(?:\.\d+)?)s/.exec(message))) {
           return said(`Bot halted: no market data for ${m[1]}s, and it never trades blind`, "alarm");
         }
         return said(`Bot halted: ${message}`, "alarm");
@@ -267,10 +267,11 @@
         if (/^buys resumed/.test(message)) return said("Buying resumed: the price is back inside the range", "ok");
         break;
       case "cycle":
-        if ((m = /^cycle closed at L(\d+): PnL (-?[\d.]+) \(fees ([\d.]+)\)/.exec(message))) {
-          const pnl = Number(m[2]);
+        if ((m = /^cycle (partially )?closed at L(\d+): PnL (-?[\d.]+) \(fees ([\d.]+)\)/.exec(message))) {
+          const what = m[1] ? "partly completed a buy and sell" : "completed a buy and sell";
+          const pnl = Number(m[3]);
           const signed = `${pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toFixed(4)}`;
-          return said(`Grid ${m[1]} completed a buy and sell: ${signed} after ${Number(m[3]).toFixed(4)} in fees`, pnl >= 0 ? "ok" : "warn");
+          return said(`Grid ${m[2]} ${what}: ${signed} after ${Number(m[4]).toFixed(4)} in fees`, pnl >= 0 ? "ok" : "warn");
         }
         break;
       case "order":

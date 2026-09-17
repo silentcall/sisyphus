@@ -1222,9 +1222,29 @@ test("24.2: the engine runs the backtest on a worker with no inherited flags and
   assert.match(wiring, /worker\.unref\(\)/, "a replay never holds the engine process open at shutdown");
   assert.match(wiring, /baseRaw: \{ \.\.\.readRawConfig\(\), useTestnet: config\.useTestnet \}/, "deployment pins live in the env");
   assert.match(wiring, /state === "running"\) return \{ started: false/, "one at a time");
+  // Process scope, not session scope: a rotation starts a new session in the
+  // same process while an old worker may still be replaying.
+  assert.match(index, /const backtestSnapshot = backtestJob;/);
+  assert.match(index, /^const backtestJob: \{ current:/m);
+  // A worker that never starts is reported as not started (no 202, no cooldown).
+  assert.match(wiring, /return \{ started: false, reason: `the backtest could not start:/);
+  // Logging from a worker that outlived its session can never throw.
+  assert.match(wiring, /const note = \(message: string\): void => \{\s*try \{\s*onEvent\("web", message\);/);
+  assert.ok(!/\bonEvent\("web", `backtest/.test(wiring), "all backtest logging goes through note()");
   assert.ok(!/await\s+new Promise|await worker/.test(wiring), "never awaited on the request path");
   const worker = readFileSync(join(import.meta.dirname, "..", "src", "backtestWorker.ts"), "utf8");
   assert.match(worker, /apiKey: "", apiSecret: ""/, "public market data only");
   assert.match(worker, /keepDbs: false/, "the artifact database is removed");
   assert.ok(!/alert|telegram/i.test(worker.replace(/\/\*[\s\S]*?\*\//g, "")), "a backtest never alerts");
+});
+
+test("24.1 review: the log mapping matches the engine's real halt and partial-cycle text", () => {
+  const raw = browserLogic() as unknown as { describeEvent: (e: { kind: string; message: string }) => { text: string; tone: string } };
+  const d = (kind: string, message: string) => JSON.parse(JSON.stringify(raw.describeEvent({ kind, message }))) as { text: string; tone: string };
+  // index.ts formats the stale-data halt with one decimal.
+  assert.match(d("halt", "market data stale for 12.5s (> 30s) — never trade blind").text, /no market data for 12\.5s/);
+  // engine.ts can close part of a cycle.
+  const partial = d("cycle", "cycle partially closed at L4: PnL 0.1200 (fees 0.0100)");
+  assert.match(partial.text, /Grid 4 partly completed a buy and sell: \+0\.1200 after 0\.0100/);
+  assert.equal(partial.tone, "ok");
 });

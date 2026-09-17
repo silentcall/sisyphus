@@ -14,6 +14,13 @@
 // Use for RANKING parameters, never for projecting income.
 
 import { readFileSync, rmSync } from "node:fs";
+
+/** A SQLite database in WAL mode is three files. Deleting only the .db leaves
+ *  a -wal that SQLite replays into the next database of the same name, so a
+ *  run killed mid-replay would leak its cycles into the next run. */
+export function removeDatabaseFiles(path: string): void {
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
+}
 import { pathToFileURL } from "node:url";
 
 import { buildConfig } from "./config.js";
@@ -157,7 +164,7 @@ export async function runBacktest(opts: {
     onEvent: () => {}, // per-variant DBs record everything; stdout stays readable
     dbPathFor: (label) => {
       const path = `gridbot.backtest.${label}.db`;
-      rmSync(path, { force: true }); // reproducible artifact: always start clean
+      removeDatabaseFiles(path); // reproducible artifact: always start clean, journal included
       dbPaths.push(path);
       return path;
     },
@@ -210,7 +217,7 @@ export async function runBacktest(opts: {
     i.store.close();
   }
   // An advisory run leaves no artifacts behind; `npm run backtest` keeps them.
-  if (opts.keepDbs !== true) for (const p of dbPaths) rmSync(p, { force: true });
+  if (opts.keepDbs !== true) for (const p of dbPaths) removeDatabaseFiles(p);
   return runs;
 }
 
