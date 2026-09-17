@@ -93,6 +93,7 @@ fi
 restarted=0
 stopped=0
 rotate_log=""
+rotate_started=0
 probe_err=""
 probe_out=""
 on_exit() {
@@ -103,7 +104,17 @@ on_exit() {
   if [ "$status" -ne 0 ] && [ "$restarted" -eq 0 ] && [ "$stopped" -eq 1 ]; then
     echo "" >&2
     echo "!! $svc is STOPPED and was NOT restarted (exit $status)." >&2
-    echo "!! Nothing was written unless rotate printed that it wrote the config." >&2
+    if [ "$rotate_started" -eq 1 ]; then
+      # Past this point rotate may have flattened and persisted a rotation
+      # state, and the engine refuses to start while one is in progress, so
+      # start.sh would only produce a restart loop.
+      echo "!! rotate.js had started: orders may already be cancelled and a rotation" >&2
+      echo "!! state saved. Read its output above. Do NOT start the bot; resume or" >&2
+      echo "!! finish the rotation first:" >&2
+      echo "!!   docker compose run --rm --no-deps $svc node /opt/sisyphus/dist/rotate.js" >&2
+      exit "$status"
+    fi
+    echo "!! rotate.js never ran, so no orders were cancelled and nothing was written." >&2
     if [ "$allow_live" -eq 1 ]; then
       echo "!! Inspect, then start it yourself:  scripts/start.sh --live $svc" >&2
     else
@@ -164,6 +175,9 @@ build=$probe_value
 
 head_sha=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 dirty=$(git status --porcelain 2>/dev/null | head -1)
+build_sha=${build%-dirty}
+build_dirty=0
+[ "$build" != "$build_sha" ] && build_dirty=1
 
 if [ "$build" = unknown ]; then
   echo "!! this image carries no build stamp, so its revision CANNOT be verified." >&2
@@ -173,10 +187,15 @@ if [ "$build" = unknown ]; then
     exit 1
   fi
   echo "!! continuing for $svc because it is not the live trader." >&2
-elif [ "$build" != "$head_sha" ]; then
+elif [ "$build_sha" != "$head_sha" ]; then
   echo "refusing: the image was built from $build but HEAD is $head_sha." >&2
   echo "Everything below would run the image's engine code, not this tree's." >&2
   echo "  scripts/build.sh $svc" >&2
+  exit 1
+elif [ "$build_dirty" -eq 1 ] && [ "$svc" = live ]; then
+  # A clean tree now proves nothing: the image may hold edits since stashed.
+  echo "refusing: this image was built from a dirty tree ($build), so it holds code" >&2
+  echo "that is in no commit. Commit, rebuild with scripts/build.sh, then retry." >&2
   exit 1
 elif [ -n "$dirty" ] && [ "$svc" = live ]; then
   # The stamp is whatever the builder passed. On a dirty tree it names a commit
@@ -186,6 +205,7 @@ elif [ -n "$dirty" ] && [ "$svc" = live ]; then
   exit 1
 else
   echo "    image matches HEAD ($head_sha)"
+  [ "$build_dirty" -eq 1 ] && echo "    note: image was built from a dirty tree ($build)." >&2
   [ -n "$dirty" ] && echo "    note: tree is dirty; the stamp may not describe the image." >&2
 fi
 
@@ -232,6 +252,7 @@ done
 
 echo "==> re-ranging $svc"
 rotate_log=$(mktemp)
+rotate_started=1
 docker compose run --rm --no-deps "$svc" node /opt/sisyphus/dist/rotate.js --rerange "${extra[@]}" \
   2>&1 | tee "$rotate_log"
 

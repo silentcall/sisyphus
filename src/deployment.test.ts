@@ -439,3 +439,25 @@ test("recenter's safety probes fail closed on a non-zero exit or a malformed mar
   assert.match(code, /the \$marker probe exited \$status/);
   assert.match(code, /expected one \$marker line from the probe, got \$count/);
 });
+
+test("the build stamp records a dirty tree, and recenter refuses such an image for live", () => {
+  const build = read("scripts/build.sh");
+  const recenter = read("scripts/recenter.sh");
+  // A clean tree at recenter time proves nothing if the build saw edits since stashed.
+  assert.match(build, /sha="\$sha-dirty"/);
+  assert.match(recenter, /build_sha=\$\{build%-dirty\}/);
+  assert.match(recenter, /\[ "\$build_dirty" -eq 1 \] && \[ "\$svc" = live \]; then\n\s*#[^\n]*\n\s*echo "refusing: this image was built from a dirty tree/);
+  assert.match(recenter, /\[ "\$build_sha" != "\$head_sha" \]/, "the commit part is still compared to HEAD");
+});
+
+test("recenter's exit report distinguishes a rotation that had started from one that never ran", () => {
+  const recenter = read("scripts/recenter.sh");
+  const started = recenter.indexOf("\nrotate_started=1");
+  const rotate = recenter.indexOf("node /opt/sisyphus/dist/rotate.js --rerange");
+  assert.ok(started !== -1 && started < rotate, "the flag is set before rotate runs");
+  // The engine refuses to start while a rotation is in progress (index.ts), so
+  // telling the operator to run start.sh after a partial rotate is wrong.
+  assert.match(recenter, /Do NOT start the bot; resume or/);
+  assert.match(recenter, /rotate\.js never ran, so no orders were cancelled/);
+  assert.doesNotMatch(recenter, /Nothing was written unless rotate printed/);
+});
