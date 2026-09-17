@@ -39,6 +39,7 @@ import type { CredentialRestrictionVerifier } from "./credentials.js";
 /** The write surface, enumerated. A path not in this map is not an action. */
 const CONTROL_ROUTES: Readonly<Record<string, ControlAction>> = Object.freeze({
   "/api/control/config": "config",
+  "/api/control/apply": "apply",
   "/api/control/kill": "kill",
   "/api/control/stop": "stop",
   "/api/control/restart": "restart",

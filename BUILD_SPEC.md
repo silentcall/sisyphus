@@ -1869,6 +1869,19 @@ cancels first and so never renumbers resting sells:
 - Page: "Apply this range now" beside Save, enabled when the typed range
   differs from the running one and no transition is in flight.
 
+### 24.3c Amendment 2026-09-17 — Save and restart as one confirmed action
+
+Authorised by the operator's go-ahead for Stage 3. Save then Restart was two
+actions, and a review found the trap between them (restarting over unsaved
+edits kept the old grid). A new control action `apply` runs config's exact
+validation (`validateConfigPatch`: allow-list, ceilings that only tighten,
+resting-sell geometry refusal, live-price margin) and confirmation
+fingerprint, writes atomically, and restarts after the response — the same
+restart the Restart action performs, with the same stated consequences in its
+summary. Destructive, so confirmed; refused mid-transition. The page makes
+"Save and restart" the primary settings button, keeps "Save only", and moves
+Restart to the Engine card so it is not mistaken for applying the form.
+
 ## 24.4 Non-goals
 
 No multi-user, hosting, custody, multi-exchange or pricing. No APR or
@@ -1884,3 +1897,4 @@ projection (23.8). No trailing. No new decision path in Stages 1 and 2.
 62. Background backtest job and its preview.
 63. Re-range now (24.3a): plan preview in the confirmation, fingerprint-bound token, Engine card button.
 64. Apply a chosen range to a running grid (24.3b): optional bounds on the manual re-range, double validation, Grid settings button.
+65. Save and restart as one confirmed action (24.3c).

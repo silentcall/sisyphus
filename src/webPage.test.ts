@@ -564,7 +564,7 @@ test("a lifecycle transition is shown, and gates the actions the server would re
   assert.match(jsCode, /function gateControls/);
   assert.match(
     jsCode,
-    /\["stop", "rerange", "config-full-submit"\]/,
+    /\["stop", "rerange", "config-full-submit", "apply-settings"\]/,
     "the settings submit and stop are gated by the lifecycle phase",
   );
   // Restart is gated by the phase AND by unsaved edits, in one place.
@@ -618,7 +618,7 @@ test("the staged banner starts hidden before the first config snapshot", () => {
 
 test("a successful config action releases the Config panel from stale typed values", () => {
   const success =
-    jsCode.match(/if \(action === "config" \|\| action === "restart" \|\| action === "rotate"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+    jsCode.match(/if \(action === "config" \|\| action === "apply" \|\| action === "restart" \|\| action === "rotate"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
   assert.match(success, /configFullTouched\.clear\(\)/);
 });
 
@@ -1027,7 +1027,7 @@ test("2026-09-17 review: Restart is blocked while the settings boxes hold unsave
   assert.doesNotMatch(jsCode, /\["restart", "stop", "config-full-submit"\]/, "the phase gate no longer sets restart on its own");
   assert.match(jsCode, /configFullLoaded\[entry\.key\] = input\.value/);
   // After a restart the boxes reload from the server instead of keeping typed values.
-  assert.match(jsCode, /action === "config" \|\| action === "restart" \|\| action === "rotate"\) \{[\s\S]*?configFullTouched\.clear\(\)/);
+  assert.match(jsCode, /action === "config" \|\| action === "apply" \|\| action === "restart" \|\| action === "rotate"\) \{[\s\S]*?configFullTouched\.clear\(\)/);
   assert.match(html, /id="restart-note"[^>]*hidden/);
 });
 
@@ -1296,4 +1296,17 @@ test("24.3b: Apply this range now sends the typed range through the plan confirm
   assert.match(jsCode, /moves only the range\. Grids, amount per order and budget still need Save and Restart/);
   // A confirmed re-range releases the typed boxes so they reload from the new running config.
   assert.match(jsCode, /action === "rotate"\) \{[\s\S]{0,200}?configFullTouched\.clear\(\)/);
+});
+
+test("24.3c: Save and restart is the primary settings action; Restart itself lives in the Engine card", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  const settings = bot.slice(bot.indexOf('class="card controls config-settings-card"'), bot.indexOf('class="card controls overview-controls"'));
+  const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
+  assert.match(settings, /<button id="apply-settings" class="button button-primary"[^>]*>Save and restart</);
+  assert.match(settings, /id="config-full-submit"[^>]*>Save only</);
+  assert.ok(!settings.includes('id="restart"'), "Restart is not beside the form it could be mistaken to apply");
+  assert.match(engine.slice(0, engine.indexOf("</section>")), /<button id="restart"/);
+  const handler = jsCode.slice(jsCode.indexOf('$("apply-settings").addEventListener'), jsCode.indexOf('$("screen").addEventListener'));
+  assert.match(handler, /configPayload\(\$\("config-full-form"\), configFullBaseline\)/, "only changed boxes are sent");
+  assert.match(handler, /control\("apply", payload\)/);
 });

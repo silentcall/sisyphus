@@ -643,7 +643,7 @@ function renderVerdict(status) {
  */
 function gateControls(status) {
   const settled = status.phase === undefined || status.phase === "running";
-  for (const id of ["stop", "rerange", "config-full-submit"]) {
+  for (const id of ["stop", "rerange", "config-full-submit", "apply-settings"]) {
     const el = $(id);
     if (el) el.disabled = !settled;
   }
@@ -841,17 +841,19 @@ async function runPending() {
   }
   closeConfirm();
   const done = {
-    config: "Config staged. Restart the engine for it to take effect.",
+    config: "Saved. It takes effect when the bot restarts.",
+    apply: "Saved and restarting. This page reconnects on its own once the engine is back.",
     restart: "Restarting. This page reconnects on its own once the engine is back.",
+    rotate: "Re-ranging: cancelling orders, then restarting on the new range. Watch the log.",
   };
   notice($("panel-error"), done[action] ?? "Done. Watch the log below.");
   $("panel-error").className = "notice notice-ok";
-  if (action === "config" || action === "restart" || action === "rotate") {
+  if (action === "config" || action === "apply" || action === "restart" || action === "rotate") {
     // After a save or a restart the boxes must reload from the server, not
     // keep whatever was typed.
     configFullTouched.clear();
   }
-  if (action !== "stop" && action !== "restart") requestRefresh();
+  if (action !== "stop" && action !== "restart" && action !== "apply") requestRefresh();
 }
 
 // ---- config form ------------------------------------------------------------
@@ -1531,6 +1533,24 @@ $("config-full-form").addEventListener("submit", async (e) => {
     return;
   }
   const result = await control("config", payload);
+  if (result && !result.ok) {
+    notice($("panel-error"), result.message);
+    $("panel-error").className = "notice notice-alarm";
+  }
+});
+
+// 24.3c: save and restart as ONE confirmed action. Same payload rules as Save
+// (only the boxes that differ are sent); the server validates, writes
+// atomically, then restarts.
+$("apply-settings").addEventListener("click", async () => {
+  notice($("panel-error"), null);
+  const { payload, error } = configPayload($("config-full-form"), configFullBaseline);
+  if (error) {
+    notice($("panel-error"), error);
+    $("panel-error").className = "notice notice-alarm";
+    return;
+  }
+  const result = await control("apply", payload);
   if (result && !result.ok) {
     notice($("panel-error"), result.message);
     $("panel-error").className = "notice notice-alarm";

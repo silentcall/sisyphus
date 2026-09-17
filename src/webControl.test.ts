@@ -930,3 +930,55 @@ test("24.3b: a chosen-range plan uses the operator's bounds and never reads the 
   assert.equal(plan.scanTs, 1234);
   assert.equal(scanned, 0);
 });
+
+// ---- 24.3c: save and restart in one confirmed action -------------------------
+
+test("24.3c: apply confirms first, states the restart, writes atomically, then restarts after the response", async () => {
+  const h = harness();
+  const first = await runControlAction(h.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  assert.equal(first.status, 409, "destructive: a token first, never the action");
+  const summary = first.body["summary"] as string[];
+  assert.ok(summary.some((l) => /quotePerOrder: 12 -> 11/.test(l)), "the change is listed");
+  assert.ok(summary.some((l) => /restarts the engine now/.test(l)), "the restart is stated");
+  assert.equal(h.written.length, 0);
+  assert.equal(h.restarted.length, 0);
+
+  const r = await runControlAction(h.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 11 },
+    sessionId: SESSION,
+    confirmToken: first.body["confirmToken"] as string,
+  });
+  assert.equal(r.status, 200);
+  assert.equal(h.written.length, 1, "written before the response");
+  assert.equal(JSON.parse(h.written[0]!)["quotePerOrder"], 11);
+  assert.equal(h.restarted.length, 0, "the restart waits for the response to be sent");
+  r.afterResponse?.();
+  assert.equal(h.restarted.length, 1);
+  h.store.close();
+});
+
+test("24.3c: apply keeps every config guard — invalid, no-op, mid-transition and resting-sell geometry", async () => {
+  const bad = harness();
+  const invalid = await runControlAction(bad.deps, { action: "apply", payload: { quotePerOrder: 500 }, sessionId: SESSION });
+  assert.equal(invalid.status, 400);
+  const noop = await runControlAction(bad.deps, { action: "apply", payload: { quotePerOrder: 12 }, sessionId: SESSION });
+  assert.equal(noop.status, 400);
+  assert.equal(bad.deps.confirms.size, 0);
+  bad.store.close();
+
+  const busy = harness({ phase: () => "halting" });
+  const r = await runControlAction(busy.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  assert.equal(r.status, 409);
+  assert.equal(busy.restarted.length, 0);
+  busy.store.close();
+
+  const store = freshStore();
+  store.recordPendingNew({ clientOrderId: "g1_S_L3_x", symbol: "LINKUSDT", side: "SELL", generation: 1, level: 3, price: "8.40", origQty: "1" });
+  const resting = harness({ store });
+  const geo = await runControlAction(resting.deps, { action: "apply", payload: { upperBound: 8.8 }, sessionId: SESSION });
+  assert.equal(geo.status, 400);
+  assert.match(JSON.stringify(geo.body["errors"]), /cannot be staged while any sell orders are still resting/);
+  assert.equal(resting.written.length, 0);
+  store.close();
+});

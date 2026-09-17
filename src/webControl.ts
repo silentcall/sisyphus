@@ -184,9 +184,9 @@ export function webConfigPayload(
 }
 
 /** Actions that require the server-side second confirmation (21.3a). */
-export type ControlAction = "config" | "kill" | "stop" | "restart" | "rotate" | "screen" | "backtest";
+export type ControlAction = "config" | "apply" | "kill" | "stop" | "restart" | "rotate" | "screen" | "backtest";
 
-export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = ["config", "kill", "stop", "restart", "rotate"];
+export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = ["config", "apply", "kill", "stop", "restart", "rotate"];
 
 /**
  * Screening is read-only against the market: it ranks the universe and records
@@ -607,7 +607,7 @@ export async function runControlAction(
     return { status: 429, body: { error: "too many actions" } };
   }
 
-  if (action === "config") {
+  if (action === "config" || action === "apply") {
     const phase = deps.phase();
     if (phase !== "running") {
       deps.store.addEvent("web-control", `config action refused while ${phase}`, now);
@@ -627,7 +627,8 @@ export async function runControlAction(
     : undefined;
 
   switch (action) {
-    case "config": {
+    case "config":
+    case "apply": {
       const currentRaw = deps.readRawConfig();
       const patchResult = validateConfigPatch(currentRaw, payload, {
         store: deps.store,
@@ -638,7 +639,16 @@ export async function runControlAction(
       if (!patchResult.ok)
         return { status: 400, body: { error: "invalid config", errors: patchResult.errors } };
       if (patchResult.changes.length === 0) return { status: 400, body: { error: "no effective change" } };
-      summary = patchResult.changes;
+      summary =
+        action === "apply"
+          ? [
+              ...patchResult.changes,
+              // 24.3c: the same restart consequences the Restart action states.
+              "then restarts the engine now so the change takes effect",
+              "resting orders are LEFT on the exchange and reconciled on the way back up",
+              "if the new config cannot start, the supervisor keeps retrying it — check the logs",
+            ]
+          : patchResult.changes;
       confirmationFingerprint = configFingerprint(buildConfig(currentRaw));
       break;
     }
@@ -749,7 +759,8 @@ export async function runControlAction(
   }
 
   switch (action) {
-    case "config": {
+    case "config":
+    case "apply": {
       const commitRaw = deps.readRawConfig();
       const commitResult = validateConfigPatch(commitRaw, payload, {
         store: deps.store,
@@ -783,6 +794,16 @@ export async function runControlAction(
         json,
       );
       deps.onConfigWritten?.(merged);
+      if (action === "apply") {
+        // 24.3c: one confirmed action. The write is durable (atomic) before the
+        // response; the restart runs after it, exactly as the Restart action.
+        announce(deps, `config applied — ${commitResult.changes.join("; ")} (restarting now)`);
+        return {
+          status: 200,
+          body: { ok: true, changes: commitResult.changes, restarting: true },
+          afterResponse: () => deps.restart("config applied and restart requested (web UI)"),
+        };
+      }
       announce(deps, `config changed — ${commitResult.changes.join("; ")} (restart required to take effect)`);
       return {
         status: 200,
