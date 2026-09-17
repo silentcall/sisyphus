@@ -416,10 +416,19 @@ test("every token pair used for text reaches 4.5:1", () => {
     ["alarm", "slab-hi"],
     ["ok", "void"],
     ["ok", "slab"],
+    ["gain", "void"],
+    ["gain", "slab"],
+    ["gain", "slab-hi"],
+    ["loss", "void"],
+    ["loss", "slab"],
+    ["loss", "slab-hi"],
+    ["warn", "void"],
+    ["warn", "slab"],
+    ["warn", "slab-hi"],
     ["live", "void"],
-    ["void", "buy"],
-    ["void", "buy-hover"],
-    ["void", "sell"],
+    ["void", "primary"],
+    ["void", "primary-hover"],
+    ["void", "warn"],
     ["void", "alarm"],
     ["void", "text"],
   ] as const;
@@ -440,6 +449,9 @@ test("the informative line and colour marks reach 3:1", () => {
     ["buy", "slab"],
     ["sell", "slab"],
     ["alarm", "slab"],
+    ["gain", "slab"],
+    ["loss", "slab"],
+    ["warn", "slab"],
     ["live", "void"],
   ] as const;
 
@@ -464,6 +476,58 @@ test("the informative line and colour marks reach 3:1", () => {
     .join("")}`;
   const pulseRatio = contrast(blended, token("void"));
   assert.ok(pulseRatio >= 3, `the heartbeat's resting mark is only ${pulseRatio.toFixed(2)}:1`);
+});
+
+function hueDegrees(hex: string): number {
+  const [r, g, b] = hex
+    .slice(1)
+    .match(/../g)!
+    .map((part) => Number.parseInt(part, 16) / 255) as [number, number, number];
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  if (max === min) return 0;
+  const d = max - min;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+
+test("2026-09-17: money, state and order side never share a hue", () => {
+  // Before this, gold meant profit AND healthy, red meant loss AND alarm, and
+  // coral meant a resting sell AND a warning: sell and alarm sat 17 degrees
+  // apart. Every pair of distinct roles must now be clearly apart. --loss and
+  // --alarm are allowed to share red on purpose (both mean bad; alarm is
+  // always a filled chip or button).
+  const roles = ["gain", "loss", "ok", "warn", "buy", "sell"] as const;
+  const MIN_DEGREES = 30;
+  for (let i = 0; i < roles.length; i += 1) {
+    for (let j = i + 1; j < roles.length; j += 1) {
+      const a = roles[i]!;
+      const b = roles[j]!;
+      const raw = Math.abs(hueDegrees(token(a)) - hueDegrees(token(b)));
+      const gap = Math.min(raw, 360 - raw);
+      assert.ok(gap >= MIN_DEGREES, `--${a} and --${b} are only ${gap.toFixed(0)} degrees apart`);
+    }
+  }
+  for (const role of ["warn", "sell"] as const) {
+    const raw = Math.abs(hueDegrees(token("alarm")) - hueDegrees(token(role)));
+    assert.ok(Math.min(raw, 360 - raw) >= MIN_DEGREES, `--alarm and --${role} must not share a hue`);
+  }
+
+  // Each axis uses only its own tokens.
+  const rule = (selector: string): string => {
+    const at = css.indexOf(`${selector} {`);
+    assert.notEqual(at, -1, `${selector} exists`);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  assert.match(rule(".hero-money.money-up"), /var\(--gain\)/);
+  assert.match(rule(".hero-money.money-down"), /var\(--loss\)/);
+  assert.match(rule(".figure-up"), /var\(--gain\)/);
+  assert.match(rule(".figure-down"), /var\(--loss\)/);
+  assert.match(rule(".verdict-ok"), /var\(--ok\)/);
+  assert.match(rule(".pulse-stale"), /var\(--warn\)/);
+  assert.doesNotMatch(css, /\.verdict-warn \{[^}]*var\(--sell\)/, "a warning is never the sell colour");
+  assert.doesNotMatch(rule(".button-primary"), /var\(--buy\)/, "the primary action is not a buy");
+  assert.doesNotMatch(rule(".chart-equity"), /var\(--(ok|gain|loss)\)/, "the equity line is neutral");
 });
 
 test("the design record publishes the measured contrast and honest layout limitation", () => {

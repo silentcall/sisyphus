@@ -1,5 +1,36 @@
 # Sisyphus control panel design
 
+## 2026-09-17 colour axes — one meaning per hue
+
+The 2026-09-15 palette gave three tokens two jobs each. Gold meant profit and
+a healthy verdict; red meant loss and alarm; coral meant a resting sell and a
+warning. Sell and alarm sat 17 degrees of hue apart at the same lightness, so
+a ladder of resting sells read as a column of warnings, and a healthy bot
+losing money looked much like a broken bot making it.
+
+Colour now runs on three separate axes:
+
+| Axis  | Tokens | Means |
+| ----- | ------ | ----- |
+| Money | `--gain #4cc38a`, `--loss #f2685f` | the sign of a money figure, nothing else |
+| State | `--ok #5ec8d8`, `--warn #d8a84a`, `--alarm #f4726a` | warn and alarm stay filled chips |
+| Side  | `--buy #8f9de2`, `--sell #c19bd8` | order side; ladder position already says it |
+
+`--primary #dfe5ee` is the primary button, which used to be the buy colour.
+The equity line is `--text`: it is money over time and can be either sign.
+`--loss` and `--alarm` share red on purpose; alarm is never a bare figure.
+
+Measured, same formula as below. Every distinct role pair is at least 36
+degrees apart (the page test enforces 30); the closest are loss and warn
+at 36, then ok and gain at 37. Text contrast on `--slab`: gain 7.73:1, loss 5.64:1,
+ok 8.74:1, warn 7.84:1, buy 6.59:1, sell 7.29:1; loss on `--slab-hi` is the
+floor at 4.96:1. `--void` on primary 14.82:1, on warn 8.60:1.
+
+Two ideas from the 2026-09-16 comparison with Pionex and OctoBot were NOT
+adopted, because Section 23 already decided against them with reasons: the
+headline stays Total PnL (23.1, not grid or strategy profit), and nothing is
+annualized (23.1, 23.8). Not verified in a browser.
+
 ## 2026-09-15 reshape — the instrument strip
 
 The page answers two questions in order, is the bot fine and is it making

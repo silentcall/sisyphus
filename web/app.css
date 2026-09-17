@@ -26,11 +26,26 @@
   --text: #f1f0ea;
   --text-dim: #a9b3c2;
   --text-faint: #8a98ab;
-  --buy: #6cc3b2;
-  --buy-hover: #86d3c4;
-  --sell: #f09a6e;
+  /* Colour carries ONE meaning per hue (2026-09-17). Before this, gold meant
+     both profit and a healthy state, red both loss and alarm, and coral both a
+     resting sell and a warning — a screen of sells read as a screen of
+     warnings. Three separate axes now, hue-separated and test-enforced:
+       money   --gain / --loss      the sign of a money figure, nothing else
+       state   --ok / --warn / --alarm   warn and alarm are filled chips
+       side    --buy / --sell       order side; position on the ladder already
+                                    says it, hue only reinforces
+     --loss and --alarm deliberately share red: both mean bad, and alarm is
+     always drawn as a filled chip or button, never as a bare figure. */
+  --gain: #4cc38a;
+  --loss: #f2685f;
+  --ok: #5ec8d8;
+  --warn: #d8a84a;
   --alarm: #f4726a;
-  --ok: #e6c76b;
+  --buy: #8f9de2;
+  --buy-hover: #a7b2ea;
+  --sell: #c19bd8;
+  --primary: #dfe5ee;
+  --primary-hover: #f1f4f8;
   --live: #6fd6de;
 
   /* One family. The numerals are the typography here: tabular, tight, and
@@ -224,12 +239,12 @@ body {
 }
 
 .button-primary {
-  background: var(--buy);
+  background: var(--primary);
   color: var(--void);
 }
 
 .button-primary:hover {
-  background: var(--buy-hover);
+  background: var(--primary-hover);
 }
 
 .button-alarm {
@@ -400,11 +415,11 @@ body {
 }
 
 .hero-money.money-up {
-  color: var(--ok);
+  color: var(--gain);
 }
 
 .hero-money.money-down {
-  color: var(--alarm);
+  color: var(--loss);
 }
 
 .hero-money-detail {
@@ -440,7 +455,7 @@ body {
 }
 
 .verdict-warn {
-  color: var(--sell);
+  color: var(--warn);
 }
 
 .verdict-alarm {
@@ -473,7 +488,7 @@ body {
 
 .verdict-warn {
   color: var(--void);
-  background: var(--sell);
+  background: var(--warn);
 }
 
 .verdict-alarm .pulse,
@@ -501,7 +516,7 @@ body {
 
 .pulse-stale {
   opacity: 1;
-  background: var(--sell);
+  background: var(--warn);
   border-radius: 0;
   animation: none;
   transition: none;
@@ -762,15 +777,15 @@ body {
 }
 
 .figure-up {
-  color: var(--ok);
+  color: var(--gain);
 }
 
 .figure-down {
-  color: var(--alarm);
+  color: var(--loss);
 }
 
 .figure-warn {
-  color: var(--sell);
+  color: var(--warn);
 }
 
 .figures-note {
@@ -806,7 +821,9 @@ body {
 
 .chart-equity {
   fill: none;
-  stroke: var(--ok);
+  /* Neutral: an equity line is money over time and can be either sign, so it
+     takes neither a state hue nor a gain/loss hue. */
+  stroke: var(--text);
   stroke-width: 2;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
@@ -821,7 +838,7 @@ body {
 }
 
 .chart-gap {
-  stroke: var(--alarm);
+  stroke: var(--warn);
   stroke-width: 1;
   stroke-dasharray: 2 4;
   vector-effect: non-scaling-stroke;
@@ -832,7 +849,7 @@ body {
 }
 
 .chart-drawdown {
-  fill: var(--alarm);
+  fill: var(--loss);
   fill-opacity: 0.14;
 }
 
@@ -943,7 +960,7 @@ body {
 }
 
 .num-down {
-  color: var(--alarm);
+  color: var(--loss);
 }
 
 /* ---- row lists --------------------------------------------------------------- */
@@ -1001,7 +1018,7 @@ body {
 }
 
 .row-flag {
-  color: var(--sell);
+  color: var(--warn);
 }
 
 .row-incumbent .row-side {
@@ -1117,7 +1134,7 @@ body {
 }
 
 .credential-state-stale {
-  color: var(--sell);
+  color: var(--warn);
 }
 
 .credential-state-unknown {
@@ -1167,7 +1184,7 @@ body {
 }
 
 .notice-warn {
-  background: var(--sell);
+  background: var(--warn);
   color: var(--void);
 }
 
@@ -1192,7 +1209,7 @@ body {
 }
 
 .section-meta-warn {
-  color: var(--sell);
+  color: var(--warn);
 }
 
 /* ---- confirmation ---------------------------------------------------------- */
@@ -1238,7 +1255,7 @@ body {
 
 .confirm-body li {
   padding-left: 0.9rem;
-  border-left: 3px solid var(--sell);
+  border-left: 3px solid var(--warn);
   overflow-wrap: anywhere;
 }
 
