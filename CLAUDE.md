@@ -26,7 +26,11 @@ Passing tests are not evidence. Before reporting anything as done:
    etc.).
 5. For anything touching money, credentials or order state, ASK the operator to
    run `/code-review` — Claude cannot invoke it, and it has caught defects that
-   this file's own process did not.
+   this file's own process did not. Ask ONCE PER BATCH, not per change: build a
+   related set of changes back to back on testnet (with the gates, the diff read
+   and the browser checks after each), then ask for one review covering the
+   batch. Never promote anything to live without that review having run. Say in
+   each report which unreviewed money-path changes are pending in the batch.
 
 Do not spend Codex quota unless the operator asks for it (limit reached
 2026-08-16). Implement and review directly instead.
