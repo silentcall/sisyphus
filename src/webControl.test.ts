@@ -1002,3 +1002,30 @@ test("review: saved-but-not-running settings are listed, the range excluded; an 
   assert.deepEqual(pendingSavedChanges(running, { state: "known", capturedAtMs: 1, config: running }), []);
   assert.equal(pendingSavedChanges(running, { state: "unknown" }), null);
 });
+
+// ---- batch review 2026-09-22: Save and restart loads the whole saved file ----
+
+test("review: Save and restart lists saved-but-not-running settings the patch does not set", async () => {
+  const running = buildConfig({ ...BASE_RAW });
+  const h = harness({
+    config: running,
+    readRawConfig: () => ({ ...BASE_RAW, numGrids: 8, upperBound: 8.7, quotePerOrder: 13 }),
+  });
+  const first = await runControlAction(h.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  assert.equal(first.status, 409);
+  const summary = first.body["summary"] as string[];
+  assert.ok(summary.some((l) => /quotePerOrder: 13 -> 11/.test(l)), "the patch itself is listed");
+  const also = summary.filter((l) => l.startsWith("also takes effect"));
+  assert.deepEqual(also, ["also takes effect, because it is saved but not running yet: upperBound 8.673 -> 8.7, numGrids 10 -> 8"]);
+  h.store.close();
+
+  const blind = harness();
+  const r = await runControlAction(blind.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  assert.ok((r.body["summary"] as string[]).some((l) => /could not be compared with the saved file/.test(l)));
+  blind.store.close();
+
+  const inSync = harness({ config: running });
+  const s = await runControlAction(inSync.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  assert.ok(!(s.body["summary"] as string[]).some((l) => /also takes effect|could not be compared/.test(l)));
+  inSync.store.close();
+});

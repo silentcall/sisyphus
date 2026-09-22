@@ -72,6 +72,26 @@ export function pendingSavedChanges(
   return lines;
 }
 
+/** Save and restart's lines for saved-but-not-running settings the patch does not itself set. */
+function savedButNotRunning(
+  running: Partial<Pick<GridBotConfig, EditableKey>>,
+  saved: GridBotConfig,
+  payload: Record<string, unknown>,
+): string[] {
+  if (!CONFIG_EDITABLE_KEYS.every((key) => running[key] !== undefined)) {
+    return ["the running settings could not be compared with the saved file, and the restart loads all of it"];
+  }
+  const patched = CONFIG_EDITABLE_KEYS.filter((key) => Object.hasOwn(payload, key));
+  const pending = pendingSavedChanges(
+    running as Pick<GridBotConfig, EditableKey>,
+    { state: "known", capturedAtMs: 0, config: saved },
+    patched,
+  );
+  return pending === null || pending.length === 0
+    ? []
+    : [`also takes effect, because it is saved but not running yet: ${pending.join(", ")}`];
+}
+
 /**
  * Keys that get a specific refusal rather than a generic one, because someone
  * WILL try them and the reason matters.
@@ -557,8 +577,12 @@ export interface ControlDeps {
     days: number,
   ) => { started: boolean; reason?: string };
   configPath?: string;
-  /** The running config: alert context, and the risk ceilings a remote patch may not raise. */
-  config: Pick<GridBotConfig, "symbol" | "useTestnet"> & Partial<Pick<GridBotConfig, RiskCeilingKey>>;
+  /** The running config: alert context, the risk ceilings a remote patch may
+   *  not raise, and the running values Save and restart compares the saved file
+   *  against (absent = that confirmation says it could not compare). */
+  config: Pick<GridBotConfig, "symbol" | "useTestnet"> &
+    Partial<Pick<GridBotConfig, RiskCeilingKey>> &
+    Partial<Pick<GridBotConfig, EditableKey>>;
   /** Current lifecycle phase. Config writes are safe only while settled. */
   phase: () => ControlPhase;
   /** Last live midpoint, used to prevent staging a range startup would reject. */
@@ -661,10 +685,15 @@ export async function runControlAction(
       if (!patchResult.ok)
         return { status: 400, body: { error: "invalid config", errors: patchResult.errors } };
       if (patchResult.changes.length === 0) return { status: 400, body: { error: "no effective change" } };
+      const savedConfig = buildConfig(currentRaw);
       summary =
         action === "apply"
           ? [
               ...patchResult.changes,
+              // Review 2026-09-22: the restart loads the whole saved file, so
+              // settings saved earlier but not running yet take effect too. The
+              // saved side is currentRaw, which the fingerprint below binds.
+              ...savedButNotRunning(deps.config, savedConfig, payload),
               // 24.3c: the same restart consequences the Restart action states.
               "then restarts the engine now so the change takes effect",
               "if the engine is halted, restarting resumes trading",
@@ -672,7 +701,7 @@ export async function runControlAction(
               "if the new config cannot start, the supervisor keeps retrying it — check the logs",
             ]
           : patchResult.changes;
-      confirmationFingerprint = configFingerprint(buildConfig(currentRaw));
+      confirmationFingerprint = configFingerprint(savedConfig);
       break;
     }
     case "kill":
