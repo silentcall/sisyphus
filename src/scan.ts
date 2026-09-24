@@ -342,7 +342,9 @@ export async function performScan(
     const rotations30d = stageBEventCount(store.eventsByKind("rotation", 100), now - 30 * 24 * HOUR);
     const lastHalt = store.getMeta("lastHalt");
     const lastStartAt = Number(store.getMeta("lastStartAt") ?? "0");
-    const haltedNow = lastHalt !== undefined && Date.parse(lastHalt.split(" ")[0] ?? "") > lastStartAt;
+    // >=: a halt in the same millisecond as the start marker (a hard-halt
+    // restart out of range, Amendment 2026-09-24 B) is still a halt.
+    const haltedNow = lastHalt !== undefined && Date.parse(lastHalt.split(" ")[0] ?? "") >= lastStartAt;
     const heartbeat = Number(store.getMeta("heartbeatTs") ?? "0");
 
     const rules = evaluateRotationRules(

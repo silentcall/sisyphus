@@ -352,6 +352,19 @@ export class Engine {
     });
   }
 
+  /**
+   * Amendment 2026-09-24 B: an existing grid restarted with the price outside
+   * its range starts with the range buy-pause already set, exactly where the
+   * candle-close path would have left a bot that never stopped. It must land
+   * before start() arms anything; the candle-close path lifts it once a candle
+   * closes back inside. The caller sends the one startup alert.
+   */
+  pauseBuysOutOfRangeAtStartup(reason: string): void {
+    if (this.#started) throw new Error("pauseBuysOutOfRangeAtStartup must run before start()");
+    this.#buyPauseReasons.set("risk-range", reason);
+    this.#d.onEvent("risk", `buys paused: ${reason}`);
+  }
+
   /** Rotation barrier: reject future callbacks immediately and resolve only
    *  after everything already serialized on the engine queue has finished. */
   stopForRotation(): Promise<void> {
@@ -589,8 +602,11 @@ export class Engine {
       }
       if (rangeReasons.length > 0) {
         const reason = rangeReasons.join("; ");
-        if (this.#buyPauseReasons.get("risk-range") !== reason) {
-          this.#buyPauseReasons.set("risk-range", reason);
+        // The reason carries each candle's close, so it changes every minute
+        // out of range: announce the pause once, then keep its text current.
+        const wasPaused = this.#buyPauseReasons.has("risk-range");
+        this.#buyPauseReasons.set("risk-range", reason);
+        if (!wasPaused) {
           this.#d.onEvent("risk", `buys paused: ${reason}`);
           this.#d.alert(`Buys paused: ${reason}`);
         }

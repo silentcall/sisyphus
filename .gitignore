@@ -19,6 +19,7 @@ node_modules/
 
 # Misc
 *.log
+startup-refusal-alert.json*
 .claude/settings.local.json
 *.bak-*
 compose.override.yaml

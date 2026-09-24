@@ -13,6 +13,7 @@ import { RiskMonitor } from "./risk.js";
 import type { ExecutionReport } from "./binanceWs.js";
 import type { Candle } from "./regime.js";
 import { reconcile, type ExchangeOrder, type ExchangeTrade } from "./reconcile.js";
+import { ledgerHoldsGrid } from "./index.js";
 
 const CONFIG = buildConfig({ lowerBound: 50000, upperBound: 60000 });
 const HOUR = 3_600_000;
@@ -2660,5 +2661,54 @@ test("review (22) finding 4: the generation start is stamped with the engine's c
   const { engine, store } = build({}, 11, () => virtualNow);
   await engine.start(55499, 55501);
   assert.equal(store.generationStart(11, "BTCUSDT", "testnet")?.startedAt, virtualNow);
+  store.close();
+});
+
+test("Amendment 2026-09-24 B: a restart out of range starts with buys paused, places none, and resumes back inside", async () => {
+  const { engine, store, gateway, alerts, events } = build({ pauseBuysOnRangeExit: true });
+  engine.pauseBuysOutOfRangeAtStartup("price 65000 at startup is outside grid range [50000, 60000]");
+  await engine.start(64999, 65001);
+  assert.equal(gateway.placed.length, 0, "start() armed nothing while out of range");
+  assert.match(engine.buysPaused ?? "", /outside grid range/);
+  assert.ok(events.some((e) => /^risk: buys paused: price 65000 at startup/.test(e)));
+  assert.equal(alerts.length, 0, "the caller sends the one startup alert, not the engine");
+
+  // Still outside: the pause holds, and no second announcement.
+  await engine.onCandleClose({ openTime: 1, open: 64000, high: 64000, low: 64000, close: 64000 });
+  assert.equal(gateway.placed.length, 0);
+  assert.equal(alerts.filter((a) => /Buys paused/.test(a)).length, 0);
+
+  // Back inside: the ordinary candle-close path lifts it and arms the grid.
+  await engine.onCandleClose({ openTime: 2, open: 55000, high: 55000, low: 55000, close: 55000 });
+  assert.equal(engine.buysPaused, null);
+  assert.ok(alerts.some((a) => /Buys resumed/.test(a)));
+  assert.ok(gateway.placed.some((p) => p.side === "BUY"), "buys arm once the price is back inside");
+  store.close();
+});
+
+test("Amendment 2026-09-24 B: the startup pause cannot land after start() has armed the grid", async () => {
+  const { engine, store } = build();
+  await engine.start(55499, 55501);
+  assert.throws(() => engine.pauseBuysOutOfRangeAtStartup("late"), /before start/);
+  store.close();
+});
+
+test("range pause is announced once, not on every candle whose close changes the reason text", async () => {
+  const { engine, store, alerts } = build({ pauseBuysOnRangeExit: true });
+  await engine.start(55499, 55501);
+  for (const [i, close] of [61000, 61500, 62000].entries()) {
+    await engine.onCandleClose({ openTime: i, open: close, high: close, low: close, close });
+  }
+  assert.equal(alerts.filter((a) => /Buys paused/.test(a)).length, 1);
+  assert.match(engine.buysPaused ?? "", /price closed at 62000/, "the reason text stays current");
+  store.close();
+});
+
+test("Amendment 2026-09-24 B: a ledger holds a grid once it has an open order for the symbol", async () => {
+  const { engine, store } = build();
+  assert.equal(ledgerHoldsGrid(store, CONFIG), false, "a fresh ledger is a fresh grid");
+  await engine.start(55499, 55501);
+  assert.equal(ledgerHoldsGrid(store, CONFIG), true);
+  assert.equal(ledgerHoldsGrid(store, { ...CONFIG, symbol: "ETHUSDT" }), false, "another symbol's orders do not count");
   store.close();
 });

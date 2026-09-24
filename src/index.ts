@@ -69,6 +69,7 @@ import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { assertMigrationStartupReady } from "./migration.js";
+import { alertStartupRefusalFromEnv } from "./startupAlert.js";
 import { Worker } from "node:worker_threads";
 import type { BacktestState, BacktestSummary } from "./backtestPreview.js";
 
@@ -101,6 +102,43 @@ export function rangeMarginViolation(config: GridBotConfig, price: number): stri
     );
   }
   return null;
+}
+
+/**
+ * Amendment 2026-09-24 B: what startup step 4 does with the price. A fresh
+ * grid (empty ledger) keeps the margin rule and refuses. An existing grid
+ * starts where a bot that never stopped would be: normally inside the range
+ * (margin band included), and outside it with buys paused before arming, or
+ * halted in hard-halt mode, as the candle-close range check would leave it.
+ */
+export type StartupRangeDecision =
+  | { kind: "start" }
+  | { kind: "refuse"; message: string }
+  | { kind: "outside"; mode: "pause-buys" | "halt"; reason: string };
+
+export function startupRangeDecision(
+  config: GridBotConfig,
+  price: number,
+  existingGrid: boolean,
+): StartupRangeDecision {
+  const margin = rangeMarginViolation(config, price);
+  if (margin === null) return { kind: "start" };
+  if (!existingGrid) return { kind: "refuse", message: margin };
+  if (price >= config.lowerBound && price <= config.upperBound) return { kind: "start" };
+  return {
+    kind: "outside",
+    mode: config.pauseBuysOnRangeExit ? "pause-buys" : "halt",
+    reason: `price ${price} at startup is outside grid range [${config.lowerBound}, ${config.upperBound}]`,
+  };
+}
+
+/** Amendment 2026-09-24 B: the ledger holds a grid for this symbol — any
+ *  open order, any pending pair, or any held inventory. */
+export function ledgerHoldsGrid(store: GridStore, config: GridBotConfig): boolean {
+  if (store.openOrders().some((o) => o.symbol === config.symbol)) return true;
+  if (store.pendingPairs(config.symbol).length > 0) return true;
+  const inventory = store.ledgerInventory(config.symbol, ledgerEnvironment(config));
+  return inventory.inventoryBase > 0 || inventory.unrepresentedBase > 0;
 }
 
 /** Capture the staged file without collapsing a broken file into "unknown". */
@@ -730,28 +768,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (floorViolation) throw new ConfigError([floorViolation]);
   log(`filters ok: tick ${filters.tickSize}, step ${filters.stepSize}, minNotional ${filters.minNotional}`);
 
-  // 4. Current price inside the range with margin.
-  const book = (await rest.publicGet("/api/v3/ticker/bookTicker", { symbol: config.symbol })) as {
-    bidPrice: string;
-    askPrice: string;
-  };
-  let lastBid = Number(book.bidPrice);
-  let lastAsk = Number(book.askPrice);
-  const startMid = (lastBid + lastAsk) / 2;
-  const marginViolation = rangeMarginViolation(config, startMid);
-  if (marginViolation) throw new ConfigError([marginViolation]);
-  log(`price ${startMid.toFixed(2)} inside [${config.lowerBound}, ${config.upperBound}] with margin`);
-
-  // 5. Seed the regime gate with historical klines (one REST call).
-  const gate = new RegimeGate(config);
-  gate.seed(parseKlines(await rest.klines(config.symbol, "1m", 500)));
-  log(`gate seeded with ${gate.candleCount} candles (${gate.requiredCandles} required)`);
-
-  // State, alerts, risk.
+  // The ledger, before step 4 (Amendment 2026-09-24 B): whether a grid
+  // already exists decides what an out-of-range price means.
   const dbPath = ledgerDatabasePath(config);
   const store = new GridStore(dbPath);
   assertStartupLedgerReady(store, config.symbol, ledgerEnvironment(config));
-  store.setMeta("enginePid", String(process.pid));
   // A half-finished rotation means the config and the exchange may disagree —
   // starting the engine there would trade on a broken map (Section 11.7).
   const rotationState = store.getMeta("rotationState");
@@ -760,6 +781,34 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       `a rotation is in progress (state ${rotationState}) — finish or resume it with npm run rotate before starting the bot`,
     );
   }
+
+  // 4. Current price inside the range with margin — for a fresh grid. An
+  // existing grid starts out of range as a running bot would be.
+  const book = (await rest.publicGet("/api/v3/ticker/bookTicker", { symbol: config.symbol })) as {
+    bidPrice: string;
+    askPrice: string;
+  };
+  let lastBid = Number(book.bidPrice);
+  let lastAsk = Number(book.askPrice);
+  const startMid = (lastBid + lastAsk) / 2;
+  const startupRange = startupRangeDecision(config, startMid, ledgerHoldsGrid(store, config));
+  if (startupRange.kind === "refuse") throw new ConfigError([startupRange.message]);
+  if (startupRange.kind === "outside") {
+    log(
+      `${startupRange.reason} — the ledger holds a grid, so starting ` +
+        (startupRange.mode === "pause-buys" ? "with buys paused" : "to halt after reconcile"),
+    );
+  } else {
+    log(`price ${startMid.toFixed(2)} inside [${config.lowerBound}, ${config.upperBound}]`);
+  }
+
+  // 5. Seed the regime gate with historical klines (one REST call).
+  const gate = new RegimeGate(config);
+  gate.seed(parseKlines(await rest.klines(config.symbol, "1m", 500)));
+  log(`gate seeded with ${gate.candleCount} candles (${gate.requiredCandles} required)`);
+
+  // Alerts, risk.
+  store.setMeta("enginePid", String(process.pid));
   const alerts = new TelegramAlerts({
     enabled: config.telegramEnabled,
     botToken: creds.telegramBotToken,
@@ -819,6 +868,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     // the outage that caused the halt (~9 min of coverage).
     haltCancelRetryDelaysMs: [10_000, 30_000, 60_000, 120_000, 300_000],
   });
+  // Before reconcile's missed fills can re-arm anything, and before start().
+  // Hard-halt mode pauses too, so start() arms nothing before the halt below.
+  if (startupRange.kind === "outside") engine.pauseBuysOutOfRangeAtStartup(startupRange.reason);
 
   // 6. Reconcile — halt on unrepairable mismatch.
   // Hoisted: the reconnect-reconciliation barrier (step 7, finding #3) reuses
@@ -1021,6 +1073,21 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // "currently halted".
   store.setMeta("lastStartAt", String(Date.now()));
   store.setMeta("heartbeatTs", String(Date.now()));
+
+  // Amendment 2026-09-24 B: said once, after reconcile, so the operator hears
+  // the bot is up and can recenter it from the page. The halt comes after
+  // lastStartAt so scan reads it as halted.
+  if (startupRange.kind === "outside") {
+    if (startupRange.mode === "halt") {
+      // Hard-halt mode: what the candle-close check does to a running bot.
+      void engine.haltNow(`${startupRange.reason} (pauseBuysOnRangeExit is false)`);
+    } else {
+      void alerts.send(
+        `[${mode} ${config.symbol}] Started OUT OF RANGE: ${startupRange.reason}. Buys are paused; ` +
+          "sells keep working. Recenter with Re-range now, or wait for the price to come back.",
+      );
+    }
+  }
 
   // ---- UI / headless ----
   const armer = new KillSwitchArmer();
@@ -1778,9 +1845,19 @@ async function main(): Promise<void> {
 const runDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (runDirectly) {
-  main().catch((e: unknown) => {
-    console.error(`\n[gridbot] REFUSING TO START:\n${(e as Error).message}`);
-    new FileLogger().line("fatal", `REFUSING TO START: ${(e as Error).message}`);
+  main().catch(async (e: unknown) => {
+    const message = (e as Error).message;
+    console.error(`\n[gridbot] REFUSING TO START:\n${message}`);
+    new FileLogger().line("fatal", `REFUSING TO START: ${message}`);
+    // Amendment 2026-09-24 A: heard, not only logged; deduplicated per reason.
+    let label = "gridbot";
+    try {
+      const cfg = loadConfigFile();
+      label = `${modeLabel(cfg)} ${cfg.symbol}`;
+    } catch {
+      // The config may be the reason; the generic label will do.
+    }
+    await alertStartupRefusalFromEnv(message, label);
     process.exit(1);
   });
 }
