@@ -529,7 +529,8 @@ export type RotationRefusalReason =
   | "the latest scan has no current-symbol range"
   | "the latest scan could not derive a current-symbol range"
   | "the latest scan data is invalid"
-  | "the chosen range is not valid";
+  | "the chosen range is not valid"
+  | "the latest scan's range would not start now";
 
 /** 24.3b: a re-range may carry the operator's own range; both bounds or none. */
 export interface RerangeRequest {

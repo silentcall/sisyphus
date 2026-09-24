@@ -244,9 +244,11 @@ export interface AutopilotDeps {
   /**
    * Host callback: stop the engine, run the 11.7 state machine, restart on the
    * new pair. The scheduler is torn down with the session; it never runs
-   * concurrently with its own rotation.
+   * concurrently with its own rotation. Returns why the host refused BEFORE
+   * stopping anything (a range the saved settings or the live price cannot
+   * start on), or null when it proceeds.
    */
-  requestRotation: (req: AutopilotRotationRequest) => void;
+  requestRotation: (req: AutopilotRotationRequest) => string | null;
   alert: (text: string) => void;
   onEvent: (kind: string, message: string) => void;
   /** Persistence for the 24h escalation-alert gate (survives restarts). */
@@ -342,13 +344,17 @@ export class AutopilotScheduler {
         "autopilot",
         `ROTATE to ${o.best.symbol} [${o.best.range.lowerBound}, ${o.best.range.upperBound}] — all rules pass (${snapshot})`,
       );
-      this.#d.requestRotation({
+      const refused = this.#d.requestRotation({
         kind: "rotate",
         toSymbol: o.best.symbol,
         lowerBound: o.best.range.lowerBound,
         upperBound: o.best.range.upperBound,
         scanTs: o.ts,
       });
+      if (refused !== null) {
+        this.#lastDecision = `ROTATE to ${o.best.symbol} refused`;
+        this.#d.onEvent("autopilot", `ROTATE refused before stopping anything: ${refused} (${snapshot})`);
+      }
       return;
     }
 
@@ -363,13 +369,21 @@ export class AutopilotScheduler {
         "autopilot",
         `RERANGE ${this.#d.config.symbol} -> [${range.lowerBound}, ${range.upperBound}] — 13.3 checklist passes (${snapshot})`,
       );
-      this.#d.requestRotation({
+      const refused = this.#d.requestRotation({
         kind: "rerange",
         toSymbol: this.#d.config.symbol,
         lowerBound: range.lowerBound,
         upperBound: range.upperBound,
         scanTs: o.ts,
       });
+      if (refused !== null) {
+        // Nothing was stopped or cancelled; the next scan decides afresh.
+        this.#lastDecision = "RERANGE refused (range would not start)";
+        this.#d.onEvent("autopilot", `RERANGE refused before stopping anything: ${refused} (${snapshot})`);
+        // A saved setting that cannot start will also block the next restart;
+        // the operator should hear it, at most once per scan.
+        this.#d.alert(`AUTOPILOT: re-range of ${this.#d.config.symbol} refused, nothing was cancelled — ${refused}`);
+      }
       return;
     }
 

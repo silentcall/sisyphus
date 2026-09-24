@@ -1261,7 +1261,7 @@ test("24.3a: Re-range sits in the Engine card, is gated by the lifecycle, and go
   assert.match(preview, /transitions\.phase !== "running"/);
   assert.match(preview, /rotationInventoryRefusal\(cost, cap\)/, "the same cap check the request runs");
   assert.match(preview, /prepareManualRotation\(\s*\{ kind: "rerange"/, "the same plan the request builds");
-  assert.match(preview, /chosenRangeErrors\(readRawConfig\(\), bounds, \(lastBid \+ lastAsk\) \/ 2\)/, "24.3b: a chosen range is validated at preview");
+  assert.match(preview, /chosenRangeErrors\(raw, bounds, \(lastBid \+ lastAsk\) \/ 2\)/, "24.3b: a chosen range is validated at preview");
   const request = index.slice(index.indexOf("requestRotation: (req): RotationRequestResult"));
   assert.match(request.slice(0, 1500), /chosenRangeErrors\(/, "24.3b: and again when the confirmed request executes");
   // A scan plan is bound to its scan; a chosen range to its bounds.
@@ -1329,10 +1329,52 @@ test("review: a re-range plan states a halted resume and pending saved settings;
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
   const preview = index.slice(index.indexOf("previewRerange: (bounds) => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
   assert.match(preview, /if \(engine\.halted\) lines\.push\("the bot is HALTED now, and this re-range restarts it trading"\)/);
-  assert.match(preview, /pendingSavedChanges\(config, stagedConfigSnapshot, \["lowerBound", "upperBound"\]\)/);
+  assert.match(preview, /pendingSavedChanges\(config, saved, \["lowerBound", "upperBound"\]\)/);
+  // Review 2026-09-22: from the file the restart loads, not the heartbeat snapshot.
+  assert.match(preview, /config: buildConfig\(raw\)/);
+  assert.doesNotMatch(preview, /stagedConfigSnapshot/);
+  assert.match(
+    preview,
+    /rerangeRestartConsequences\(\{\s*\.\.\.raw,\s*lowerBound: plan\.lowerBound,\s*upperBound: plan\.upperBound,\s*\}\)/,
+    "judged with the bounds the restart will load",
+  );
   assert.match(preview, /also takes effect, because it is saved but not running yet/);
   assert.match(preview, /\.\.\.consequences,/, "the lines reach the summary");
   assert.match(preview, /\+ `\|\$\{consequences\.join\("\|"\)\}`/, "and bind the token, so a save or halt before confirm invalidates it");
   assert.match(jsCode, /Saved changes that are not running yet also take effect when this range is applied/);
   assert.match(jsCode, /pendingOtherSaved = \(Array\.isArray\(payload\.staged\?\.differentKeys\)/);
+});
+
+
+// ---- batch review 2026-09-22 --------------------------------------------------
+
+test("review: a scan's re-range range gets the typed range's checks, at preview and at execution", () => {
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const preview = index.slice(index.indexOf("previewRerange: (bounds) => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
+  assert.match(preview, /if \(bounds === undefined\) \{[\s\S]*?chosenRangeErrors\(raw, plan, \(lastBid \+ lastAsk\) \/ 2\)/);
+  assert.match(preview, /the latest scan's range would not start now: /);
+  assert.match(preview, /catch \{\s*return \{ ok: false, reason: "the saved config could not be read/, "an unreadable file refuses, never throws");
+  const request = index.slice(index.indexOf("requestRotation: (req): RotationRequestResult"));
+  const body = request.slice(0, request.indexOf("handoff: () =>"));
+  assert.match(body, /req\.kind === "rerange" && req\.lowerBound === undefined[\s\S]*?chosenRangeErrors\(readRawConfig\(\), prepared\.plan/);
+  assert.match(body, /reason: "the latest scan's range would not start now"/);
+});
+
+test("review: an Apply this range now refusal survives the poll while the same range is typed", () => {
+  const gate = jsCode.slice(jsCode.indexOf("function applyRangeGate()"), jsCode.indexOf("let lastSettled"));
+  assert.match(gate, /refusal\.lower === lower &&\s*refusal\.upper === upper/);
+  assert.match(gate, /Date\.now\(\) - refusal\.atMs < APPLY_RANGE_REFUSAL_MS/, "a passing reason does not stick forever");
+  assert.match(gate, /refusal\.runningLower === runningRange\.lower/);
+  assert.match(gate, /notice\(note, `Range not applied: \$\{refusal\.message\}`\);\s*note\.className = "control-note grid-preview-problem";\s*return;/);
+  assert.match(gate, /applyRangeRefusal = null;\s*note\.className = "control-note";/, "a different range clears it");
+  assert.match(jsCode, /applyRangeRefusal =\s*result && !result\.ok && runningRange !== null/);
+});
+
+test("review: a Stage B re-range gets the manual re-range's range checks before stopping anything", () => {
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const stageB = index.slice(index.indexOf("autopilot = new AutopilotScheduler({"));
+  const cb = stageB.slice(stageB.indexOf("requestRotation: (req) => {"), stageB.indexOf("const plan: RotationPlan"));
+  assert.match(cb, /if \(req\.kind === "rerange"\)/);
+  assert.match(cb, /chosenRangeErrors\(readRawConfig\(\), req, \(lastBid \+ lastAsk\) \/ 2\)/);
+  assert.match(cb, /if \(errors\.length > 0\) return errors\.join\("; "\);/, "refused before the transition is requested");
 });

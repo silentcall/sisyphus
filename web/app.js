@@ -958,6 +958,13 @@ let runningRange = null;
 // loads the saved file, so they take effect with it.
 let pendingOtherSaved = [];
 
+// Review 2026-09-22: a refusal of "Apply this range now" stays shown while the
+// same range is typed against the same running range, so the 5-second poll
+// cannot replace it with the note that suggests the action works. Many reasons
+// pass (a transition, held coin, the price), so it lapses after a minute.
+const APPLY_RANGE_REFUSAL_MS = 60_000;
+let applyRangeRefusal = null;
+
 function applyRangeGate() {
   const button = $("apply-range");
   const note = $("apply-range-note");
@@ -972,6 +979,21 @@ function applyRangeGate() {
   const others = ["numGrids", "quotePerOrder", "totalQuoteCapital"].some(
     (name) => String(form.elements[name]?.value ?? "").trim() !== String(configFullLoaded[name] ?? "").trim(),
   );
+  const refusal = applyRangeRefusal;
+  if (
+    refusal !== null &&
+    Date.now() - refusal.atMs < APPLY_RANGE_REFUSAL_MS &&
+    differs &&
+    refusal.lower === lower &&
+    refusal.upper === upper &&
+    refusal.runningLower === runningRange.lower &&
+    refusal.runningUpper === runningRange.upper
+  ) {
+    notice(note, `Range not applied: ${refusal.message}`);
+    note.className = "control-note grid-preview-problem";
+    return;
+  }
+  applyRangeRefusal = null;
   note.className = "control-note";
   if (differs && pendingOtherSaved.length > 0) {
     notice(
@@ -1618,6 +1640,17 @@ $("apply-range").addEventListener("click", async () => {
   const result = await control("rotate", { kind: "rerange", lowerBound, upperBound });
   // A first call opens the plan confirmation and returns null; only a refusal
   // made before any token (range invalid, cap, transition) comes back here.
+  applyRangeRefusal =
+    result && !result.ok && runningRange !== null
+      ? {
+          lower: lowerBound,
+          upper: upperBound,
+          runningLower: runningRange.lower,
+          runningUpper: runningRange.upper,
+          message: result.message,
+          atMs: Date.now(),
+        }
+      : null;
   if (result && !result.ok) {
     notice($("apply-range-note"), `Range not applied: ${result.message}`);
     $("apply-range-note").className = "control-note grid-preview-problem";

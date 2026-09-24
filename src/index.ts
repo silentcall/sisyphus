@@ -1222,6 +1222,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   });
   credentialVerifier.start();
 
+  // The saved config as raw JSON: what a restart loads. Web control patches
+  // it; web and autopilot re-ranges validate their range against it.
+  const readRawConfig = (): Record<string, unknown> =>
+    JSON.parse(readFileSync("gridbot.config.json", "utf8")) as Record<string, unknown>;
+
   // ---- Optional web control (Section 21 wiring) ----
   if (controlToken !== null) {
     const bindAddress = resolveWebControlBindAddress();
@@ -1232,8 +1237,6 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       token: controlToken,
       alert: (text) => alerts.send(`[${mode} ${config.symbol}] ${text}`),
     });
-    const readRawConfig = (): Record<string, unknown> =>
-      JSON.parse(readFileSync("gridbot.config.json", "utf8")) as Record<string, unknown>;
     let stagedConfigSnapshot: StagedConfigSnapshot = { state: "unknown" };
     let stagedSnapshotFaulted = false;
     const setStagedConfigSnapshot = (raw: Record<string, unknown>): void => {
@@ -1466,10 +1469,19 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         // It resumes a halted engine, and it loads the saved file, so saved
         // settings that are not running yet take effect with it.
         previewRerange: (bounds) => {
-          const rerangeRestartConsequences = (): string[] => {
+          const rerangeRestartConsequences = (raw: Record<string, unknown>): string[] => {
             const lines: string[] = [];
             if (engine.halted) lines.push("the bot is HALTED now, and this re-range restarts it trading");
-            const pending = pendingSavedChanges(config, stagedConfigSnapshot, ["lowerBound", "upperBound"]);
+            // Review 2026-09-22: from the file itself, not the heartbeat's
+            // snapshot, since the restart loads the file and a hand edit
+            // between heartbeats would otherwise go unlisted.
+            let saved: StagedConfigSnapshot;
+            try {
+              saved = { state: "known", capturedAtMs: Date.now(), config: buildConfig(raw) };
+            } catch {
+              saved = { state: "unknown" };
+            }
+            const pending = pendingSavedChanges(config, saved, ["lowerBound", "upperBound"]);
             if (pending === null) {
               lines.push("the saved config could not be read, and the restart loads whatever is saved");
             } else if (pending.length > 0) {
@@ -1489,8 +1501,14 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
             };
           }
           const nowMs = Date.now();
+          let raw: Record<string, unknown>;
+          try {
+            raw = readRawConfig();
+          } catch {
+            return { ok: false, reason: "the saved config could not be read, and a re-range restarts from it" };
+          }
           if (bounds !== undefined) {
-            const errors = chosenRangeErrors(readRawConfig(), bounds, (lastBid + lastAsk) / 2);
+            const errors = chosenRangeErrors(raw, bounds, (lastBid + lastAsk) / 2);
             if (errors.length > 0) return { ok: false, reason: errors.join("; ") };
           }
           const prepared = prepareManualRotation(
@@ -1501,11 +1519,28 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           );
           if (!prepared.ok) return { ok: false, reason: prepared.reason };
           const plan = prepared.plan;
+          if (bounds === undefined) {
+            // Review 2026-09-22: a scan's range gets the checks a typed one
+            // does. The scan may be hours old; a range the price has left, or
+            // one the saved settings cannot start on, would flatten the grid
+            // and leave the supervisor retrying a config that never starts.
+            const errors = chosenRangeErrors(raw, plan, (lastBid + lastAsk) / 2);
+            if (errors.length > 0) {
+              return { ok: false, reason: `the latest scan's range would not start now: ${errors.join("; ")}` };
+            }
+          }
           const open = store.openOrders().filter((o) => o.symbol === config.symbol);
           const buys = open.filter((o) => o.side === "BUY").length;
           const minutes = Math.max(0, Math.round((nowMs - plan.scanTs) / 60_000));
           const age = minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
-          const consequences = rerangeRestartConsequences();
+          // The restart loads the saved file with THESE bounds written in
+          // (rotate.ts), so judge the file that way: its old range may be the
+          // only thing wrong with it.
+          const consequences = rerangeRestartConsequences({
+            ...raw,
+            lowerBound: plan.lowerBound,
+            upperBound: plan.upperBound,
+          });
           return {
             ok: true,
             // A chosen range is fixed by the request itself; a scan range is
@@ -1553,6 +1588,20 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
             // the scan helper's useful detail without exposing internals.
             onEvent("web-control", `manual ${req.kind} planning failed: ${prepared.detail}`);
             return { ok: false, reason: prepared.reason };
+          }
+          if (req.kind === "rerange" && req.lowerBound === undefined) {
+            // Review 2026-09-22: the scan's range, checked again at execution
+            // as a chosen one is above.
+            let errors: string[];
+            try {
+              errors = chosenRangeErrors(readRawConfig(), prepared.plan, (lastBid + lastAsk) / 2);
+            } catch (e) {
+              errors = [`the saved config could not be read: ${(e as Error).message}`];
+            }
+            if (errors.length > 0) {
+              onEvent("web-control", `manual rerange to the scan's range refused: ${errors.join("; ")}`);
+              return { ok: false, reason: "the latest scan's range would not start now" };
+            }
           }
           if (transitions.phase !== "running") {
             return { ok: false, reason: "a transition is already in flight" };
@@ -1608,6 +1657,19 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       // The scan report goes to the log, not the dashboard's stdout.
       scan: () => performScan(config, store, (s) => logger.line("scan", s), rest),
       requestRotation: (req) => {
+        if (req.kind === "rerange") {
+          // Review 2026-09-22: the checks a manual re-range gets. The restart
+          // loads the saved file with these bounds; if that config cannot start
+          // at the live price, flattening would leave the supervisor retrying
+          // a config that never starts. Refuse before stopping anything.
+          let errors: string[];
+          try {
+            errors = chosenRangeErrors(readRawConfig(), req, (lastBid + lastAsk) / 2);
+          } catch (e) {
+            errors = [`the saved config could not be read: ${(e as Error).message}`];
+          }
+          if (errors.length > 0) return errors.join("; ");
+        }
         const plan: RotationPlan = {
           kind: req.kind,
           origin: "stage_b",
@@ -1626,6 +1688,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         if (!transitions.requestRotation({ plan, store })) {
           onEvent("autopilot", "rotation callback ignored — a transition is already in flight");
         }
+        return null;
       },
       alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
       onEvent,

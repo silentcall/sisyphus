@@ -261,7 +261,11 @@ function outcome(over: Partial<ScanOutcome> & { inputs?: Partial<RuleInputs> }):
   };
 }
 
-function scheduler(nextOutcome: () => ScanOutcome | Promise<ScanOutcome>, nowFn: () => number) {
+function scheduler(
+  nextOutcome: () => ScanOutcome | Promise<ScanOutcome>,
+  nowFn: () => number,
+  refuse: (req: AutopilotRotationRequest) => string | null = () => null,
+) {
   const rotations: AutopilotRotationRequest[] = [];
   const alerts: string[] = [];
   const events: string[] = [];
@@ -270,7 +274,10 @@ function scheduler(nextOutcome: () => ScanOutcome | Promise<ScanOutcome>, nowFn:
     config: { symbol: "LINKUSDT", scanIntervalHours: 6, escalateAfterHours: 72, ...CFG },
     lastScanTs: () => null,
     scan: async () => nextOutcome(),
-    requestRotation: (req) => rotations.push(req),
+    requestRotation: (req) => {
+      rotations.push(req);
+      return refuse(req);
+    },
     alert: (t) => alerts.push(t),
     onEvent: (kind, m) => events.push(`${kind}: ${m}`),
     getMeta: (k) => meta.get(k),
@@ -326,6 +333,29 @@ test("scheduler (13.3): rotation says stay but the rerange checklist passes -> R
     events.some((e) => e.includes("RERANGE LINKUSDT")),
     events.join("|"),
   );
+});
+
+test("review: a RERANGE the host refuses (range would not start) is logged and shown, never retried in the tick", async () => {
+  const rerangeRange: DerivedRange = { lowerBound: 90, upperBound: 120, stepPctAtTop: 1.1 } as DerivedRange;
+  const { s, rotations, events, alerts } = scheduler(
+    () =>
+      outcome({
+        inputs: { unhealthy: false, streakMs: 0 },
+        rerange: { rules: evaluateRerangeRules(RR_PASSING, RR_CFG), range: rerangeRange },
+      }),
+    () => PASSING.nowMs,
+    () => "price 121 is outside the range",
+  );
+  await s.tick();
+  assert.equal(rotations.length, 1, "asked once; the next scan decides afresh");
+  assert.ok(
+    events.some((e) => e.includes("RERANGE refused before stopping anything: price 121 is outside the range")),
+    events.join("|"),
+  );
+  assert.match(s.statusLine() ?? "", /last: RERANGE refused/);
+  assert.deepEqual(alerts, [
+    "AUTOPILOT: re-range of LINKUSDT refused, nothing was cancelled — price 121 is outside the range",
+  ]);
 });
 
 test("scheduler (13.3): rotation beats rerange when BOTH pass — a better pair beats a better range", async () => {
@@ -421,7 +451,10 @@ test("scheduler: start() runs an overdue first scan immediately, then keeps the 
     config: { symbol: "LINKUSDT", scanIntervalHours: intervalHours, escalateAfterHours: 72, ...CFG },
     lastScanTs: () => Date.now() - 60 * 60_000, // last persisted scan long overdue
     scan: async () => outcome({}),
-    requestRotation: (req) => rotations.push(req),
+    requestRotation: (req) => {
+      rotations.push(req);
+      return null;
+    },
     alert: () => {},
     onEvent: (k, m) => events.push(`${k}: ${m}`),
     getMeta: (k) => meta.get(k),
