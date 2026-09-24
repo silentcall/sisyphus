@@ -1149,7 +1149,7 @@ function renderGridPreview() {
   if (p.overBudget) problems.push("The grid can use more than the total budget: lower the amount per order or the grids.");
   if (p.priceState === "outside") {
     problems.push(
-      `The price ${plain(previewPrice)} is not at least one grid inside this range, so the bot will refuse to start.`,
+      `The price ${priceText(previewPrice)} is not at least one grid inside this range, so the bot will refuse to start.`,
     );
   }
   if (p.tooTight) note.className = "control-note grid-preview-problem";
@@ -1159,7 +1159,7 @@ function renderGridPreview() {
   } else {
     note.textContent =
       p.priceState === "inside"
-        ? `The price ${plain(previewPrice)} sits inside this range, so the bot can start on it.`
+        ? `The price ${priceText(previewPrice)} sits inside this range, so the bot can start on it.`
         : "";
     note.className = "control-note";
   }

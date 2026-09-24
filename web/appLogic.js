@@ -319,7 +319,21 @@
       case "alert":
         return said(message, "warn");
       case "shutdown":
-        return said("The bot was stopped on the host");
+        // One kind covers requests that were ignored or queued, and restarts
+        // from this page, not only stops; never say it stopped when it did not.
+        if (/ignored — a safety transition is already in flight$/.test(message)) {
+          return said("A stop or restart was ignored: a safety action was already running", "warn");
+        }
+        if (/: stop queued — /.test(message)) {
+          return said("Stop queued: the bot exits once it has finished cancelling orders", "warn");
+        }
+        if (/^config applied and restart requested \(web UI\)$/.test(message)) {
+          return said("Settings saved and the bot restarted from this page");
+        }
+        if (/^restart requested \(web UI\)$/.test(message)) return said("The bot was restarted from this page");
+        if (/^stop requested \(web UI\)$/.test(message)) return said("The bot was stopped from this page");
+        if (/^SIG(TERM|INT)$/.test(message)) return said("The bot was stopped on the host");
+        return said(`The bot stopped: ${message}`);
       case "credentials":
         if (/unsupported on this venue/.test(message)) return said("Key permissions cannot be checked on this exchange");
         break;

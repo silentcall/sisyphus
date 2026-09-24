@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 
 import { safeStaticPath, SECURITY_HEADERS } from "./webServer.js";
 import { CONFIG_REFUSED_KEYS } from "./webControl.js";
+import { stopQueuedMessage } from "./index.js";
 
 const WEB_DIR = join(import.meta.dirname, "..", "web");
 const read = (name: string): string => readFileSync(join(WEB_DIR, name), "utf8");
@@ -1072,6 +1073,26 @@ test("24.1: engine events read as plain sentences with a tone, and unknown text 
   // Halts and stream gaps are never softened below alarm.
   assert.equal(describeEvent({ kind: "halt", message: "anything" }).tone, "alarm");
   assert.equal(describeEvent({ kind: "quarantine", message: "anything" }).tone, "alarm");
+});
+
+test("24.1: a shutdown event says what happened, never 'stopped' for a request that was ignored or queued", () => {
+  const { describeEvent } = section24();
+  // Built from the producers' own text, so a reworded message fails here.
+  const cases: [string, RegExp, string][] = [
+    ["restart requested (web UI) ignored — a safety transition is already in flight", /ignored/, "warn"],
+    [stopQueuedMessage("stop requested (web UI)"), /Stop queued/, "warn"],
+    ["config applied and restart requested (web UI)", /Settings saved and the bot restarted/, "neutral"],
+    ["restart requested (web UI)", /restarted from this page/, "neutral"],
+    ["stop requested (web UI)", /stopped from this page/, "neutral"],
+    ["SIGTERM", /stopped on the host/, "neutral"],
+    ["quit requested (q)", /^The bot stopped: quit requested \(q\)$/, "neutral"],
+  ];
+  for (const [message, expected, tone] of cases) {
+    const said = describeEvent({ kind: "shutdown", message });
+    assert.match(said.text, expected, message);
+    assert.equal(said.tone, tone, `${message} tone`);
+    assert.equal(said.raw, message);
+  }
 });
 
 test("24.1: an order row shows side, grid, distance from price and age", () => {

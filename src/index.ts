@@ -1572,11 +1572,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           if (req.lowerBound !== undefined && req.upperBound !== undefined) {
             // 24.3b: validated again at execution. The price or the file may
             // have moved since the operator was shown the plan.
-            const errors = chosenRangeErrors(
-              readRawConfig(),
-              { lowerBound: req.lowerBound, upperBound: req.upperBound },
-              (lastBid + lastAsk) / 2,
-            );
+            let errors: string[];
+            try {
+              errors = chosenRangeErrors(
+                readRawConfig(),
+                { lowerBound: req.lowerBound, upperBound: req.upperBound },
+                (lastBid + lastAsk) / 2,
+              );
+            } catch (e) {
+              errors = [`the saved config could not be read: ${(e as Error).message}`];
+            }
             if (errors.length > 0) {
               onEvent("web-control", `manual rerange to a chosen range refused: ${errors.join("; ")}`);
               return { ok: false, reason: "the chosen range is not valid" };
