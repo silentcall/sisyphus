@@ -2712,3 +2712,11 @@ test("Amendment 2026-09-24 B: a ledger holds a grid once it has an open order fo
   assert.equal(ledgerHoldsGrid(store, { ...CONFIG, symbol: "ETHUSDT" }), false, "another symbol's orders do not count");
   store.close();
 });
+
+test("review: shadow orders expire at restart, so they are no grid (shadow inventory still is)", async () => {
+  const { engine, store } = build({ shadowMode: true });
+  await engine.start(55499, 55501);
+  assert.ok(store.openOrders().length > 0, "the shadow engine did place orders");
+  assert.equal(ledgerHoldsGrid(store, { ...CONFIG, shadowMode: true }), false);
+  store.close();
+});

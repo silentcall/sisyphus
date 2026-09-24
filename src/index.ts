@@ -69,7 +69,7 @@ import { adviseSizing } from "./advisor.js";
 import { SessionTransitions } from "./sessionTransition.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { assertMigrationStartupReady } from "./migration.js";
-import { alertStartupRefusalFromEnv } from "./startupAlert.js";
+import { alertStartupRefusalFromEnv, clearStartupRefusalRecord } from "./startupAlert.js";
 import { Worker } from "node:worker_threads";
 import type { BacktestState, BacktestSummary } from "./backtestPreview.js";
 
@@ -107,9 +107,11 @@ export function rangeMarginViolation(config: GridBotConfig, price: number): stri
 /**
  * Amendment 2026-09-24 B: what startup step 4 does with the price. A fresh
  * grid (empty ledger) keeps the margin rule and refuses. An existing grid
- * starts where a bot that never stopped would be: normally inside the range
- * (margin band included), and outside it with buys paused before arming, or
- * halted in hard-halt mode, as the candle-close range check would leave it.
+ * starts where a bot that never stopped would be, and that bot acts on a
+ * CLOSED candle (risk.ts), never on a quote: inside the range it starts
+ * normally (margin band included); outside, buys are paused before arming, or
+ * it halts in hard-halt mode. With no usable price or candle it refuses, as
+ * before, which touches no order.
  */
 export type StartupRangeDecision =
   | { kind: "start" }
@@ -119,23 +121,44 @@ export type StartupRangeDecision =
 export function startupRangeDecision(
   config: GridBotConfig,
   price: number,
+  lastClosedClose: number | null,
   existingGrid: boolean,
 ): StartupRangeDecision {
+  if (!(Number.isFinite(price) && price > 0)) {
+    return { kind: "refuse", message: `no usable price at startup (mid ${price}) — the order book may be empty` };
+  }
   const margin = rangeMarginViolation(config, price);
   if (margin === null) return { kind: "start" };
   if (!existingGrid) return { kind: "refuse", message: margin };
-  if (price >= config.lowerBound && price <= config.upperBound) return { kind: "start" };
+  if (lastClosedClose === null || !(Number.isFinite(lastClosedClose) && lastClosedClose > 0)) {
+    return { kind: "refuse", message: `${margin} (and no closed candle to judge the existing grid by)` };
+  }
+  const close = lastClosedClose;
+  if (close >= config.lowerBound && close <= config.upperBound) return { kind: "start" };
   return {
     kind: "outside",
     mode: config.pauseBuysOnRangeExit ? "pause-buys" : "halt",
-    reason: `price ${price} at startup is outside grid range [${config.lowerBound}, ${config.upperBound}]`,
+    // The candle-close check's own wording (risk.ts), so digest and the page
+    // read it the same way.
+    reason: `price closed at ${close}, outside grid range [${config.lowerBound}, ${config.upperBound}], at startup`,
   };
+}
+
+/** The last 1m candle that has closed; REST klines end with the open one. */
+export function lastClosedCandleClose(candles: readonly Candle[], nowMs: number): number | null {
+  for (let i = candles.length - 1; i >= 0; i--) {
+    const c = candles[i]!;
+    if (c.openTime + 60_000 <= nowMs) return c.close;
+  }
+  return null;
 }
 
 /** Amendment 2026-09-24 B: the ledger holds a grid for this symbol — any
  *  open order, any pending pair, or any held inventory. */
 export function ledgerHoldsGrid(store: GridStore, config: GridBotConfig): boolean {
-  if (store.openOrders().some((o) => o.symbol === config.symbol)) return true;
+  // Shadow orders do not survive a restart (step 6 expires them), so they
+  // are no grid; shadow inventory still is.
+  if (!config.shadowMode && store.openOrders().some((o) => o.symbol === config.symbol)) return true;
   if (store.pendingPairs(config.symbol).length > 0) return true;
   const inventory = store.ledgerInventory(config.symbol, ledgerEnvironment(config));
   return inventory.inventoryBase > 0 || inventory.unrepresentedBase > 0;
@@ -791,7 +814,14 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   let lastBid = Number(book.bidPrice);
   let lastAsk = Number(book.askPrice);
   const startMid = (lastBid + lastAsk) / 2;
-  const startupRange = startupRangeDecision(config, startMid, ledgerHoldsGrid(store, config));
+  // Fetched here, not at step 5: an existing grid is judged on a closed candle.
+  const startupCandles = parseKlines(await rest.klines(config.symbol, "1m", 500));
+  const startupRange = startupRangeDecision(
+    config,
+    startMid,
+    lastClosedCandleClose(startupCandles, Date.now()),
+    ledgerHoldsGrid(store, config),
+  );
   if (startupRange.kind === "refuse") throw new ConfigError([startupRange.message]);
   if (startupRange.kind === "outside") {
     log(
@@ -804,7 +834,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   // 5. Seed the regime gate with historical klines (one REST call).
   const gate = new RegimeGate(config);
-  gate.seed(parseKlines(await rest.klines(config.symbol, "1m", 500)));
+  gate.seed(startupCandles);
   log(`gate seeded with ${gate.candleCount} candles (${gate.requiredCandles} required)`);
 
   // Alerts, risk.
@@ -1073,6 +1103,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // "currently halted".
   store.setMeta("lastStartAt", String(Date.now()));
   store.setMeta("heartbeatTs", String(Date.now()));
+  // Amendment A: started, so the next refusal is news, whatever its reason.
+  clearStartupRefusalRecord();
 
   // Amendment 2026-09-24 B: said once, after reconcile, so the operator hears
   // the bot is up and can recenter it from the page. The halt comes after

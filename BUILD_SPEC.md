@@ -1935,17 +1935,24 @@ preserved). A restart now does the same thing, instead of refusing.
 startup check that can refuse. Every startup refusal (config, filters, range,
 ledger) sends one Telegram alert naming the reason. It is sent at most once
 per 6 hours for the same reason, remembered across restarts, so the
-supervisor's restart loop cannot spam. The restart cadence itself is
-unchanged: a fresh grid whose config is fixed on disk starts on the next try.
+supervisor's restart loop cannot spam. A successful start clears that
+memory, so a later refusal for the same reason is alerted at once. The
+restart cadence itself is unchanged: a fresh grid whose config is fixed on
+disk starts on the next try.
 
 **B. An existing grid starts out of range instead of refusing.**
 - "Existing grid" means the ledger for this symbol and environment holds any
-  open order, any held inventory, or any PENDING_PAIR. An empty ledger is a
+  open order, any held inventory, or any PENDING_PAIR. Shadow orders do not
+  count: step 6 expires them at every restart. An empty ledger is a
   fresh grid: step 4 still refuses it (the config is simply wrong), with A's
   alert.
 - The ledger is opened, and its startup checks run, before step 4.
-- For an existing grid, step 4 no longer refuses. If the price is outside
-  [lowerBound, upperBound], startup records that, and:
+- For an existing grid, step 4 no longer refuses. Whether it is outside
+  [lowerBound, upperBound] is judged on the last CLOSED 1m candle, as the
+  running check is, never on a single quote (review 2026-09-24: a quote poking
+  past the edge must not hard-halt a grid the running bot would have kept). A
+  quote that is not a positive price, or no closed candle, still refuses,
+  which touches no order. If the close is outside, startup records that, and:
   - pause-buys mode: the engine starts with the range buy-pause ALREADY set,
     before `start()` arms anything. No buy is placed at startup. The pause
     lifts through the normal candle-close path once the price closes back

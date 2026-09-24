@@ -3,7 +3,7 @@
 // once per 6 hours for the same reason, remembered in a small file beside the
 // ledger (the working directory) because the ledger itself may be what failed.
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { TelegramAlerts } from "./alerts.js";
 
 export const STARTUP_REFUSAL_ALERT_FILE = "startup-refusal-alert.json";
@@ -69,6 +69,16 @@ export function redactSecrets(message: string, env: Record<string, string | unde
     if (value && value.length >= 8) out = out.split(value).join("[REDACTED]");
   }
   return out;
+}
+
+/** A successful start forgets the last refusal, so a later refusal for the
+ *  same reason (a second failed rotation, say) is alerted at once. */
+export function clearStartupRefusalRecord(): void {
+  try {
+    rmSync(STARTUP_REFUSAL_ALERT_FILE, { force: true });
+  } catch {
+    // Unwritable directory: at worst a repeat reason waits out its 6 hours.
+  }
 }
 
 function readRecordFile(): RefusalAlertRecord | null {

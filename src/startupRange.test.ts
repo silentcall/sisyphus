@@ -1,9 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildConfig } from "./config.js";
-import { startupRangeDecision } from "./index.js";
+import { lastClosedCandleClose, startupRangeDecision } from "./index.js";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  STARTUP_REFUSAL_ALERT_FILE,
   STARTUP_REFUSAL_ALERT_INTERVAL_MS,
+  clearStartupRefusalRecord,
   alertStartupRefusal,
   redactSecrets,
   refusalKey,
@@ -16,28 +21,59 @@ const PAUSE = buildConfig({ lowerBound: 50000, upperBound: 60000, pauseBuysOnRan
 const HALT = buildConfig({ lowerBound: 50000, upperBound: 60000, pauseBuysOnRangeExit: false });
 
 test("Amendment 2026-09-24 B: a fresh grid out of range still refuses, with the margin rule", () => {
-  const d = startupRangeDecision(PAUSE, 65000, false);
+  const d = startupRangeDecision(PAUSE, 65000, 65000, false);
   assert.equal(d.kind, "refuse");
   assert.match((d as { message: string }).message, /not inside \[50000, 60000\]/);
-  assert.equal(startupRangeDecision(PAUSE, 59900, false).kind, "refuse", "the margin band refuses a fresh grid");
-  assert.equal(startupRangeDecision(PAUSE, 55000, false).kind, "start");
+  assert.equal(startupRangeDecision(PAUSE, 59900, 59900, false).kind, "refuse", "the margin band refuses a fresh grid");
+  assert.equal(startupRangeDecision(PAUSE, 55000, 55000, false).kind, "start");
 });
 
 test("Amendment 2026-09-24 B: an existing grid starts out of range in its range-exit mode, above or below", () => {
   for (const price of [65000, 45000]) {
-    assert.deepEqual(startupRangeDecision(PAUSE, price, true), {
+    assert.deepEqual(startupRangeDecision(PAUSE, price, price, true), {
       kind: "outside",
       mode: "pause-buys",
-      reason: `price ${price} at startup is outside grid range [50000, 60000]`,
+      reason: `price closed at ${price}, outside grid range [50000, 60000], at startup`,
     });
-    assert.equal((startupRangeDecision(HALT, price, true) as { mode: string }).mode, "halt");
+    assert.equal((startupRangeDecision(HALT, price, price, true) as { mode: string }).mode, "halt");
   }
 });
 
 test("Amendment 2026-09-24 B: an existing grid in the margin band, or on an edge, starts normally", () => {
   for (const price of [59900, 50100, 60000, 50000, 55000]) {
-    assert.equal(startupRangeDecision(HALT, price, true).kind, "start", String(price));
+    assert.equal(startupRangeDecision(HALT, price, price, true).kind, "start", String(price));
   }
+});
+
+test("review: an existing grid is judged on the closed candle, as a running bot is, never on a quote", () => {
+  // The quote pokes above the range; the minute closed inside: a running bot
+  // would not halt, so a restarted one does not either.
+  assert.equal(startupRangeDecision(HALT, 60003, 59990, true).kind, "start");
+  // And the other way round: a closed candle outside is outside.
+  assert.equal(startupRangeDecision(HALT, 55000, 60500, true).kind, "start", "mid inside with margin wins");
+  assert.equal(startupRangeDecision(HALT, 60003, 60500, true).kind, "outside");
+});
+
+test("review: a bad quote or no closed candle refuses, which touches no order, and never halts", () => {
+  for (const mid of [0, Number.NaN, -1]) {
+    const d = startupRangeDecision(HALT, mid, 55000, true);
+    assert.equal(d.kind, "refuse", String(mid));
+    assert.match((d as { message: string }).message, /no usable price/);
+  }
+  const d = startupRangeDecision(HALT, 65000, null, true);
+  assert.equal(d.kind, "refuse");
+  assert.match((d as { message: string }).message, /no closed candle/);
+  assert.equal(startupRangeDecision(HALT, 65000, 0, true).kind, "refuse");
+});
+
+test("review: the startup candle is the last CLOSED one, not the minute still open", () => {
+  const candles = [
+    { openTime: 0, open: 1, high: 1, low: 1, close: 100 },
+    { openTime: 60_000, open: 1, high: 1, low: 1, close: 200 },
+  ];
+  assert.equal(lastClosedCandleClose(candles, 119_999), 100, "the second minute is still open");
+  assert.equal(lastClosedCandleClose(candles, 120_000), 200);
+  assert.equal(lastClosedCandleClose([], 1), null);
 });
 
 test("Amendment 2026-09-24 A: the refusal key ignores the numbers that change on every retry", () => {
@@ -91,4 +127,22 @@ test("Amendment 2026-09-24 A: secrets from the environment never leave in the al
     redactSecrets("failed with s3cr3t-value-123 and tok-abcdefgh", env),
     "failed with [REDACTED] and [REDACTED]",
   );
+});
+
+test("review: a successful start forgets the last refusal, so the same reason later alerts at once", () => {
+  const here = process.cwd();
+  process.chdir(mkdtempSync(join(tmpdir(), "gridbot-refusal-")));
+  try {
+    writeFileSync(STARTUP_REFUSAL_ALERT_FILE, JSON.stringify({ key: "a rotation is in progress", atMs: 1 }));
+    clearStartupRefusalRecord();
+    assert.equal(existsSync(STARTUP_REFUSAL_ALERT_FILE), false);
+    clearStartupRefusalRecord(); // nothing to clear is fine
+  } finally {
+    process.chdir(here);
+  }
+  // Wired where the session counts as started, after the start markers.
+  const index = readFileSync(join(import.meta.dirname, "index.ts"), "utf8");
+  const started = index.indexOf('store.setMeta("lastStartAt", String(Date.now()));');
+  const cleared = index.indexOf("clearStartupRefusalRecord();");
+  assert.ok(started > 0 && cleared > started && cleared - started < 300);
 });
