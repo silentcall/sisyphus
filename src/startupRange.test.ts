@@ -141,7 +141,7 @@ test("review: a successful start forgets the last refusal, so the same reason la
     process.chdir(here);
   }
   // Wired where the session counts as started, after the start markers.
-  const index = readFileSync(join(import.meta.dirname, "index.ts"), "utf8");
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
   const started = index.indexOf('store.setMeta("lastStartAt", String(Date.now()));');
   const cleared = index.indexOf("clearStartupRefusalRecord();");
   assert.ok(started > 0 && cleared > started && cleared - started < 300);
