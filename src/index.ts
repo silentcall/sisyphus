@@ -1556,6 +1556,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
                 `onto ${plan.lowerBound} to ${plan.upperBound} ` +
                 (bounds !== undefined ? "(the range you chose)" : `(from the latest scan, ${age})`),
               `cancels all ${open.length} resting orders now (${buys} buys, ${open.length - buys} sells)`,
+              // Pre-live: the flatten cancels by symbol on the exchange, not
+              // by this ledger, so an order placed any other way goes too.
+              `and cancels EVERY other open ${config.symbol} order on this account, including any this bot did not place`,
               `held coin costing ${cost.toFixed(2)} is not sold: it stays in the account outside the new grid ` +
                 `(a re-range allows up to ${cap})`,
               "then restarts on the new grid and places the buys below the price by itself",

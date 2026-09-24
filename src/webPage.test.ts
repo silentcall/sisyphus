@@ -1399,3 +1399,11 @@ test("review: a Stage B re-range gets the manual re-range's range checks before 
   assert.match(cb, /chosenRangeErrors\(readRawConfig\(\), req, \(lastBid \+ lastAsk\) \/ 2\)/);
   assert.match(cb, /if \(errors\.length > 0\) return errors\.join\("; "\);/, "refused before the transition is requested");
 });
+
+test("24.3a: the re-range plan warns that the flatten cancels every order on the symbol, not only the bot's", () => {
+  // runFlatten cancels by symbol on the exchange (one API key, one bot); the
+  // count above it is only this ledger's orders.
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const plan = index.slice(index.indexOf("previewRerange: (bounds) =>"), index.indexOf("requestRotation: (req): RotationRequestResult"));
+  assert.match(plan, /cancels EVERY other open \$\{config\.symbol\} order on this account, including any this bot did not place/);
+});
