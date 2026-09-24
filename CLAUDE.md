@@ -31,6 +31,8 @@ Passing tests are not evidence. Before reporting anything as done:
    and the browser checks after each), then ask for one review covering the
    batch. Never promote anything to live without that review having run. Say in
    each report which unreviewed money-path changes are pending in the batch.
+   If you are running as the `/code-review` itself, do not ask for another
+   `/code-review`: your report is that review.
 
 Do not spend Codex quota unless the operator asks for it (limit reached
 2026-08-16). Implement and review directly instead.
