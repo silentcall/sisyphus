@@ -21,49 +21,49 @@ const PAUSE = buildConfig({ lowerBound: 50000, upperBound: 60000, pauseBuysOnRan
 const HALT = buildConfig({ lowerBound: 50000, upperBound: 60000, pauseBuysOnRangeExit: false });
 
 test("Amendment 2026-09-24 B: a fresh grid out of range still refuses, with the margin rule", () => {
-  const d = startupRangeDecision(PAUSE, 65000, 65000, false);
+  const d = startupRangeDecision(PAUSE, 65000, 65000, false, true);
   assert.equal(d.kind, "refuse");
   assert.match((d as { message: string }).message, /not inside \[50000, 60000\]/);
-  assert.equal(startupRangeDecision(PAUSE, 59900, 59900, false).kind, "refuse", "the margin band refuses a fresh grid");
-  assert.equal(startupRangeDecision(PAUSE, 55000, 55000, false).kind, "start");
+  assert.equal(startupRangeDecision(PAUSE, 59900, 59900, false, true).kind, "refuse", "the margin band refuses a fresh grid");
+  assert.equal(startupRangeDecision(PAUSE, 55000, 55000, false, true).kind, "start");
 });
 
 test("Amendment 2026-09-24 B: an existing grid starts out of range in its range-exit mode, above or below", () => {
   for (const price of [65000, 45000]) {
-    assert.deepEqual(startupRangeDecision(PAUSE, price, price, true), {
+    assert.deepEqual(startupRangeDecision(PAUSE, price, price, true, true), {
       kind: "outside",
       mode: "pause-buys",
       reason: `price closed at ${price}, outside grid range [50000, 60000], at startup`,
     });
-    assert.equal((startupRangeDecision(HALT, price, price, true) as { mode: string }).mode, "halt");
+    assert.equal((startupRangeDecision(HALT, price, price, true, true) as { mode: string }).mode, "halt");
   }
 });
 
 test("Amendment 2026-09-24 B: an existing grid in the margin band, or on an edge, starts normally", () => {
   for (const price of [59900, 50100, 60000, 50000, 55000]) {
-    assert.equal(startupRangeDecision(HALT, price, price, true).kind, "start", String(price));
+    assert.equal(startupRangeDecision(HALT, price, price, true, true).kind, "start", String(price));
   }
 });
 
 test("review: an existing grid is judged on the closed candle, as a running bot is, never on a quote", () => {
   // The quote pokes above the range; the minute closed inside: a running bot
   // would not halt, so a restarted one does not either.
-  assert.equal(startupRangeDecision(HALT, 60003, 59990, true).kind, "start");
+  assert.equal(startupRangeDecision(HALT, 60003, 59990, true, true).kind, "start");
   // And the other way round: a closed candle outside is outside.
-  assert.equal(startupRangeDecision(HALT, 55000, 60500, true).kind, "start", "mid inside with margin wins");
-  assert.equal(startupRangeDecision(HALT, 60003, 60500, true).kind, "outside");
+  assert.equal(startupRangeDecision(HALT, 55000, 60500, true, true).kind, "start", "mid inside with margin wins");
+  assert.equal(startupRangeDecision(HALT, 60003, 60500, true, true).kind, "outside");
 });
 
 test("review: a bad quote or no closed candle refuses, which touches no order, and never halts", () => {
   for (const mid of [0, Number.NaN, -1]) {
-    const d = startupRangeDecision(HALT, mid, 55000, true);
+    const d = startupRangeDecision(HALT, mid, 55000, true, true);
     assert.equal(d.kind, "refuse", String(mid));
     assert.match((d as { message: string }).message, /no usable price/);
   }
-  const d = startupRangeDecision(HALT, 65000, null, true);
+  const d = startupRangeDecision(HALT, 65000, null, true, true);
   assert.equal(d.kind, "refuse");
   assert.match((d as { message: string }).message, /no closed candle/);
-  assert.equal(startupRangeDecision(HALT, 65000, 0, true).kind, "refuse");
+  assert.equal(startupRangeDecision(HALT, 65000, 0, true, true).kind, "refuse");
 });
 
 test("review: the startup candle is the last CLOSED one, not the minute still open", () => {
@@ -145,4 +145,18 @@ test("review: a successful start forgets the last refusal, so the same reason la
   const started = index.indexOf('store.setMeta("lastStartAt", String(Date.now()));');
   const cleared = index.indexOf("clearStartupRefusalRecord();");
   assert.ok(started > 0 && cleared > started && cleared - started < 300);
+});
+
+test("review: an existing grid whose config changed since it was built is judged as a new grid, and refuses", () => {
+  // A hand-typed range that misses the price: before this, a hard-halt bot
+  // would have cancelled every order over a typo.
+  for (const cfg of [HALT, PAUSE]) {
+    const d = startupRangeDecision(cfg, 65000, 65000, true, false);
+    assert.equal(d.kind, "refuse");
+    assert.match((d as { message: string }).message, /config changed since the grid was built/);
+  }
+  // A changed config that the price sits inside starts as usual.
+  assert.equal(startupRangeDecision(HALT, 55000, 55000, true, false).kind, "start");
+  // Unchanged: the grid is the one a running bot had.
+  assert.equal(startupRangeDecision(HALT, 65000, 65000, true, true).kind, "outside");
 });

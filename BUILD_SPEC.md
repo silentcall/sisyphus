@@ -1943,7 +1943,12 @@ disk starts on the next try.
 **B. An existing grid starts out of range instead of refusing.**
 - "Existing grid" means the ledger for this symbol and environment holds any
   open order, any held inventory, or any PENDING_PAIR. Shadow orders do not
-  count: step 6 expires them at every restart. An empty ledger is a
+  count: step 6 expires them at every restart.
+- The grid must also be the one the last run traded: if the config
+  fingerprint changed since then (a hand edit; every page path checks the
+  margin first), the grid is judged as new and an out-of-range start
+  refuses, touching nothing (review 2026-09-24: a typo must never become a
+  cancel-all). An empty ledger is a
   fresh grid: step 4 still refuses it (the config is simply wrong), with A's
   alert.
 - The ledger is opened, and its startup checks run, before step 4.

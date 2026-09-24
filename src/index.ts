@@ -123,6 +123,7 @@ export function startupRangeDecision(
   price: number,
   lastClosedClose: number | null,
   existingGrid: boolean,
+  configUnchanged: boolean,
 ): StartupRangeDecision {
   if (!(Number.isFinite(price) && price > 0)) {
     return { kind: "refuse", message: `no usable price at startup (mid ${price}) — the order book may be empty` };
@@ -130,6 +131,12 @@ export function startupRangeDecision(
   const margin = rangeMarginViolation(config, price);
   if (margin === null) return { kind: "start" };
   if (!existingGrid) return { kind: "refuse", message: margin };
+  // Review 2026-09-24: the grid was built on the LAST run's config. A range
+  // edited since (by hand: every page path checks the margin first) is no
+  // grid a running bot ever had, so a typo must refuse, never cancel.
+  if (!configUnchanged) {
+    return { kind: "refuse", message: `${margin} (the config changed since the grid was built, so it is judged as a new grid)` };
+  }
   if (lastClosedClose === null || !(Number.isFinite(lastClosedClose) && lastClosedClose > 0)) {
     return { kind: "refuse", message: `${margin} (and no closed candle to judge the existing grid by)` };
   }
@@ -821,6 +828,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     startMid,
     lastClosedCandleClose(startupCandles, Date.now()),
     ledgerHoldsGrid(store, config),
+    store.getMeta("configFingerprint") === fingerprint,
   );
   if (startupRange.kind === "refuse") throw new ConfigError([startupRange.message]);
   if (startupRange.kind === "outside") {
