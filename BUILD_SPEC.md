@@ -1914,3 +1914,68 @@ projection (23.8). No trailing. No new decision path in Stages 1 and 2.
 64. Apply a chosen range to a running grid (24.3b): optional bounds on the manual re-range, double validation, Grid settings button.
 65. Save and restart as one confirmed action (24.3c).
 66. Stop with an exit choice, keep-or-cancel (24.3d); sell-at-stop deferred pending its own persisted design.
+
+## Amendment 2026-09-24 — A restart never strands an existing grid (amends startup steps 4 and 6)
+
+**What happened.** The canary ran until the host went to sleep on 2026-09-18.
+It came back on 2026-09-22 with BTC about 12% above its range. Startup step 4
+refused to start, before reconcile, before alerts, before the web page and
+before autopilot, so nothing that could recenter the grid ever came up. The
+container restarted 808 times over two days, and no alert was sent. Live has
+the same trap: any restart while the price is outside the range leaves it
+down, silent, with its resting orders unmanaged.
+
+**The principle.** A restart must leave an existing grid exactly where a bot
+that never stopped would be. A running bot whose price leaves the range does
+not stop: in pause-buys mode it keeps its sells working and places no new
+buys; in hard-halt mode it halts (cancel-all, protective SELL obligations
+preserved). A restart now does the same thing, instead of refusing.
+
+**A. A refusal to start is always heard.** Alerts are built before any
+startup check that can refuse. Every startup refusal (config, filters, range,
+ledger) sends one Telegram alert naming the reason. It is sent at most once
+per 6 hours for the same reason, remembered across restarts, so the
+supervisor's restart loop cannot spam. The restart cadence itself is
+unchanged: a fresh grid whose config is fixed on disk starts on the next try.
+
+**B. An existing grid starts out of range instead of refusing.**
+- "Existing grid" means the ledger for this symbol and environment holds any
+  open order, any held inventory, or any PENDING_PAIR. An empty ledger is a
+  fresh grid: step 4 still refuses it (the config is simply wrong), with A's
+  alert.
+- The ledger is opened, and its startup checks run, before step 4.
+- For an existing grid, step 4 no longer refuses. If the price is outside
+  [lowerBound, upperBound], startup records that, and:
+  - pause-buys mode: the engine starts with the range buy-pause ALREADY set,
+    before `start()` arms anything. No buy is placed at startup. The pause
+    lifts through the normal candle-close path once the price closes back
+    inside the range.
+  - hard-halt mode: the engine halts immediately after reconcile, through
+    `haltNow`, before arming anything.
+- If the price is inside the range but within one step of an edge (the
+  margin rule), an existing grid starts normally: a running bot trades in
+  that band, so a restarted one does too. The margin rule remains for fresh
+  grids, saved settings and re-ranges.
+- Reconcile, the websockets, the web page and autopilot (where enabled) all
+  come up as usual, so the operator can see the true state and use Re-range
+  now (24.3a). One alert says the bot started out of range, in which mode,
+  and that buying is paused or the bot is halted.
+- Nothing here re-ranges, sells or places anything by itself. Recentering is
+  still the operator's action (24.3a, `recenter.sh`) or Stage B's where it is
+  enabled. The re-range inventory cap still applies; a price below the range
+  leaves the coin held, as Section 2 requires (no averaging down).
+
+**Not changed.** Steps 1–3 still refuse as before (with A's alert). A
+half-finished rotation still refuses to start. Live keeps Stage B off (11.14).
+
+**Tests.** A fresh grid out of range refuses and alerts once. An existing grid
+out of range above: starts, places no buy at startup, alerts; buys resume
+after a closed candle back inside. Out of range below: same, and held coin is
+not sold. Hard-halt mode: halts after reconcile, places nothing. The margin
+band starts an existing grid normally. A second refusal within 6 hours sends
+no second alert; a different reason does.
+
+## Amendment 2026-09-24 build order (extends 24.5)
+
+67. A: alerts before any refusing startup check; a refusal alert deduplicated per reason for 6 hours across restarts.
+68. B: ledger opened before step 4; an existing grid starts out of range with buys paused before arming (or halts, in hard-halt mode); fresh grids still refuse.
