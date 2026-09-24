@@ -1374,11 +1374,15 @@ function toPanel() {
   if (staleTimer) clearInterval(staleTimer);
   staleTimer = setInterval(checkStale, 1000);
   applyRoute();
+  // A backtest started before a reload is still running on the server: show
+  // it, and keep polling it until it finishes.
+  void pollBacktest();
 }
 
 function toGate(message) {
   if (timer) clearInterval(timer);
   timer = null;
+  stopBacktestPolling();
   if (staleTimer) clearInterval(staleTimer);
   staleTimer = null;
   lastBeatAt = 0;
@@ -1487,15 +1491,24 @@ function renderBacktest(b) {
   show(list, view.rows.length > 0);
   show($("backtest-caveat"), view.showCaveat);
   $("backtest-run").disabled = view.running;
-  if (!view.running && backtestPolling !== null) {
-    window.clearInterval(backtestPolling);
-    backtestPolling = null;
-  }
+  if (view.running) startBacktestPolling();
+  else stopBacktestPolling();
+}
+
+function startBacktestPolling() {
+  if (backtestPolling === null) backtestPolling = window.setInterval(() => void pollBacktest(), 2000);
+}
+
+function stopBacktestPolling() {
+  if (backtestPolling === null) return;
+  window.clearInterval(backtestPolling);
+  backtestPolling = null;
 }
 
 async function pollBacktest() {
   const res = await api("/api/backtest");
   if (res.status === 200) renderBacktest(res.body);
+  else if (res.status === 401) stopBacktestPolling(); // the refresh loop shows the sign-in
 }
 
 $("backtest-run").addEventListener("click", async () => {
@@ -1518,7 +1531,7 @@ $("backtest-run").addEventListener("click", async () => {
     return;
   }
   await pollBacktest();
-  if (backtestPolling === null) backtestPolling = window.setInterval(() => void pollBacktest(), 2000);
+  startBacktestPolling();
 });
 
 // 24.2: fill the range from the latest SAVED scan. It reads, it never scans,

@@ -480,10 +480,14 @@
           ? { label: "Engine", value: "buys paused", tone: "warn" }
           : { label: "Engine", value: "trading", tone: "ok" },
     );
+    // A shadow (paper) instance has no order stream to be live or broken.
+    const paper = /^SHADOW/.test(String(status?.mode ?? ""));
     items.push(
-      status?.userStreamGap
-        ? { label: "Order updates", value: "interrupted", tone: "alarm" }
-        : { label: "Order updates", value: "live", tone: "ok" },
+      paper
+        ? { label: "Order updates", value: "none (paper)", tone: "neutral" }
+        : status?.userStreamGap
+          ? { label: "Order updates", value: "interrupted", tone: "alarm" }
+          : { label: "Order updates", value: "live", tone: "ok" },
     );
     const green = status?.gate?.green !== false;
     items.push({ label: "Market", value: green ? "calm" : "buying paused", tone: green ? "ok" : "warn" });

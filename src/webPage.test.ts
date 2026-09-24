@@ -1136,6 +1136,13 @@ test("24.1: the health strip judges freshness, engine state, stream, gate and lo
   assert.equal(byLabel["Loss budget"]!.tone, "alarm");
   assert.equal(byLabel["API weight, last minute"]!.tone, "neutral", "no guessed limit");
   assert.equal(healthItems({}, NaN, 5000)[0]!.value, "waiting");
+  // Paper has no order stream: never "live", never an alarm.
+  for (const mode of ["SHADOW", "SHADOW-LIVE"]) {
+    const paper = Object.fromEntries(healthItems({ mode, gate: { green: true } }, 1000, 5000).map((i) => [i.label, i]));
+    assert.deepEqual(paper["Order updates"], { label: "Order updates", value: "none (paper)", tone: "neutral" });
+  }
+  const testnet = Object.fromEntries(healthItems({ mode: "TESTNET" }, 1000, 5000).map((i) => [i.label, i]));
+  assert.equal(testnet["Order updates"]!.value, "live");
 });
 
 test("24.1: the Bot page has one tabbed Activity card, fetches orders and cycles, and keeps the raw log route", () => {
@@ -1406,4 +1413,16 @@ test("24.3a: the re-range plan warns that the flatten cancels every order on the
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
   const plan = index.slice(index.indexOf("previewRerange: (bounds) =>"), index.indexOf("requestRotation: (req): RotationRequestResult"));
   assert.match(plan, /cancels EVERY other open \$\{config\.symbol\} order on this account, including any this bot did not place/);
+});
+
+test("24.2 review: a backtest running before a reload is picked up again, and polling stops at sign-out", () => {
+  const fn = (name: string): string => {
+    const start = jsCode.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, name);
+    return jsCode.slice(start, jsCode.indexOf("\n}\n", start));
+  };
+  assert.match(fn("toPanel"), /void pollBacktest\(\);/, "the panel asks once for the job's state");
+  assert.match(fn("renderBacktest"), /if \(view\.running\) startBacktestPolling\(\);\s*else stopBacktestPolling\(\);/);
+  assert.match(fn("toGate"), /stopBacktestPolling\(\);/);
+  assert.match(fn("pollBacktest"), /res\.status === 401\) stopBacktestPolling\(\)/);
 });
