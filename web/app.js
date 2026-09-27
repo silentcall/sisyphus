@@ -559,6 +559,17 @@ function renderHealth() {
   }
 }
 
+// Theme (Amendment 2026-09-27b): theme.js already applied it before paint;
+// this only reflects and changes the choice.
+{
+  const pick = $("theme");
+  const theme = window.sisyphusTheme;
+  if (pick && theme) {
+    pick.value = theme.get();
+    pick.addEventListener("change", () => theme.set(pick.value));
+  }
+}
+
 // Activity tabs: one panel at a time, arrow keys move between tabs.
 const ACTIVITY_TABS = ["orders", "cycles", "fills", "days", "performance", "log"];
 function selectActivityTab(name, focus) {

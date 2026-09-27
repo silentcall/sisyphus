@@ -2015,3 +2015,21 @@ rather than a chart-first page.
 - Nothing about any control, confirmation, endpoint or order path changes.
 
 Build order: 69. Bot page tidy (this amendment).
+
+## Amendment 2026-09-27b — Light theme (no behaviour change)
+
+The operator asked for a light mode. The page follows the system theme by
+default, with a System / Light / Dark choice beside Sign out, remembered in
+that browser's localStorage only (a per-viewer convenience; an unavailable
+store falls back to System). `web/theme.js`, a file because the CSP forbids
+inline script, runs in the head before the stylesheet applies, so the page
+never flashes the wrong theme.
+
+The light palette keeps the three colour axes and one meaning per hue, and
+meets the dark palette's rules: text pairs 4.5:1, lines and marks 3:1, at
+least 30 degrees of hue between meanings. Text on filled chips and buttons
+uses its own tokens (`--on-primary`, `--on-warn`, `--on-alarm`, `--on-text`,
+`--on-live`) instead of the page colour, which the light theme makes light.
+The page tests check both palettes.
+
+Build order: 70. Light theme (this amendment).

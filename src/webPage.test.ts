@@ -1447,3 +1447,75 @@ test("Amendment 2026-09-27: Bot page tidy: tabs hold the history, notes sit behi
   assert.match(suggest.slice(0, suggest.indexOf("\n});")), /applyGeometryRefusal\(\);/, "a filled range is an edit too");
   assert.match(gate.slice(0, gate.indexOf("\n}")), /\["lowerBound", "upperBound", "numGrids"\]\.some\([\s\S]*?notice\(\$\("geometry-refusal"\), editing \? geometryRefusal : null\)/);
 });
+
+// ---- Amendment 2026-09-27b: light theme ----------------------------------------
+
+function lightToken(name: string): string {
+  const block = css.slice(css.indexOf(':root[data-theme="light"] {'));
+  const body = block.slice(0, block.indexOf("}"));
+  const match = body.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, "i"));
+  assert.ok(match, `the light theme defines --${name}`);
+  return match[1]!;
+}
+
+test("Amendment 2026-09-27b: the light palette meets the same contrast and hue rules as the dark one", () => {
+  const text = [
+    ["text", "void"], ["text", "slab"], ["text", "slab-hi"], ["text", "slab-hover"],
+    ["text-dim", "void"], ["text-dim", "slab"], ["text-dim", "slab-hi"],
+    ["text-faint", "void"], ["text-faint", "slab"], ["text-faint", "slab-hi"],
+    ["buy", "slab"], ["sell", "slab"], ["alarm", "void"], ["alarm", "slab"], ["alarm", "slab-hi"],
+    ["ok", "void"], ["ok", "slab"], ["gain", "void"], ["gain", "slab"], ["gain", "slab-hi"],
+    ["loss", "void"], ["loss", "slab"], ["loss", "slab-hi"], ["warn", "void"], ["warn", "slab"], ["warn", "slab-hi"],
+    ["live", "void"],
+    ["on-primary", "primary"], ["on-primary", "primary-hover"], ["on-warn", "warn"], ["on-alarm", "alarm"],
+    ["on-text", "text"], ["on-live", "live"],
+  ] as const;
+  for (const [fg, bg] of text) {
+    const ratio = contrast(lightToken(fg), lightToken(bg));
+    assert.ok(ratio >= 4.5, `light: --${fg} on --${bg} is only ${ratio.toFixed(2)}:1`);
+  }
+  for (const [fg, bg] of [["line", "void"], ["line", "slab"], ["line", "slab-hi"], ["line-soft", "void"], ["line-soft", "slab"]] as const) {
+    const ratio = contrast(lightToken(fg), lightToken(bg));
+    assert.ok(ratio >= 3, `light: --${fg} on --${bg} is only ${ratio.toFixed(2)}:1`);
+  }
+  const roles = ["gain", "loss", "ok", "warn", "buy", "sell"] as const;
+  for (let i = 0; i < roles.length; i += 1) {
+    for (let j = i + 1; j < roles.length; j += 1) {
+      const raw = Math.abs(hueDegrees(lightToken(roles[i]!)) - hueDegrees(lightToken(roles[j]!)));
+      assert.ok(Math.min(raw, 360 - raw) >= 30, `light: --${roles[i]} and --${roles[j]} share a hue`);
+    }
+  }
+  for (const role of ["warn", "sell"] as const) {
+    const raw = Math.abs(hueDegrees(lightToken("alarm")) - hueDegrees(lightToken(role)));
+    assert.ok(Math.min(raw, 360 - raw) >= 30, `light: --alarm and --${role} must not share a hue`);
+  }
+  // Every colour token the dark theme defines, the light theme redefines.
+  const dark = css.slice(css.indexOf(":root {"), css.indexOf("}", css.indexOf(":root {")));
+  for (const [, name] of dark.matchAll(/--([a-z-]+):\s*(?:#|rgba)/g)) {
+    assert.match(css.slice(css.indexOf(':root[data-theme="light"] {')), new RegExp(`--${name}:`), `light --${name}`);
+  }
+});
+
+test("Amendment 2026-09-27b: text on a filled chip uses its own token in both themes", () => {
+  for (const [fg, bg] of [["on-primary", "primary"], ["on-warn", "warn"], ["on-alarm", "alarm"], ["on-text", "text"], ["on-live", "live"]] as const) {
+    const ratio = contrast(token(fg), token(bg));
+    assert.ok(ratio >= 4.5, `dark: --${fg} on --${bg} is only ${ratio.toFixed(2)}:1`);
+  }
+  assert.doesNotMatch(css, /color: var\(--void\)/, "no text is drawn in the page colour, which the light theme makes light");
+  assert.doesNotMatch(css.slice(css.indexOf("* {")), /rgba\(8, 10, 14/, "the scrim is a token, not a dark-only literal");
+});
+
+test("Amendment 2026-09-27b: the theme is applied before paint, follows the system, and is only a local convenience", () => {
+  const theme = code(read("theme.js"));
+  const head = html.slice(0, html.indexOf("</head>"));
+  assert.ok(head.indexOf('<script src="/theme.js"></script>') >= 0, "theme.js is a file, in the head");
+  assert.ok(head.indexOf("/theme.js") < head.indexOf("/app.css"), "it runs before the stylesheet applies");
+  assert.match(head, /<meta name="color-scheme" content="dark light" \/>/);
+  assert.match(theme, /matchMedia\("\(prefers-color-scheme: light\)"\)/);
+  assert.match(theme, /if \(choice === "system"\) apply\(choice\)/, "system follows live changes");
+  // Storage may be missing (private window, blocked); both accesses are guarded.
+  assert.equal((theme.match(/localStorage/g) ?? []).length, 2);
+  assert.equal((theme.match(/try \{/g) ?? []).length, 2);
+  assert.match(html, /<select id="theme"[\s\S]*?value="system"[\s\S]*?value="light"[\s\S]*?value="dark"/);
+  assert.match(jsCode, /pick\.addEventListener\("change", \(\) => theme\.set\(pick\.value\)\)/);
+});

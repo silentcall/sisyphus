@@ -47,6 +47,15 @@
   --primary: #dfe5ee;
   --primary-hover: #f1f4f8;
   --live: #6fd6de;
+  /* Text drawn ON a filled chip or button. In dark these are the page
+     colour; the light theme needs its own, since its page colour is light. */
+  --on-primary: #0e1218;
+  --on-warn: #0e1218;
+  --on-alarm: #0e1218;
+  --on-text: #0e1218;
+  --on-live: #0e1218;
+  --scrim: rgba(8, 10, 14, 0.82);
+  color-scheme: dark;
 
   /* One family. The numerals are the typography here: tabular, tight, and
      set in weight rather than in a second face. Monospace survives only where
@@ -59,6 +68,41 @@
   --radius-panel: 14px;
   --radius: 8px;
   --gutter: 1rem;
+}
+
+/* Light theme (Amendment 2026-09-27b). Same three colour axes, same one
+   meaning per hue, re-chosen for a light page: every text pair reaches 4.5:1
+   and every mark 3:1, and the hue gaps between meanings stay at least 30
+   degrees. The page tests check this block exactly as they check the dark
+   one. theme.js sets data-theme before first paint. */
+:root[data-theme="light"] {
+  --void: #f3f4f6;
+  --slab: #ffffff;
+  --slab-hi: #eceef2;
+  --slab-hover: #e1e5eb;
+  --line: #7c8595;
+  --line-soft: #848d9c;
+  --text: #161b22;
+  --text-dim: #4a5465;
+  --text-faint: #5b6677;
+  --gain: #137547;
+  --loss: #bf3a2f;
+  --ok: #0b6f7d;
+  --warn: #8a5a00;
+  --alarm: #c0392b;
+  --buy: #4453b3;
+  --buy-hover: #35429a;
+  --sell: #83479f;
+  --primary: #1c2430;
+  --primary-hover: #2e3847;
+  --live: #0a6e78;
+  --on-primary: #ffffff;
+  --on-warn: #ffffff;
+  --on-alarm: #ffffff;
+  --on-text: #ffffff;
+  --on-live: #ffffff;
+  --scrim: rgba(20, 26, 33, 0.45);
+  color-scheme: light;
 }
 
 * {
@@ -240,7 +284,7 @@ body {
 
 .button-primary {
   background: var(--primary);
-  color: var(--void);
+  color: var(--on-primary);
 }
 
 .button-primary:hover {
@@ -249,7 +293,7 @@ body {
 
 .button-alarm {
   background: var(--alarm);
-  color: var(--void);
+  color: var(--on-alarm);
 }
 
 .button-alarm:hover {
@@ -300,7 +344,7 @@ body {
 }
 
 .nav-item[aria-current="page"] {
-  color: var(--void);
+  color: var(--on-text);
   background: var(--text);
 }
 
@@ -386,7 +430,7 @@ body {
 }
 
 .mode-live {
-  color: var(--void);
+  color: var(--on-live);
   background: var(--live);
 }
 
@@ -496,12 +540,12 @@ body {
 }
 
 .verdict-alarm {
-  color: var(--void);
+  color: var(--on-alarm);
   background: var(--alarm);
 }
 
 .verdict-warn {
-  color: var(--void);
+  color: var(--on-warn);
   background: var(--warn);
 }
 
@@ -718,7 +762,7 @@ body {
 .marker-price {
   font-size: 0.8rem;
   font-weight: 700;
-  color: var(--void);
+  color: var(--on-text);
   background: var(--text);
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
@@ -735,7 +779,7 @@ body {
 
 .marker-out .marker-price {
   background: var(--alarm);
-  color: var(--void);
+  color: var(--on-alarm);
 }
 
 #ladder-empty:not([hidden]) {
@@ -1424,12 +1468,12 @@ body {
 
 .notice-alarm {
   background: var(--alarm);
-  color: var(--void);
+  color: var(--on-alarm);
 }
 
 .notice-warn {
   background: var(--warn);
-  color: var(--void);
+  color: var(--on-warn);
 }
 
 .notice-ok {
@@ -1461,7 +1505,7 @@ body {
 .confirm-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(8, 10, 14, 0.82);
+  background: var(--scrim);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -1696,4 +1740,20 @@ body {
 
 .performance-panel[hidden] {
   display: none;
+}
+
+/* The theme choice (Amendment 2026-09-27b): small, beside Sign out. */
+.theme-select {
+  font: inherit;
+  font-size: 0.86rem;
+  color: var(--text-dim);
+  background: var(--slab);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 0.3rem 0.5rem;
+  cursor: pointer;
+}
+
+.theme-select:hover {
+  color: var(--text);
 }

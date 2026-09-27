@@ -3,11 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="dark light" />
     <title>Sisyphus control</title>
     <!-- No inline style or script anywhere on this page: the CSP served with
          it is script-src 'self'; style-src 'self', and an inline block would
-         be refused by the browser rather than quietly working. -->
+         be refused by the browser rather than quietly working. theme.js is a
+         file for the same reason, and runs first so the page never flashes the
+         wrong theme. -->
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -50,6 +53,14 @@
           <div class="masthead-actions">
             <button id="kill" class="button button-alarm button-compact" type="button"
               aria-describedby="kill-note">Halt and cancel all orders</button>
+            <label class="theme-pick">
+              <span class="visually-hidden">Theme</span>
+              <select id="theme" class="theme-select">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </label>
             <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
           </div>
           <p id="kill-note" class="visually-hidden">
