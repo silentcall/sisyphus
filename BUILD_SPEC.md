@@ -2070,3 +2070,23 @@ Sizing) and Text report. The route stays `#/config`.
 Nothing about any control, confirmation, write endpoint or order changes.
 
 Build order: 71. Bot page monitoring and Settings page (this amendment).
+
+## Amendment 2026-09-27d — Exchange key safety moves into Settings (placement and wording only)
+
+The operator could not tell what the Credentials tab was for. The 2026-08-14
+key check is unchanged in every rule (snapshot only, no outbound call from a
+request, never a key or fragment shown, no key input, never gates trading,
+`unsupported`/`unknown`/`stale` never rendered as safe). Only its place and
+words change:
+
+- The Credentials tab and route go; `#/credentials` opens Settings. The check
+  is an "Exchange key safety" card in Settings, under Bot setup. Each row says
+  in plain words whether it is set safely and, when it is not, what to change
+  on Binance (API Management). The provenance note sits behind an ⓘ.
+- When a check is VERIFIED as not set safely, the Bot page's health strip
+  shows an alarm item naming it (for example "withdrawals ON"). Unsupported,
+  unknown, stale and failed add nothing there: no false green, and no alarm
+  for what could not be checked. It reports only; trading is not gated.
+- The page reads the persisted snapshot at most once a minute, on any page.
+
+Build order: 72. Exchange key safety in Settings (this amendment).

@@ -8,10 +8,11 @@
 
   function resolveRoute(hash) {
     switch (hash) {
+      // Amendment 2026-09-27d: the key check lives in Settings now; an old
+      // bookmark to the Credentials tab lands there.
       case "#/config":
-        return "config";
       case "#/credentials":
-        return "credentials";
+        return "config";
       case "#/logs":
         return "logs";
       case "#/overview":
@@ -465,8 +466,12 @@
   /** The health strip (24.1): each item a label, a short value and a tone,
    *  from data the page already has. Worst-first ordering is the verdict's
    *  job; this row is the detail beside it. */
-  function healthItems(status, beatAgeMs, pollMs) {
+  function healthItems(status, beatAgeMs, pollMs, keyAlarms = []) {
     const items = [];
+    // Amendment 2026-09-27d: a key verified as unsafe is the first thing said.
+    if (Array.isArray(keyAlarms) && keyAlarms.length > 0) {
+      items.push({ label: "Exchange key", value: keyAlarms.join(", "), tone: "alarm" });
+    }
     const stale = !(beatAgeMs >= 0) || beatAgeMs > pollMs * 3;
     items.push({
       label: "Data",
@@ -825,26 +830,63 @@
 
   function credentialRowPresentation(property, ageMs) {
     if (property?.state === "verified" && property.compliant === true) {
-      return { tone: "verified", text: "Verified — restriction is satisfied" };
+      return { tone: "verified", text: "Verified: set safely" };
     }
     if (property?.state === "verified" && property.compliant === false) {
-      return { tone: "warning", text: "Warning — restriction is not satisfied" };
+      return { tone: "warning", text: "Warning: not set safely" };
     }
     if (property?.state === "unsupported") {
-      return { tone: "unsupported", text: "Unsupported — cannot be verified on this venue" };
+      return { tone: "unsupported", text: "Unsupported: this exchange cannot report it (always so on testnet)" };
     }
     if (property?.state === "stale") {
-      return { tone: "stale", text: `Stale — last checked ${duration(ageMs)}` };
+      return { tone: "stale", text: `Stale: last checked ${duration(ageMs)}, checking again later` };
     }
     if (property?.state === "failed") {
-      return { tone: "failed", text: "Failed — exchange check did not succeed" };
+      return { tone: "failed", text: "Failed: the exchange did not answer; it tries again later" };
     }
-    return { tone: "unknown", text: "Unknown — no persisted snapshot" };
+    return { tone: "unknown", text: "Unknown: not checked yet" };
+  }
+
+  /** Amendment 2026-09-27d: what to change on Binance when a check is
+   *  VERIFIED unsafe, and the short name the health strip uses for it. */
+  const CREDENTIAL_FIXES = Object.freeze({
+    withdrawalsDisabled: {
+      short: "withdrawals ON",
+      fix: "On Binance, API Management: edit this key and untick Enable Withdrawals. The bot never needs it.",
+    },
+    spotOnly: {
+      short: "not spot only",
+      fix: "On Binance, API Management: leave only Enable Spot & Margin Trading ticked; untick futures and every other permission.",
+    },
+    ipRestricted: {
+      short: "no IP limit",
+      fix: "On Binance, API Management: choose Restrict access to trusted IPs only and add your server's IP address.",
+    },
+  });
+
+  function credentialFix(key, property) {
+    return property?.state === "verified" && property.compliant === false ? (CREDENTIAL_FIXES[key]?.fix ?? null) : null;
+  }
+
+  /** The unsafe checks, by short name, for the health strip. Only VERIFIED
+   *  unsafe counts: what could not be checked is neither alarm nor green. */
+  function credentialAlarms(payload, mode) {
+    const properties = payload?.properties ?? {};
+    // A paper (shadow) instance runs on a read-only key by design, which the
+    // spot-only check reads as "not spot only". That is the correct setup
+    // there, not an alarm; the card still shows the result.
+    const paper = /^SHADOW/.test(String(mode ?? ""));
+    return Object.keys(CREDENTIAL_FIXES)
+      .filter((key) => !(paper && key === "spotOnly"))
+      .filter((key) => properties[key]?.state === "verified" && properties[key]?.compliant === false)
+      .map((key) => CREDENTIAL_FIXES[key].short);
   }
 
   root.SisyphusUiLogic = Object.freeze({
     LOG_PAGE_CAP,
     configValueState,
+    credentialAlarms,
+    credentialFix,
     credentialRowPresentation,
     drawdownSpan,
     duration,

@@ -1385,9 +1385,8 @@ body {
 
 .config-read-list dt,
 .credential-list dt {
-  font-size: 0.8rem;
-  color: var(--text-faint);
-  font-family: var(--mono);
+  font-size: 0.86rem;
+  color: var(--text-dim);
 }
 
 .config-read-list dd,
@@ -1634,11 +1633,17 @@ body {
   .config-panel {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-rows: auto auto 1fr auto;
     grid-template-areas:
       "intro intro intro intro intro intro"
       "settings settings settings settings readonly readonly"
+      "settings settings settings settings keys keys"
       "candidates candidates sizing sizing report report";
     align-items: start;
+  }
+
+  .config-keys-card {
+    grid-area: keys;
   }
 
   .tools-intro {
@@ -1919,4 +1924,17 @@ body {
 
 .chart-tag-sell {
   color: var(--sell);
+}
+
+/* Key safety rows stack in the narrow Settings column. */
+.config-keys-card .credential-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.config-keys-card .notice {
+  margin-top: 0.4rem;
+}
+
+.credential-fix {
+  margin: 0;
 }

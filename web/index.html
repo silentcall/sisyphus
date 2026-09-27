@@ -102,7 +102,6 @@
       <nav class="primary-nav" aria-label="Control plane">
         <a id="nav-overview" class="nav-item" href="#/overview">Bot</a>
         <a id="nav-config" class="nav-item" href="#/config">Settings</a>
-        <a id="nav-credentials" class="nav-item" href="#/credentials">Credentials</a>
         <a id="nav-logs" class="nav-item" href="#/logs">Logs</a>
         <!-- Sibling instances (Amendment 2026-09-15). Each is its own process,
            its own ledger and its own login; these are plain links, and their
@@ -457,6 +456,49 @@
           <dl id="readonly-config" class="config-read-list"></dl>
           </details>
         </section>
+        <!-- Amendment 2026-08-14 key check, placed here by 2026-09-27d. Read-only
+             over a persisted snapshot: it never shows or accepts key material,
+             never causes an exchange call, and never gates trading. -->
+        <section class="card config-keys-card" aria-labelledby="credentials-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <h2 id="credentials-title" class="section-title">Exchange key safety</h2>
+            </div>
+            <p id="credentials-age" class="section-meta">snapshot unknown</p>
+          </div>
+          <dl class="credential-list">
+            <div>
+              <dt>Withdrawals turned off</dt>
+              <dd id="credential-withdrawals" class="credential-state credential-state-unknown">
+                Unknown: not checked yet
+              </dd>
+              <dd class="credential-fix"><p id="credential-withdrawals-fix" class="notice notice-alarm" role="status" hidden></p></dd>
+            </div>
+            <div>
+              <dt>Spot trading only</dt>
+              <dd id="credential-spot" class="credential-state credential-state-unknown">Unknown: not checked yet</dd>
+              <dd class="credential-fix"><p id="credential-spot-fix" class="notice notice-alarm" role="status" hidden></p></dd>
+            </div>
+            <div>
+              <dt>Works only from your server's IP</dt>
+              <dd id="credential-ip" class="credential-state credential-state-unknown">Unknown: not checked yet</dd>
+              <dd class="credential-fix"><p id="credential-ip-fix" class="notice notice-alarm" role="status" hidden></p></dd>
+            </div>
+          </dl>
+          <div class="control-row">
+            <p id="credentials-source" class="credential-source">.env, mode unknown</p>
+            <details class="info">
+              <summary aria-label="Where these results come from">ⓘ</summary>
+              <p id="credentials-note">
+                The bot asks Binance what its key may do, every few hours, and shows the last answer. These results
+                describe the key this process last checked in the displayed mode (named by its .env file, never the
+                key itself); the panel cannot detect a same-mode key rotation before the next exchange check. It
+                never receives a key, tests a supplied key, or changes exchange permissions. Unsupported and stale
+                results are not safe results.
+              </p>
+            </details>
+          </div>
+        </section>
         <section class="card tool-card candidates-card" aria-labelledby="candidates-title">
           <div class="card-head">
             <div class="card-heading">
@@ -542,44 +584,6 @@
             </button>
           </div>
           <pre id="report" class="report" hidden></pre>
-        </section>
-      </section>
-
-      <section id="credentials-panel" class="route-panel" aria-labelledby="credentials-title" hidden>
-        <section class="card" aria-describedby="credentials-note">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">What the exchange says this key may do</p>
-              <h1 id="credentials-title" class="section-title">Credentials</h1>
-            </div>
-            <p id="credentials-age" class="section-meta">snapshot unknown</p>
-          </div>
-          <p id="credentials-source" class="credential-source">.env, mode unknown</p>
-          <dl class="credential-list">
-            <div>
-              <dt>Withdrawals disabled</dt>
-              <dd id="credential-withdrawals" class="credential-state credential-state-unknown">
-                Unknown — no persisted snapshot
-              </dd>
-            </div>
-            <div>
-              <dt>Spot only</dt>
-              <dd id="credential-spot" class="credential-state credential-state-unknown">
-                Unknown — no persisted snapshot
-              </dd>
-            </div>
-            <div>
-              <dt>IP restricted</dt>
-              <dd id="credential-ip" class="credential-state credential-state-unknown">
-                Unknown — no persisted snapshot
-              </dd>
-            </div>
-          </dl>
-          <p id="credentials-note" class="control-note">
-            These results describe the key this process last checked in the displayed mode; the panel cannot
-            detect a same-mode key rotation before the next exchange check. It never receives a key, tests a
-            supplied key, or changes exchange permissions. Unsupported and stale results are not safe results.
-          </p>
         </section>
       </section>
 

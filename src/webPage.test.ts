@@ -197,26 +197,49 @@ test("load older exposes and disables a no-older-events terminal state", () => {
 test("acceptance 9: navigation is keyboard-operable and hidden panels leave the tab order", () => {
   const overview = html.indexOf('id="nav-overview"');
   const config = html.indexOf('id="nav-config"');
-  const credentials = html.indexOf('id="nav-credentials"');
   const logs = html.indexOf('id="nav-logs"');
-  assert.ok(
-    overview >= 0 && overview < config && config < credentials && credentials < logs,
-    "links are in DOM navigation order",
-  );
+  assert.ok(overview >= 0 && overview < config && config < logs, "links are in DOM navigation order");
+  assert.ok(!html.includes('id="nav-credentials"'), "Amendment 2026-09-27d: no Credentials tab");
   assert.match(html, /<a id="nav-overview"[^>]*href="#\/overview"/);
   assert.match(html, /id="config-panel"[^>]*hidden/);
-  assert.match(html, /id="credentials-panel"[^>]*hidden/);
   assert.match(html, /id="logs-panel"[^>]*hidden/);
   assert.match(jsCode, /setAttribute\("aria-current", "page"\)/);
   assert.match(css, /:focus-visible/);
   assert.match(css, /\[hidden\][\s\S]*?display: none !important/);
 });
 
-test("credentials route is closed-set and is fetched only while that panel is visible", () => {
-  assert.equal(browserLogic().resolveRoute("#/credentials"), "credentials");
-  assert.match(html, /id="nav-credentials"[^>]*href="#\/credentials"/);
-  assert.match(jsCode, /route === "credentials"[\s\S]*?api\("\/api\/credentials"\)/);
-  assert.ok(!jsCode.includes('api("/api/credentials")') || jsCode.includes('route === "credentials"'));
+test("Amendment 2026-09-27d: the key check lives in Settings; its snapshot is read at most once a minute", () => {
+  assert.equal(browserLogic().resolveRoute("#/credentials"), "config", "an old bookmark lands on Settings");
+  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
+  assert.match(settingsPage, /<h2 id="credentials-title" class="section-title">Exchange key safety<\/h2>/);
+  assert.equal((jsCode.match(/api\("\/api\/credentials"\)/g) ?? []).length, 1, "one fetch site");
+  const refresh = jsCode.slice(jsCode.indexOf("async function refreshCredentials"));
+  assert.match(refresh.slice(0, refresh.indexOf("\n}")), /if \(Date\.now\(\) - credentialsFetchedAt < CREDENTIALS_REFRESH_MS\) return;/);
+  assert.match(jsCode, /const CREDENTIALS_REFRESH_MS = 60_000;/);
+});
+
+test("Amendment 2026-09-27d: only a key VERIFIED unsafe raises the health alarm, and it says what to change", () => {
+  const raw = browserLogic() as unknown as {
+    credentialAlarms: (p: unknown, mode?: string) => string[];
+    credentialFix: (k: string, p: unknown) => string | null;
+    healthItems: (s: unknown, a: number, p: number, k?: string[]) => { label: string; value: string; tone: string }[];
+  };
+  const bad = { state: "verified", compliant: false };
+  const payload = { properties: { withdrawalsDisabled: bad, spotOnly: { state: "unsupported", compliant: null }, ipRestricted: bad } };
+  assert.deepEqual([...raw.credentialAlarms(payload)], ["withdrawals ON", "no IP limit"]);
+  for (const state of ["unsupported", "unknown", "stale", "failed"]) {
+    assert.deepEqual([...raw.credentialAlarms({ properties: { withdrawalsDisabled: { state, compliant: null } } })], [], `${state} raises nothing`);
+  }
+  assert.match(raw.credentialFix("withdrawalsDisabled", bad)!, /untick Enable Withdrawals/);
+  assert.equal(raw.credentialFix("withdrawalsDisabled", { state: "verified", compliant: true }), null);
+  const first = raw.healthItems({ gate: { green: true } }, 1000, 5000, ["withdrawals ON"])[0]!;
+  assert.deepEqual({ ...first }, { label: "Exchange key", value: "withdrawals ON", tone: "alarm" });
+  assert.equal(raw.healthItems({ gate: { green: true } }, 1000, 5000, [])[0]!.label, "Data", "nothing added when all is well");
+  assert.match(jsCode, /healthItems\(lastStatus, age, POLL_MS, credentialAlarms\(lastCredentials, lastStatus\.mode\)\)/);
+  // Paper runs on a read-only key by design: spot-only is not its alarm; withdrawals still is.
+  const both = { properties: { withdrawalsDisabled: bad, spotOnly: bad } };
+  assert.deepEqual([...raw.credentialAlarms(both, "SHADOW")], ["withdrawals ON"]);
+  assert.deepEqual([...raw.credentialAlarms(both, "LIVE")], ["withdrawals ON", "not spot only"]);
 });
 
 test("acceptance 2 UI: unsupported is distinct and is never rendered as verified or safe", () => {
@@ -244,9 +267,9 @@ test("acceptance 5 UI: stale is visually distinct and includes the snapshot age"
   assert.match(css, /\.credential-state-stale/);
 });
 
-test("the credentials panel is read-only and contains no key-material input", () => {
-  const start = html.indexOf('id="credentials-panel"');
-  const end = html.indexOf('id="logs-panel"');
+test("the key-safety card is read-only and contains no key-material input", () => {
+  const start = html.indexOf('<section class="card config-keys-card"');
+  const end = html.indexOf("</section>", start);
   const panel = html.slice(start, end);
   assert.ok(start >= 0 && end > start);
   assert.ok(!/<input\b/i.test(panel));
@@ -593,7 +616,7 @@ test("Amendment 2026-09-27c: grid settings live on the Settings page, and act on
   const start = html.indexOf('id="overview-panel"');
   const end = html.indexOf('id="config-panel"');
   const bot = html.slice(start, end);
-  const settingsPage = html.slice(end, html.indexOf('id="credentials-panel"'));
+  const settingsPage = html.slice(end, html.indexOf('id="logs-panel"'));
   assert.ok(start >= 0 && end > start, "the Bot panel is bounded before the Settings panel");
   assert.ok(!bot.includes('id="config-full-form"'), "no settings form on the Bot page");
   assert.match(settingsPage, /id="config-full-form"/);
@@ -637,7 +660,7 @@ test("Config panel fields are validated against config.ts's own rules, no strict
 
 test("Amendment 2026-09-27c: the Bot page holds the market, the grid and the engine; the rest lives in Settings", () => {
   const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
-  const tools = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  const tools = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
 
   for (const id of ["candidates", "sizing-form", "report-toggle"]) {
     assert.ok(!bot.includes(`id="${id}"`), `${id} is a research tool and stays off the Bot page`);
@@ -685,7 +708,7 @@ test("2026-09-17: the settings preview uses the engine's own geometry and a fee 
 });
 
 test("the screening button is a control, not a link that scans on render", () => {
-  const config = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  const config = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
   assert.match(config, /<button id="screen"[^>]*type="button"/);
   assert.match(jsCode, /api\("\/api\/control\/screen", \{ method: "POST"/);
   // api() encodes the body; a pre-encoded string arrives as a JSON string and
@@ -1317,7 +1340,7 @@ test("review: prices keep their precision below $1, in the Orders tab and the gr
 
 
 test("24.3b: Apply this range now sends the typed range through the plan confirmation, gated like the lifecycle actions", () => {
-  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
   assert.match(settingsPage, /<button id="apply-range"[^>]*type="button"[^>]*disabled/, "starts disabled until the typed range differs");
   assert.match(jsCode, /control\("rotate", \{ kind: "rerange", lowerBound, upperBound \}\)/);
   assert.match(jsCode, /button\.disabled = !lastSettled \|\| !differs/, "no range change during a transition or with nothing to change");
@@ -1328,7 +1351,7 @@ test("24.3b: Apply this range now sends the typed range through the plan confirm
 
 test("24.3c: Save and restart is the primary settings action; Restart itself lives in the Engine card", () => {
   const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
-  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
   const settings = settingsPage.slice(settingsPage.indexOf('class="card controls config-settings-card"'));
   const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
   assert.match(settings, /<button id="apply-settings" class="button button-primary"[^>]*>Save and restart</);
@@ -1586,7 +1609,7 @@ test("Amendment 2026-09-27c: Bot setup says each setting in words, and the fee f
   assert.equal(by["maxRotationsPer30d"]!.value, "never");
   assert.equal(by["autopilotEnabled"]!.value, "off (saved as on, applies at the next restart)");
   assert.ok(!("someInternalKnob" in by), "only operator-facing settings; the rest stay in All settings");
-  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
   assert.match(settingsPage, /<details class="all-settings">[\s\S]*?id="refused-config"[\s\S]*?id="readonly-config"[\s\S]*?<\/details>/);
   assert.match(settingsPage, /<h1 id="config-title" class="section-title">Settings<\/h1>/);
   assert.ok(!settingsPage.includes("card-eyebrow"), "no caption lines in Settings");

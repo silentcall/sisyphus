@@ -21,6 +21,8 @@ const {
   LOG_PAGE_CAP,
   backtestPresentation,
   configValueState,
+  credentialAlarms,
+  credentialFix,
   credentialRowPresentation,
   describeEvent,
   drawdownSpan,
@@ -90,7 +92,6 @@ function notice(node, message) {
 const ROUTES = Object.freeze({
   overview: { panelId: "overview-panel", navId: "nav-overview" },
   config: { panelId: "config-panel", navId: "nav-config" },
-  credentials: { panelId: "credentials-panel", navId: "nav-credentials" },
   logs: { panelId: "logs-panel", navId: "nav-logs" },
 });
 let activeRoute = resolveRoute(location.hash);
@@ -100,7 +101,7 @@ function applyRoute() {
   const next = resolveRoute(location.hash);
   activeRoute = next;
   routeVersion += 1;
-  for (const name of ["overview", "config", "credentials", "logs"]) {
+  for (const name of ["overview", "config", "logs"]) {
     const route = ROUTES[name];
     const selected = name === next;
     show($(route.panelId), selected);
@@ -631,7 +632,7 @@ function renderHealth() {
   if (!list || !lastStatus) return;
   clear(list);
   const age = lastBeatAt > 0 ? Date.now() - lastBeatAt : NaN;
-  for (const item of healthItems(lastStatus, age, POLL_MS)) {
+  for (const item of healthItems(lastStatus, age, POLL_MS, credentialAlarms(lastCredentials, lastStatus.mode))) {
     const chip = el("li", `health-item health-${item.tone}`);
     chip.appendChild(el("span", "health-label", item.label));
     chip.appendChild(el("span", "health-value", item.value));
@@ -1284,7 +1285,25 @@ function renderCredentials(payload) {
     const node = $(`credential-${id}`);
     node.textContent = shown.text;
     node.className = `credential-state credential-state-${shown.tone}`;
+    notice($(`credential-${id}-fix`), credentialFix(key, properties[key]));
   }
+}
+
+// Amendment 2026-09-27d: the key check's persisted snapshot, read at most once
+// a minute on any page, so an unsafe key reaches the Bot page's health strip.
+// The server answers from its snapshot; this never causes an exchange call.
+const CREDENTIALS_REFRESH_MS = 60_000;
+let lastCredentials = null;
+let credentialsFetchedAt = 0;
+
+async function refreshCredentials() {
+  if (Date.now() - credentialsFetchedAt < CREDENTIALS_REFRESH_MS) return;
+  credentialsFetchedAt = Date.now();
+  const res = await api("/api/credentials");
+  if (res.status !== 200) return;
+  lastCredentials = res.body;
+  renderCredentials(res.body);
+  renderHealth();
 }
 
 // ---- bounded event history -------------------------------------------------
@@ -1412,6 +1431,8 @@ async function refresh() {
     }
     renderStatus(status.body);
     beat();
+    await refreshCredentials();
+    if (seq !== pollSeq) return;
     const route = activeRoute;
     const version = routeVersion;
     if (route !== "overview") {
@@ -1458,10 +1479,6 @@ async function refresh() {
       const candidates = await api("/api/candidates");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "config") return;
       if (candidates.status === 200) renderCandidates(candidates.body);
-    } else if (route === "credentials") {
-      const credentials = await api("/api/credentials");
-      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "credentials") return;
-      if (credentials.status === 200) renderCredentials(credentials.body);
     } else if (route === "logs") {
       const older = olderRequested;
       olderRequested = false;
