@@ -1991,3 +1991,27 @@ no second alert; a different reason does.
 
 67. A: alerts before any refusing startup check; a refusal alert deduplicated per reason for 6 hours across restarts.
 68. B: ledger opened before step 4; an existing grid starts out of range with buys paused before arming (or halts, in hard-halt mode); fresh grids still refuse.
+
+## Amendment 2026-09-27 — Bot page tidy (amends 23.4–23.7 and 24.1 placement; no behaviour change)
+
+The operator, from the first look at the rebuilt canary: the grid "floats" (the
+ladder was `position: sticky` beside a settings column three times its
+height) and the page is too wordy. Compared with Pionex, Binance and Bitsgap,
+which put little prose on a running bot and keep history behind tabs. The
+operator kept the 2026-09-17 side-by-side layout (grid beside its settings)
+rather than a chart-first page.
+
+- Desktop: the Grid card with the Engine card under it on the left, Grid
+  settings on the right, then one full-width tabbed card. Nothing is sticky.
+- The tabs: Orders, Cycles, Fills, Days, Performance, Log. Performance holds
+  the Result figures, Equity (with its Section 22 figures and disclaimer,
+  unchanged) and Price and grid. Every number stays; only where it sits moves.
+  The headline stays Total PnL (23.1); no APR, no projection.
+- Prose: no caption line above card titles, no numbered how-to. Notes that
+  state a limit the operator must know (what stop does to orders, that selling
+  at stop is not offered, what Restart and Re-range do) sit behind an ⓘ
+  toggle beside the control, closed by default. The backtest caveat and the
+  Section 22 disclaimer still show with their numbers.
+- Nothing about any control, confirmation, endpoint or order path changes.
+
+Build order: 69. Bot page tidy (this amendment).

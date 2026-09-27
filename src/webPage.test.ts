@@ -312,7 +312,6 @@ test("the Config panel sends only fields the operator filled in", () => {
     /baseline\?\.has\(name\).*baseline\.get\(name\) === value/,
     "unchanged staged values are omitted",
   );
-  assert.match(form, /Blank\s+fields stay unchanged/);
 });
 
 // ---- accessibility and responsiveness floor ----
@@ -362,7 +361,7 @@ test("the layout is responsive and respects reduced motion", () => {
   assert.match(css, /@media \(min-width: 64rem\) and \(min-height: 42rem\)/);
   assert.match(css, /grid-area: ladder/);
   assert.match(css, /grid-area: streams/);
-  for (const area of ["result", "fills", "log", "controls", "candidates", "sizing", "report"]) {
+  for (const area of ["settings", "controls", "candidates", "sizing", "report"]) {
     assert.match(css, new RegExp(`grid-area: ${area}`), `${area} has an explicit desktop area`);
   }
   assert.match(css, /\.rows \{[\s\S]*?max-height: 16rem;[\s\S]*?overflow-y: auto/);
@@ -598,7 +597,6 @@ test("2026-09-17: grid settings sit beside the grid on the Bot page, and act onl
   assert.ok(bot.indexOf('id="ladder"') < bot.indexOf('id="config-full-form"'), "settings follow the grid");
   assert.match(bot, /id="config-full-submit"/);
   assert.match(bot, /id="grid-preview"/, "the effect of the settings is shown before saving");
-  assert.match(bot, /you never place orders by hand|places and replaces every order itself/i);
   // Staging goes through control("config"), i.e. the server's confirmation.
   assert.match(jsCode, /await control\("config", payload\)/);
   // The Bot page reads config, or the settings would render empty there.
@@ -798,7 +796,7 @@ test("23.6: a withheld ratio prints its refusal, a printed one carries n, and th
   assert.match(String(view["headToHead"]), /bot -2\.50 points vs buy and hold\. Doing nothing paid better\./);
   assert.match(String(view["maxDrawdown"]), /not recovered/);
   // The DOM: the disclaimer element sits inside the equity card with the ratio list.
-  const card = html.match(/<section class="card equity-card"[\s\S]*?<\/section>/)?.[0] ?? "";
+  const card = html.match(/<section class="perf-block equity-card"[\s\S]*?<\/section>/)?.[0] ?? "";
   assert.match(card, /id="equity-figures"/);
   assert.match(card, /id="equity-disclaimer"/);
   assert.match(jsCode, /\$\("equity-disclaimer"\)\.textContent = view\.disclaimer/);
@@ -886,8 +884,10 @@ test("23.4: charts are built with the SVG namespace constructor and no markup si
   assert.ok(!jsCode.includes("innerHTML"));
   assert.match(html, /id="equity-chart"[^>]*role="img"[^>]*aria-labelledby="equity-summary"/);
   assert.match(html, /id="price-chart"[^>]*role="img"[^>]*aria-labelledby="price-summary"/);
-  for (const area of ["equity", "price", "days"]) {
-    assert.match(css, new RegExp(`grid-area: ${area}`), `${area} has an explicit desktop area`);
+  // Amendment 2026-09-27: the charts and the day table live in Activity tabs.
+  for (const [panel, id] of [["performance", "equity-chart"], ["performance", "price-chart"], ["days", "days-body"]]) {
+    const body = html.slice(html.indexOf(`id="panel-${panel}"`));
+    assert.ok(body.indexOf(`id="${id}"`) > 0 && body.indexOf(`id="${id}"`) < body.indexOf('id="panel-log"'), `${id} in ${panel}`);
   }
   assert.match(html, /id="days-body"/);
   assert.match(jsCode, /setAttribute\("scope", "row"\)/, "day cells are row headers");
@@ -946,11 +946,8 @@ test("2026-09-15 reshape: the masthead carries total PnL beside the price, and n
   assert.doesNotMatch(css, /text-transform:\s*uppercase/, "no uppercase labels anywhere");
   assert.doesNotMatch(code(logic), /·/, "no middle-dot joins in presentation strings");
   assert.doesNotMatch(jsCode, /·/, "no middle-dot joins in rendered strings");
-  assert.match(
-    css,
-    /\.ladder-panel \{[\s\S]*?position: sticky/,
-    "the ladder is a fixed instrument on wide screens",
-  );
+  // Amendment 2026-09-27: a pinned ladder beside a taller column read as floating.
+  assert.doesNotMatch(css, /position: sticky/, "nothing on the page is sticky");
   assert.match(css, /--radius-panel: 14px/);
 });
 
@@ -1425,4 +1422,28 @@ test("24.2 review: a backtest running before a reload is picked up again, and po
   assert.match(fn("renderBacktest"), /if \(view\.running\) startBacktestPolling\(\);\s*else stopBacktestPolling\(\);/);
   assert.match(fn("toGate"), /stopBacktestPolling\(\);/);
   assert.match(fn("pollBacktest"), /res\.status === 401\) stopBacktestPolling\(\)/);
+});
+
+test("Amendment 2026-09-27: Bot page tidy: tabs hold the history, notes sit behind an info toggle", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  assert.match(jsCode, /const ACTIVITY_TABS = \["orders", "cycles", "fills", "days", "performance", "log"\];/);
+  for (const tab of ["orders", "cycles", "fills", "days", "performance", "log"]) {
+    assert.match(bot, new RegExp(`id="tab-${tab}"[^>]*aria-controls="panel-${tab}"`));
+    assert.match(bot, new RegExp(`id="panel-${tab}"[^>]*role="tabpanel"`));
+  }
+  assert.ok(!bot.includes("card-eyebrow"), "no caption line above Bot page card titles");
+  assert.ok(!bot.includes("how-it-works"), "no numbered how-to");
+  // The notes an operator must be able to read are one tap away, closed.
+  const infos = bot.match(/<details class="info">[\s\S]*?<\/details>/g) ?? [];
+  assert.ok(infos.length >= 3);
+  for (const info of infos) assert.match(info, /<summary aria-label="[^"]+">ⓘ<\/summary>/, "each toggle is labelled");
+  assert.ok(infos.some((i) => /Re-range cancels the resting\s+orders/.test(i)));
+  assert.ok(infos.some((i) => /id="geometry-restart-summary"/.test(i)));
+  // The desktop grid: grid then engine on the left, settings on the right, tabs below.
+  assert.match(css, /"ladder ladder ladder ladder ladder settings[^"]*"\s*"controls controls controls controls controls settings[^"]*"\s*"streams/);
+  // The geometry refusal is shown only while a geometry box differs.
+  const gate = jsCode.slice(jsCode.indexOf("function applyGeometryRefusal"));
+  const suggest = jsCode.slice(jsCode.indexOf('$("suggest-range").addEventListener'));
+  assert.match(suggest.slice(0, suggest.indexOf("\n});")), /applyGeometryRefusal\(\);/, "a filled range is an edit too");
+  assert.match(gate.slice(0, gate.indexOf("\n}")), /\["lowerBound", "upperBound", "numGrids"\]\.some\([\s\S]*?notice\(\$\("geometry-refusal"\), editing \? geometryRefusal : null\)/);
 });

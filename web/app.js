@@ -560,7 +560,7 @@ function renderHealth() {
 }
 
 // Activity tabs: one panel at a time, arrow keys move between tabs.
-const ACTIVITY_TABS = ["orders", "cycles", "fills", "log"];
+const ACTIVITY_TABS = ["orders", "cycles", "fills", "days", "performance", "log"];
 function selectActivityTab(name, focus) {
   for (const tab of ACTIVITY_TABS) {
     const on = tab === name;
@@ -1079,8 +1079,8 @@ function renderConfig(payload) {
   pendingOtherSaved = (Array.isArray(payload.staged?.differentKeys) ? payload.staged.differentKeys : []).filter(
     (key) => key !== "lowerBound" && key !== "upperBound" && Object.hasOwn(CONFIG_STATE_IDS, key),
   );
-  notice($("geometry-refusal"), payload.geometry?.refusal ? payload.geometry.refusal : null);
-  $("geometry-refusal").className = "notice notice-warn";
+  geometryRefusal = payload.geometry?.refusal ? payload.geometry.refusal : null;
+  applyGeometryRefusal();
   $("geometry-restart-summary").textContent = payload.geometry?.restartSummary ?? "";
   renderGridPreview();
   applyRestartGate();
@@ -1472,7 +1472,22 @@ $("config-full-form").addEventListener("input", (e) => {
   if (e.target && e.target.name) configFullTouched.add(e.target.name);
   renderGridPreview();
   applyRestartGate();
+  applyGeometryRefusal();
 });
+
+// The server's reason a grid-geometry change cannot be saved right now (sells
+// still resting). It is true whenever sells rest, so it is shown only once a
+// geometry box differs from the saved value: a warning about a change nobody
+// is making is noise (Amendment 2026-09-27).
+let geometryRefusal = null;
+function applyGeometryRefusal() {
+  const form = $("config-full-form");
+  const editing = ["lowerBound", "upperBound", "numGrids"].some(
+    (name) => String(form.elements[name]?.value ?? "").trim() !== String(configFullLoaded[name] ?? "").trim(),
+  );
+  notice($("geometry-refusal"), editing ? geometryRefusal : null);
+  $("geometry-refusal").className = "notice notice-warn";
+}
 
 // ---- 24.2: backtest the typed settings -----------------------------------------
 // Starts a background job on a worker thread (the server never awaits it), then
@@ -1567,6 +1582,7 @@ $("suggest-range").addEventListener("click", async () => {
   note.className = "control-note";
   renderGridPreview();
   applyRestartGate();
+  applyGeometryRefusal(); // a filled range is a geometry edit, though no input event fired
 });
 
 $("config-full-form").addEventListener("submit", async (e) => {

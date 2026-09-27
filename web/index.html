@@ -116,7 +116,6 @@
         <section class="card ladder-panel" aria-labelledby="ladder-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Where the market sits on the grid</p>
               <h2 id="ladder-title" class="section-title">Grid</h2>
             </div>
             <p id="ladder-bounds" class="section-meta"></p>
@@ -152,22 +151,12 @@
         <section class="card controls config-settings-card" aria-labelledby="settings-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Change the grid here. The bot places and replaces every order itself.</p>
               <h2 id="settings-title" class="section-title">Grid settings</h2>
             </div>
             <p id="config-snapshot-age" class="section-meta"></p>
           </div>
-          <ol class="how-it-works">
-            <li>Set the price range, the number of grids and the amount per order.</li>
-            <li>Check what these settings mean below, and backtest them if you like.</li>
-            <li>Save and restart. The bot then places the buy orders below the price by itself.</li>
-          </ol>
           <p id="staged-banner" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
           <form id="config-full-form" class="config">
-            <p class="control-note">
-              Each box shows the saved value, and beneath it whether that is what the bot is running. Blank
-              fields stay unchanged.
-            </p>
             <div class="control-row suggest-row">
               <button id="suggest-range" class="button button-quiet" type="button">Use suggested range</button>
               <p id="suggest-note" class="control-note" role="status" hidden></p>
@@ -236,117 +225,53 @@
               <button id="apply-settings" class="button button-primary" type="button">Save and restart</button>
               <button id="config-full-submit" class="button button-quiet" type="submit">Save only</button>
               <button id="apply-range" class="button" type="button" disabled>Apply this range now</button>
+              <details class="info">
+                <summary aria-label="What a restart does to the orders">ⓘ</summary>
+                <p id="geometry-restart-summary"></p>
+              </details>
             </div>
             <p id="apply-range-note" class="control-note" hidden></p>
             <p id="restart-note" class="notice notice-warn" role="status" hidden></p>
-            <p id="geometry-restart-summary" class="control-note"></p>
           </form>
         </section>
 
         <section class="card controls overview-controls" aria-labelledby="controls-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">Every action here shows its plan and confirms on the server</p>
               <h2 id="controls-title" class="section-title">Engine</h2>
             </div>
           </div>
           <div class="control-row">
             <button id="restart" class="button" type="button">Restart</button>
             <button id="rerange" class="button" type="button">Re-range to the latest scan</button>
+            <details class="info">
+              <summary aria-label="What Restart and Re-range do">ⓘ</summary>
+              <p>
+                Restart runs whatever is saved and leaves resting orders in place. Re-range cancels the resting
+                orders and restarts on the range the latest scan derived; held coin is kept, not sold. Both show
+                exactly what they will do before you confirm.
+              </p>
+            </details>
           </div>
           <!-- 24.3d: stopping is a choice about the orders, as grid products ask it. -->
           <fieldset class="stop-choice">
-            <legend>Stop the bot, and choose what happens to the orders</legend>
+            <legend>Stop</legend>
             <div class="control-row">
               <button id="stop" class="button" type="button">Stop, leave orders resting</button>
               <button id="stop-cancel" class="button button-alarm" type="button">Cancel all orders and halt</button>
+              <details class="info">
+                <summary aria-label="What each stop does to the orders">ⓘ</summary>
+                <p>
+                  Leaving orders resting means fills keep happening while the bot is down, and their paired sells
+                  are placed when it starts again. Cancelling halts the bot and keeps whatever coin it holds;
+                  restart to resume. Selling held coin at stop is not offered yet.
+                </p>
+              </details>
             </div>
-            <p class="control-note">
-              Leaving orders resting means fills keep happening while the bot is down, and their paired sells are
-              placed when it starts again. Cancelling halts the bot and keeps whatever coin it holds; restart to
-              resume. Selling held coin at stop is not offered yet.
-            </p>
           </fieldset>
           <p id="rerange-note" class="notice notice-warn" role="status" hidden></p>
-          <p class="control-note">
-            Restart runs whatever is saved and leaves resting orders in place. Re-range cancels the resting orders
-            and restarts on the range the latest scan derived; held coin is kept, not sold. You see exactly what
-            each will do before you confirm.
-          </p>
         </section>
 
-
-        <section class="card figures" aria-labelledby="figures-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">Since this run started</p>
-              <h2 id="figures-title" class="section-title">Result</h2>
-            </div>
-          </div>
-          <dl id="figures" class="figure-list"></dl>
-          <p id="figures-note" class="section-meta figures-note" hidden></p>
-        </section>
-
-        <!-- Section 23: decision data. Every number here is a MEASURED result
-           read from a persisted snapshot the heartbeat built; nothing is
-           projected, annualized, or computed on request. -->
-        <section class="card equity-card" aria-labelledby="equity-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">
-                Equity is realized PnL plus the mark on what is held. Realized alone would hide the drawdown.
-              </p>
-              <h2 id="equity-title" class="section-title">Equity</h2>
-            </div>
-            <p id="equity-meta" class="section-meta"></p>
-          </div>
-          <div id="equity-chart" class="chart" role="img" aria-labelledby="equity-summary"></div>
-          <p id="equity-summary" class="chart-summary"></p>
-          <dl id="equity-figures" class="kv-list"></dl>
-          <p id="equity-disclaimer" class="disclaimer"></p>
-        </section>
-
-        <section class="card price-card" aria-labelledby="price-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">Each day's close, with every grid level drawn across it</p>
-              <h2 id="price-title" class="section-title">Price and grid</h2>
-            </div>
-            <p id="price-meta" class="section-meta"></p>
-          </div>
-          <div id="price-chart" class="chart" role="img" aria-labelledby="price-summary"></div>
-          <p id="price-summary" class="chart-summary"></p>
-        </section>
-
-        <section class="card days-card" aria-labelledby="days-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <p class="card-eyebrow">One row per day from the bot's own ledger, newest first</p>
-              <h2 id="days-title" class="section-title">Days</h2>
-            </div>
-          </div>
-          <div class="table-scroll">
-            <table id="days-table" class="days-table">
-              <thead>
-                <tr>
-                  <th scope="col">Day</th>
-                  <th scope="col">Cycles</th>
-                  <th scope="col">Net</th>
-                  <th scope="col">Capture</th>
-                  <th scope="col">Offered</th>
-                  <th scope="col">Out of range</th>
-                  <th scope="col">Gate red</th>
-                  <th scope="col">EOD mark</th>
-                  <th scope="col">Close</th>
-                </tr>
-              </thead>
-              <tbody id="days-body"></tbody>
-            </table>
-          </div>
-          <p id="days-empty" class="empty">
-            No days recorded yet. The bot writes a row from the candles it observes.
-          </p>
-        </section>
 
         <!-- Candidates: the latest PERSISTED scan, never a fresh one. Read-only;
            nothing here places, cancels or rotates anything. -->
@@ -364,7 +289,6 @@
         <section class="card stream-pair activity-card" aria-labelledby="activity-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">What the bot is doing, newest first</p>
               <h2 id="activity-title" class="section-title">Activity</h2>
             </div>
           </div>
@@ -375,6 +299,10 @@
               aria-controls="panel-cycles" tabindex="-1">Cycles</button>
             <button id="tab-fills" class="activity-tab" role="tab" type="button" aria-selected="false"
               aria-controls="panel-fills" tabindex="-1">Fills</button>
+            <button id="tab-days" class="activity-tab" role="tab" type="button" aria-selected="false"
+              aria-controls="panel-days" tabindex="-1">Days</button>
+            <button id="tab-performance" class="activity-tab" role="tab" type="button" aria-selected="false"
+              aria-controls="panel-performance" tabindex="-1">Performance</button>
             <button id="tab-log" class="activity-tab" role="tab" type="button" aria-selected="false"
               aria-controls="panel-log" tabindex="-1">Log</button>
           </div>
@@ -393,6 +321,59 @@
             <h3 id="fills-title" class="visually-hidden">Fills</h3>
             <ol id="fills" class="rows"></ol>
             <p id="fills-empty" class="empty">No fills yet. Buys fill as the price comes down to them.</p>
+          </div>
+
+          <div id="panel-days" class="activity-panel" role="tabpanel" aria-labelledby="tab-days" hidden>
+            <h3 id="days-title" class="visually-hidden">Days</h3>
+            <div class="table-scroll">
+              <table id="days-table" class="days-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Day</th>
+                    <th scope="col">Cycles</th>
+                    <th scope="col">Net</th>
+                    <th scope="col">Capture</th>
+                    <th scope="col">Offered</th>
+                    <th scope="col">Out of range</th>
+                    <th scope="col">Gate red</th>
+                    <th scope="col">EOD mark</th>
+                    <th scope="col">Close</th>
+                  </tr>
+                </thead>
+                <tbody id="days-body"></tbody>
+              </table>
+            </div>
+            <p id="days-empty" class="empty">No days recorded yet.</p>
+          </div>
+
+          <!-- Section 23: every number here is a MEASURED result read from a
+             persisted snapshot the heartbeat built; nothing is projected,
+             annualized, or computed on request. -->
+          <div id="panel-performance" class="activity-panel performance-panel" role="tabpanel"
+            aria-labelledby="tab-performance" hidden>
+            <section class="perf-block figures" aria-labelledby="figures-title">
+              <h3 id="figures-title" class="perf-title">Result</h3>
+              <dl id="figures" class="figure-list"></dl>
+              <p id="figures-note" class="section-meta figures-note" hidden></p>
+            </section>
+            <section class="perf-block equity-card" aria-labelledby="equity-title">
+              <div class="card-head">
+                <h3 id="equity-title" class="perf-title">Equity</h3>
+                <p id="equity-meta" class="section-meta"></p>
+              </div>
+              <div id="equity-chart" class="chart" role="img" aria-labelledby="equity-summary"></div>
+              <p id="equity-summary" class="chart-summary"></p>
+              <dl id="equity-figures" class="kv-list"></dl>
+              <p id="equity-disclaimer" class="disclaimer"></p>
+            </section>
+            <section class="perf-block price-card" aria-labelledby="price-title">
+              <div class="card-head">
+                <h3 id="price-title" class="perf-title">Price and grid</h3>
+                <p id="price-meta" class="section-meta"></p>
+              </div>
+              <div id="price-chart" class="chart" role="img" aria-labelledby="price-summary"></div>
+              <p id="price-summary" class="chart-summary"></p>
+            </section>
           </div>
 
           <div id="panel-log" class="activity-panel log-card" role="tabpanel" aria-labelledby="tab-log" hidden>

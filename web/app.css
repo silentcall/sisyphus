@@ -1084,7 +1084,11 @@ body {
 
 .activity-tabs {
   display: flex;
-  flex-wrap: wrap;
+  /* Six tabs: one row that scrolls sideways on a phone, never a stray line. */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
   gap: 0.25rem;
   padding: 0.25rem;
   border-radius: 999px;
@@ -1093,6 +1097,8 @@ body {
 }
 
 .activity-tab {
+  flex: none;
+  white-space: nowrap;
   font: inherit;
   font-size: 0.88rem;
   font-weight: 600;
@@ -1270,6 +1276,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 1.1rem;
+}
+
+/* The column gap already spaces the head from what follows. */
+.controls > .card-head {
+  margin-bottom: 0;
 }
 
 .control-subtitle {
@@ -1535,55 +1546,34 @@ body {
 }
 
 @media (min-width: 64rem) and (min-height: 42rem) {
-  /* Bot page, laid out the way grid products lay out a running bot: the grid
-     on the left with its settings beside it (change it where you see it), then
-     the result, the two charts side by side, the day table, and the live
-     streams. */
+  /* Bot page (Amendment 2026-09-27): the grid with the engine under it on
+     the left, its settings on the right, then one tabbed card for history.
+     Nothing is sticky: a pinned grid beside a taller column read as floating. */
   .overview-panel {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-rows: auto 1fr auto;
     grid-template-areas:
       "ladder ladder ladder ladder ladder settings settings settings settings settings settings settings"
-      "ladder ladder ladder ladder ladder controls controls controls controls controls controls controls"
-      "result result result result result result result result result result result result"
-      "equity equity equity equity equity equity price price price price price price"
-      "days days days days days days days days days days days days"
+      "controls controls controls controls controls settings settings settings settings settings settings settings"
       "streams streams streams streams streams streams streams streams streams streams streams streams";
     align-items: start;
   }
 
   .ladder-panel {
     grid-area: ladder;
-    position: sticky;
-    top: 1rem;
-  }
-
-  .figures {
-    grid-area: result;
-  }
-
-  .equity-card {
-    grid-area: equity;
-  }
-
-  .price-card {
-    grid-area: price;
-  }
-
-  .days-card {
-    grid-area: days;
   }
 
   .stream-pair {
     grid-area: streams;
   }
 
-  .fills-card {
-    grid-area: fills;
+  .performance-panel {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 
-  .log-card {
-    grid-area: log;
+  .performance-panel .figures {
+    grid-column: 1 / -1;
   }
 
   /* Tools: research and reference only; the settings moved beside the grid. */
@@ -1640,4 +1630,70 @@ body {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* ---- Amendment 2026-09-27: info toggles and the Performance tab ------------- */
+
+/* A note the operator must be able to read, one tap away instead of always
+   on screen. Closed by default; the summary is the ⓘ glyph. */
+.info {
+  position: relative;
+  align-self: center;
+}
+
+.info > summary {
+  list-style: none;
+  cursor: pointer;
+  width: 1.6rem;
+  height: 1.6rem;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 0.95rem;
+}
+
+.info > summary::-webkit-details-marker {
+  display: none;
+}
+
+.info > summary:hover,
+.info[open] > summary {
+  color: var(--text);
+  background: var(--slab-hi);
+}
+
+.info > p {
+  margin: 0.5rem 0 0;
+  padding: 0.7rem 0.85rem;
+  max-width: 34rem;
+  border-radius: var(--radius);
+  background: var(--void);
+  color: var(--text-dim);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.control-row .info[open] {
+  flex-basis: 100%;
+}
+
+.performance-panel {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.perf-block {
+  min-width: 0;
+}
+
+.perf-title {
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--text);
+  margin: 0 0 0.6rem;
+}
+
+.performance-panel[hidden] {
+  display: none;
 }
