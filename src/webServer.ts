@@ -230,6 +230,9 @@ export function errorResponse(status: number, message: string): WebResponse {
   return json(status, { error: message });
 }
 
+/** Six hours of 1m candles: the gate's own baseline window. */
+export const MARKET_CANDLES = 360;
+
 export interface WebServerDeps {
   auth: WebAuth;
   store: GridStore;
@@ -257,6 +260,10 @@ export interface WebServerDeps {
   /** 23.7: prebuilt performance snapshot. The heartbeat owns the build; a
    *  request reads the current value and nothing else. Omitted = 404. */
   performanceSnapshot?: { current: unknown };
+  /** Amendment 2026-09-27c: recent CLOSED 1m candles from the bot's own
+   *  in-memory ring (startup klines plus the market stream). Requests only
+   *  read it; nothing here calls the exchange. Omitted = the route 404s. */
+  market?: () => { candles: readonly { openTime: number; close: number }[] };
   /** 24.2: the Bot page's backtest job, written by the worker's completion
    *  handler in index.ts. Requests only read it. */
   backtestSnapshot?: { current: BacktestState };
@@ -528,6 +535,16 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     if (deps.performanceSnapshot === undefined) return errorResponse(404, "not found");
     if (deps.performanceSnapshot.current === null) return errorResponse(503, "not ready");
     return json(200, deps.performanceSnapshot.current);
+  }
+
+  // Amendment 2026-09-27c: the Market card's chart. Allow-listed pairs only.
+  if (path === "/api/market") {
+    if (method !== "GET") return errorResponse(405, "method not allowed");
+    if (deps.market === undefined || deps.config === undefined) return errorResponse(404, "not found");
+    const candles = deps.market()
+      .candles.slice(-MARKET_CANDLES)
+      .map((c) => [c.openTime, c.close]);
+    return json(200, { symbol: deps.config.symbol, candles });
   }
 
   // 24.2: the latest backtest job, allow-listed. Never starts or computes one.

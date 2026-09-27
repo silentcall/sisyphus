@@ -586,20 +586,22 @@ test("the halt switch and phase note remain outside every routed panel", () => {
   assert.equal(html.match(/id="phase-note"/g)?.length, 1);
 });
 
-test("2026-09-17: grid settings sit beside the grid on the Bot page, and act only through the server", () => {
-  // Operator decision 2026-09-17: watching and changing the grid on one page,
-  // as grid products lay it out. The safety comes from the server, not the tab:
-  // staged changes, ceilings that only tighten remotely, server confirmation.
+test("Amendment 2026-09-27c: grid settings live on the Settings page, and act only through the server", () => {
+  // Operator decision 2026-09-27: watch on the Bot page, change in Settings.
+  // The safety comes from the server, not the tab: staged changes, ceilings
+  // that only tighten remotely, server confirmation.
   const start = html.indexOf('id="overview-panel"');
   const end = html.indexOf('id="config-panel"');
   const bot = html.slice(start, end);
-  assert.ok(start >= 0 && end > start, "the Bot panel is bounded before the Tools panel");
-  assert.ok(bot.indexOf('id="ladder"') < bot.indexOf('id="config-full-form"'), "settings follow the grid");
-  assert.match(bot, /id="config-full-submit"/);
-  assert.match(bot, /id="grid-preview"/, "the effect of the settings is shown before saving");
+  const settingsPage = html.slice(end, html.indexOf('id="credentials-panel"'));
+  assert.ok(start >= 0 && end > start, "the Bot panel is bounded before the Settings panel");
+  assert.ok(!bot.includes('id="config-full-form"'), "no settings form on the Bot page");
+  assert.match(settingsPage, /id="config-full-form"/);
+  assert.match(settingsPage, /id="config-full-submit"/);
+  assert.match(settingsPage, /id="grid-preview"/, "the effect of the settings is shown before saving");
   // Staging goes through control("config"), i.e. the server's confirmation.
   assert.match(jsCode, /await control\("config", payload\)/);
-  // The Bot page reads config, or the settings would render empty there.
+  // The Bot page still reads config: Restart is gated on unsaved edits.
   assert.match(jsCode, /route === "overview"\) \{[\s\S]*?api\("\/api\/config"\)/);
   // The engine card holds no inputs: stop is an action, not a setting.
   const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
@@ -633,18 +635,19 @@ test("Config panel fields are validated against config.ts's own rules, no strict
   assert.match(jsCode, /payload\.lowerBound !== undefined && payload\.upperBound !== undefined/);
 });
 
-test("2026-09-17: the Bot page holds the grid, its settings and the engine; research tools live in Tools", () => {
+test("Amendment 2026-09-27c: the Bot page holds the market, the grid and the engine; the rest lives in Settings", () => {
   const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
   const tools = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
 
   for (const id of ["candidates", "sizing-form", "report-toggle"]) {
     assert.ok(!bot.includes(`id="${id}"`), `${id} is a research tool and stays off the Bot page`);
-    assert.ok(tools.includes(`id="${id}"`), `${id} belongs in Tools`);
+    assert.ok(tools.includes(`id="${id}"`), `${id} belongs in Settings`);
   }
-  for (const id of ["ladder", "config-full-form", "restart", "stop", "figures-title", "fills-title", "events-title"]) {
+  for (const id of ["market-chart", "conditions", "ladder", "restart", "stop", "figures-title", "fills-title", "events-title"]) {
     assert.ok(bot.includes(`id="${id}"`), `${id} is on the Bot page`);
   }
-  assert.match(html, /id="nav-config"[^>]*>Tools</);
+  assert.ok(tools.includes('id="config-full-form"'), "grid settings are in Settings");
+  assert.match(html, /id="nav-config"[^>]*>Settings</);
   // The kill switch stays outside every panel, reachable from every route.
   const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
   assert.ok(globalArea.includes('id="kill"'), "the halt button is never behind a tab");
@@ -1314,8 +1317,8 @@ test("review: prices keep their precision below $1, in the Orders tab and the gr
 
 
 test("24.3b: Apply this range now sends the typed range through the plan confirmation, gated like the lifecycle actions", () => {
-  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
-  assert.match(bot, /<button id="apply-range"[^>]*type="button"[^>]*disabled/, "starts disabled until the typed range differs");
+  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  assert.match(settingsPage, /<button id="apply-range"[^>]*type="button"[^>]*disabled/, "starts disabled until the typed range differs");
   assert.match(jsCode, /control\("rotate", \{ kind: "rerange", lowerBound, upperBound \}\)/);
   assert.match(jsCode, /button\.disabled = !lastSettled \|\| !differs/, "no range change during a transition or with nothing to change");
   assert.match(jsCode, /moves only the range\. Grids, amount per order and budget still need Save and Restart/);
@@ -1325,7 +1328,8 @@ test("24.3b: Apply this range now sends the typed range through the plan confirm
 
 test("24.3c: Save and restart is the primary settings action; Restart itself lives in the Engine card", () => {
   const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
-  const settings = bot.slice(bot.indexOf('class="card controls config-settings-card"'), bot.indexOf('class="card controls overview-controls"'));
+  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  const settings = settingsPage.slice(settingsPage.indexOf('class="card controls config-settings-card"'));
   const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
   assert.match(settings, /<button id="apply-settings" class="button button-primary"[^>]*>Save and restart</);
   assert.match(settings, /id="config-full-submit"[^>]*>Save only</);
@@ -1435,12 +1439,13 @@ test("Amendment 2026-09-27: Bot page tidy: tabs hold the history, notes sit behi
   assert.ok(!bot.includes("how-it-works"), "no numbered how-to");
   // The notes an operator must be able to read are one tap away, closed.
   const infos = bot.match(/<details class="info">[\s\S]*?<\/details>/g) ?? [];
-  assert.ok(infos.length >= 3);
+  assert.ok(infos.length >= 2, "Re-range and Stop each carry one");
   for (const info of infos) assert.match(info, /<summary aria-label="[^"]+">ⓘ<\/summary>/, "each toggle is labelled");
   assert.ok(infos.some((i) => /Re-range cancels the resting\s+orders/.test(i)));
-  assert.ok(infos.some((i) => /id="geometry-restart-summary"/.test(i)));
-  // The desktop grid: grid then engine on the left, settings on the right, tabs below.
-  assert.match(css, /"ladder ladder ladder ladder ladder settings[^"]*"\s*"controls controls controls controls controls settings[^"]*"\s*"streams/);
+  assert.match(html, /<details class="info">\s*<summary[^>]*>ⓘ<\/summary>\s*<p id="geometry-restart-summary"><\/p>/);
+  // The desktop grid (Amendment 2026-09-27c): market across the top, the
+  // grid over the engine on the left, the activity tabs beside them.
+  assert.match(css, /"market[^"]*"\s*"ladder ladder ladder ladder ladder streams[^"]*"\s*"controls controls controls controls controls streams[^"]*"/);
   // The geometry refusal is shown only while a geometry box differs.
   const gate = jsCode.slice(jsCode.indexOf("function applyGeometryRefusal"));
   const suggest = jsCode.slice(jsCode.indexOf('$("suggest-range").addEventListener'));
@@ -1518,4 +1523,79 @@ test("Amendment 2026-09-27b: the theme is applied before paint, follows the syst
   assert.equal((theme.match(/try \{/g) ?? []).length, 2);
   assert.match(html, /<select id="theme"[\s\S]*?value="system"[\s\S]*?value="light"[\s\S]*?value="dark"/);
   assert.match(jsCode, /pick\.addEventListener\("change", \(\) => theme\.set\(pick\.value\)\)/);
+});
+
+// ---- Amendment 2026-09-27c: the Market card and Bot setup ----------------------
+
+test("Amendment 2026-09-27c: market readings are the gate's own numbers against its limits, in words", () => {
+  const raw = browserLogic() as unknown as { marketConditions: (s: unknown) => { label: string; value: string; limit: string; tone: string }[] };
+  const read = (status: unknown) => JSON.parse(JSON.stringify(raw.marketConditions(status))) as { label: string; value: string; limit: string; tone: string }[];
+  const metrics = { volRatio: 1.1, volRatioMax: 3, trendPctPerHour: 0.04, trendMaxPctPerHour: 0.8, spreadRatio: 3.4, spreadMaxRatio: 3, spikeCooldownMin: 7.2, warmup: null };
+  const items = read({ gate: { metrics }, bid: 84900, ask: 84910, lowerBound: 81927, upperBound: 86163, autopilot: "next scan 19:33Z \u00b7 last: stay on BTCUSDT" });
+  const by = Object.fromEntries(items.map((i) => [i.label, i]));
+  assert.deepEqual(by["Choppiness"], { label: "Choppiness", value: "1.1\u00d7 its usual", limit: "buying pauses above 3\u00d7", tone: "ok" });
+  assert.equal(by["Trend"]!.value, "flat, +0.04% an hour");
+  assert.equal(by["Spread"]!.tone, "alarm", "over the limit reads as the red it caused");
+  assert.equal(by["Big candle"]!.value, "cooling down, 8 min left");
+  assert.equal(by["Price in range"]!.value, "70% of the way up");
+  assert.equal(by["Auto-recenter"]!.value, "next scan 19:33Z");
+  assert.equal(by["Auto-recenter"]!.limit, "stay on BTCUSDT");
+  const above = read({ gate: { metrics }, bid: 87000, ask: 87010, lowerBound: 81927, upperBound: 86163, autopilot: null });
+  const outside = above.find((i) => i.label === "Price in range")!;
+  assert.match(outside.value, /^above the range by /);
+  assert.equal(outside.tone, "alarm");
+  assert.equal(above.find((i) => i.label === "Auto-recenter")!.value, "off");
+  const warming = read({ gate: { metrics: { ...metrics, volRatio: null, trendPctPerHour: null, warmup: { have: 12, need: 361 } } } });
+  assert.equal(warming[0]!.value, "warming up, 12 of 361 minutes seen");
+  assert.ok(!warming.some((i) => i.label === "Choppiness"), "no reading is invented while warming up");
+});
+
+test("Amendment 2026-09-27c: the market chart keeps the whole grid in view and colours each line by what rests there", () => {
+  const raw = browserLogic() as unknown as { marketChartGeometry: (...a: unknown[]) => Record<string, any> | null };
+  const geo = JSON.parse(JSON.stringify(raw.marketChartGeometry(
+    [[0, 100], [60_000, 101], [120_000, 102]],
+    [{ price: "95", side: "BUY" }, { price: "100", side: null }, { price: "110", side: "SELL" }],
+    95, 110, 102, 640, 220, 14,
+  )));
+  assert.equal(geo.lo, 95, "the grid bottom is in view though no close reached it");
+  assert.equal(geo.hi, 110);
+  assert.deepEqual(geo.levels.map((l: { side: string | null }) => l.side), ["BUY", null, "SELL"]);
+  assert.ok(Number(geo.levels[0].y) > Number(geo.levels[2].y), "buys draw below sells");
+  assert.equal(geo.toMs, 180_000, "the chart ends where the last candle closed");
+  assert.equal(raw.marketChartGeometry([], [], 95, 110, 102, 640, 220), null, "no history, no chart");
+  // Wiring: the chart reads the in-memory ring, throttled; prices are tags placed by CSSOM.
+  assert.match(jsCode, /await api\("\/api\/market"\)/);
+  assert.match(jsCode, /Date\.now\(\) - marketFetchedAt >= MARKET_REFRESH_MS/);
+  assert.match(jsCode, /tag\.style\.top = /);
+});
+
+test("Amendment 2026-09-27c: Bot setup says each setting in words, and the fee fraction as a percent", () => {
+  const raw = browserLogic() as unknown as { setupRows: (k: unknown) => { key: string; label: string; value: string }[] };
+  const rows = JSON.parse(JSON.stringify(raw.setupRows([
+    { key: "useTestnet", running: true, staged: true },
+    { key: "shadowMode", running: false, staged: false },
+    { key: "feePctPerSide", running: 0.00075, staged: 0.00075 },
+    { key: "maxRotationsPer30d", running: 0, staged: 0 },
+    { key: "autopilotEnabled", running: false, staged: true },
+    { key: "someInternalKnob", running: 7 },
+  ]))) as { key: string; label: string; value: string }[];
+  const by = Object.fromEntries(rows.map((r) => [r.key, r]));
+  assert.equal(by["useTestnet"]!.value, "Binance testnet (practice money)");
+  assert.equal(by["shadowMode"]!.value, "off: places real orders");
+  assert.equal(by["feePctPerSide"]!.value, "0.075%", "a FRACTION, shown times 100");
+  assert.equal(by["maxRotationsPer30d"]!.value, "never");
+  assert.equal(by["autopilotEnabled"]!.value, "off (saved as on, applies at the next restart)");
+  assert.ok(!("someInternalKnob" in by), "only operator-facing settings; the rest stay in All settings");
+  const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="credentials-panel"'));
+  assert.match(settingsPage, /<details class="all-settings">[\s\S]*?id="refused-config"[\s\S]*?id="readonly-config"[\s\S]*?<\/details>/);
+  assert.match(settingsPage, /<h1 id="config-title" class="section-title">Settings<\/h1>/);
+  assert.ok(!settingsPage.includes("card-eyebrow"), "no caption lines in Settings");
+});
+
+test("Amendment 2026-09-27c: a Restart held back by unsaved Settings says why, on the Bot page", () => {
+  const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
+  const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
+  assert.match(engine.slice(0, engine.indexOf("</section>")), /id="engine-restart-note"[^>]*hidden/);
+  const gate = jsCode.slice(jsCode.indexOf("function applyRestartGate"));
+  assert.match(gate.slice(0, gate.indexOf("\n}")), /notice\(\s*\$\("engine-restart-note"\),\s*unsaved \?/);
 });

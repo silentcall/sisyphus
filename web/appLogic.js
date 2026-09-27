@@ -646,6 +646,169 @@
     };
   }
 
+  /**
+   * Amendment 2026-09-27c: Bot setup in words. Only the settings an operator
+   * reasons about, each as a label and a sentence; every setting still sits,
+   * under its real name, in the closed "All settings" list beside it.
+   * feePctPerSide is a FRACTION (0.00075), so it is shown times 100.
+   */
+  function setupRows(keys) {
+    const byKey = new Map((Array.isArray(keys) ? keys : []).map((k) => [k?.key, k]));
+    const onOff = (v) => (v === true ? "on" : v === false ? "off" : "unknown");
+    const rows = [
+      ["useTestnet", "Exchange", (v) => (v === true ? "Binance testnet (practice money)" : v === false ? "Binance (real money)" : "unknown")],
+      ["shadowMode", "Paper trading", (v) => (v === true ? "on: watches the market, places no orders" : v === false ? "off: places real orders" : "unknown")],
+      ["symbol", "Pair", (v) => String(v)],
+      ["autopilotEnabled", "Auto-recenter", onOff],
+      ["scanIntervalHours", "Auto-recenter checks every", (v) => `${v} hours`],
+      ["maxRotationsPer30d", "Switches to another pair by itself", (v) => (v === 0 ? "never" : `at most ${v} times in 30 days`)],
+      ["pauseBuysOnRangeExit", "If the price leaves the range", (v) => (v === true ? "pause buying, keep selling" : v === false ? "halt and cancel all orders" : "unknown")],
+      ["feePctPerSide", "Fee per trade", (v) => (typeof v === "number" ? `${Number((v * 100).toFixed(4))}%` : "unknown")],
+      ["maxRotateInventoryQuote", "Unsold coin a re-range may leave", (v) => String(v)],
+      ["staleDataHaltSec", "Stops if market data goes quiet for", (v) => `${v} seconds`],
+      ["telegramEnabled", "Telegram alerts", onOff],
+    ];
+    const out = [];
+    for (const [key, label, say] of rows) {
+      const entry = byKey.get(key);
+      if (!entry || !Object.hasOwn(entry, "running")) continue;
+      let value = say(entry.running);
+      if (Object.hasOwn(entry, "staged") && JSON.stringify(entry.staged) !== JSON.stringify(entry.running)) {
+        value += ` (saved as ${say(entry.staged)}, applies at the next restart)`;
+      }
+      out.push({ key, label, value });
+    }
+    return out;
+  }
+
+  /**
+   * Amendment 2026-09-27c: the Market card's chart. The last hours of 1m
+   * closes with every grid level across them, each coloured by the order
+   * resting there (buy, sell, or none), and the current price. The y-range
+   * always contains the whole grid, so a price outside it reads as outside.
+   */
+  function marketChartGeometry(candles, levels, lowerBound, upperBound, mid, width, height, pad = 6) {
+    const closes = Array.isArray(candles)
+      ? candles.map((c) => (Array.isArray(c) && typeof c[1] === "number" ? c[1] : null))
+      : [];
+    const rungs = Array.isArray(levels)
+      ? levels
+          .map((l) => ({ price: Number(l?.price), side: l?.side === "BUY" || l?.side === "SELL" ? l.side : null }))
+          .filter((l) => Number.isFinite(l.price))
+      : [];
+    const real = closes.filter((c) => c !== null);
+    const marks = [...real, ...rungs.map((l) => l.price)];
+    if (typeof lowerBound === "number") marks.push(lowerBound);
+    if (typeof upperBound === "number") marks.push(upperBound);
+    if (typeof mid === "number" && mid > 0) marks.push(mid);
+    if (real.length === 0 || marks.length === 0) return null;
+    const lo = Math.min(...marks);
+    const hi = Math.max(...marks);
+    const y = scale(lo, hi, height, pad);
+    const rule = (price) => (height - y(price)).toFixed(1);
+    const first = candles.find((c) => Array.isArray(c));
+    const last = [...candles].reverse().find((c) => Array.isArray(c));
+    return {
+      path: seriesPath(closes, width, height, pad, { min: lo, max: hi }).d,
+      levels: rungs.map((l) => ({ y: rule(l.price), side: l.side, price: l.price })),
+      lowerY: typeof lowerBound === "number" ? rule(lowerBound) : null,
+      upperY: typeof upperBound === "number" ? rule(upperBound) : null,
+      priceY: typeof mid === "number" && mid > 0 ? rule(mid) : null,
+      lo,
+      hi,
+      fromMs: first ? first[0] : null,
+      toMs: last ? last[0] + 60_000 : null,
+      count: real.length,
+    };
+  }
+
+  /**
+   * Amendment 2026-09-27c: what the bot's safety check sees, in words, each
+   * reading against the limit that pauses buying. The gate already decided;
+   * these only show why. Also where the price sits in the range, and the
+   * auto-recenter's next scan. Tone: ok / warn (near or at the limit) / alarm.
+   */
+  function marketConditions(status) {
+    const m = status?.gate?.metrics ?? null;
+    const items = [];
+    const near = (value, max) => (value > max ? "alarm" : value > max * 0.7 ? "warn" : "ok");
+    if (m?.warmup) {
+      items.push({
+        label: "Safety check",
+        value: `warming up, ${m.warmup.have} of ${m.warmup.need} minutes seen`,
+        limit: "buying waits until it has enough history",
+        tone: "warn",
+      });
+    }
+    if (m && typeof m.volRatio === "number") {
+      items.push({
+        label: "Choppiness",
+        value: `${m.volRatio.toFixed(1)}\u00d7 its usual`,
+        limit: `buying pauses above ${m.volRatioMax}\u00d7`,
+        tone: near(m.volRatio, m.volRatioMax),
+      });
+    }
+    if (m && typeof m.trendPctPerHour === "number") {
+      const t = m.trendPctPerHour;
+      const word = Math.abs(t) < 0.05 ? "flat" : t > 0 ? "rising" : "falling";
+      items.push({
+        label: "Trend",
+        value: `${word}, ${t >= 0 ? "+" : "\u2212"}${Math.abs(t).toFixed(2)}% an hour`,
+        limit: `buying pauses beyond ${m.trendMaxPctPerHour}% an hour either way`,
+        tone: near(Math.abs(t), m.trendMaxPctPerHour),
+      });
+    }
+    if (m) {
+      items.push(
+        typeof m.spreadRatio === "number"
+          ? {
+              label: "Spread",
+              value: `${m.spreadRatio.toFixed(1)}\u00d7 its usual`,
+              limit: `buying pauses above ${m.spreadMaxRatio}\u00d7`,
+              tone: near(m.spreadRatio, m.spreadMaxRatio),
+            }
+          : { label: "Spread", value: "still measuring", limit: "", tone: "neutral" },
+      );
+      items.push(
+        m.spikeCooldownMin > 0
+          ? {
+              label: "Big candle",
+              value: `cooling down, ${Math.ceil(m.spikeCooldownMin)} min left`,
+              limit: "buying pauses after a sharp one-minute move",
+              tone: "warn",
+            }
+          : { label: "Big candle", value: "none recently", limit: "", tone: "ok" },
+      );
+    }
+    const lower = Number(status?.lowerBound);
+    const upper = Number(status?.upperBound);
+    const mid = (Number(status?.bid) + Number(status?.ask)) / 2;
+    if (upper > lower && mid > 0) {
+      const pct = (a, b) => `${((Math.abs(a - b) / mid) * 100).toFixed(1)}%`;
+      if (mid > upper) {
+        items.push({ label: "Price in range", value: `above the range by ${pct(mid, upper)}`, limit: "buys wait", tone: "alarm" });
+      } else if (mid < lower) {
+        items.push({ label: "Price in range", value: `below the range by ${pct(lower, mid)}`, limit: "buys wait", tone: "alarm" });
+      } else {
+        const up = Math.round(((mid - lower) / (upper - lower)) * 100);
+        items.push({
+          label: "Price in range",
+          value: `${up}% of the way up`,
+          limit: `${pct(upper, mid)} to the top, ${pct(mid, lower)} to the bottom`,
+          tone: up <= 10 || up >= 90 ? "warn" : "ok",
+        });
+      }
+    }
+    const auto = typeof status?.autopilot === "string" ? status.autopilot : null;
+    items.push({
+      label: "Auto-recenter",
+      value: auto === null ? "off" : auto.split(" \u00b7 ")[0],
+      limit: auto === null ? "" : (auto.split(" \u00b7 last: ")[1] ?? "no decision yet"),
+      tone: "neutral",
+    });
+    return items;
+  }
+
   /** The equity chart's max-drawdown span (23.4): x-extent from peak day to
    *  trough day among the points, or null when there is no drawdown. */
   function drawdownSpan(points, drawdown, width, pad = 6) {
@@ -690,6 +853,9 @@
     olderButtonState,
     performancePresentation,
     priceChartGeometry,
+    marketChartGeometry,
+    marketConditions,
+    setupRows,
     ratioText,
     resolveRoute,
     seriesPath,

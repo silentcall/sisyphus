@@ -30,6 +30,9 @@ const {
   hasUnsavedEdits,
   healthItems,
   isolatedPoints,
+  marketChartGeometry,
+  marketConditions,
+  setupRows,
   settingCaption,
   suggestedRange,
   mergeEvents,
@@ -406,6 +409,83 @@ function renderPriceChart(snap) {
     `${geo.fills.length} fill(s) marked.`;
 }
 
+// ---- Amendment 2026-09-27c: the Market card -----------------------------------
+// The chart is drawn from the bot's own ring of closed 1m candles (no exchange
+// call from here), the grid levels and resting sides from the status, and the
+// readings from the safety check's own numbers. It shows; it decides nothing.
+
+const MARKET_W = 640;
+const MARKET_H = 220;
+const MARKET_REFRESH_MS = 20_000;
+let lastMarket = null;
+let marketFetchedAt = 0;
+
+function renderMarket(status) {
+  const host = $("market-chart");
+  clear(host);
+  const mid = (Number(status?.bid) + Number(status?.ask)) / 2;
+  const geo = lastMarket
+    ? marketChartGeometry(lastMarket.candles, status?.levels, status?.lowerBound, status?.upperBound, mid, MARKET_W, MARKET_H, 14)
+    : null;
+  if (geo === null) {
+    $("market-meta").textContent = "";
+    $("market-summary").textContent = "Waiting for the first price history.";
+  } else {
+    const canvas = svg("svg", { viewBox: `0 0 ${MARKET_W} ${MARKET_H}`, preserveAspectRatio: "none" }, "chart-svg");
+    if (geo.lowerY !== null && geo.upperY !== null) {
+      const top = Math.min(Number(geo.upperY), Number(geo.lowerY));
+      const height = Math.abs(Number(geo.lowerY) - Number(geo.upperY));
+      canvas.appendChild(svg("rect", { x: 0, y: top.toFixed(1), width: MARKET_W, height: height.toFixed(1) }, "chart-range"));
+    }
+    for (const level of geo.levels) {
+      const side = level.side === "BUY" ? "chart-level-buy" : level.side === "SELL" ? "chart-level-sell" : "chart-level";
+      canvas.appendChild(svg("line", { x1: 0, x2: MARKET_W, y1: level.y, y2: level.y }, side));
+    }
+    canvas.appendChild(svg("path", { d: geo.path }, "chart-price"));
+    if (geo.priceY !== null) {
+      canvas.appendChild(svg("line", { x1: 0, x2: MARKET_W, y1: geo.priceY, y2: geo.priceY }, "chart-now"));
+    }
+    host.appendChild(canvas);
+    for (const level of geo.levels) {
+      const tag = el(
+        "span",
+        `chart-tag chart-tag-${level.side === "BUY" ? "buy" : level.side === "SELL" ? "sell" : "none"}`,
+        priceText(level.price),
+      );
+      tag.style.top = `${((Number(level.y) / MARKET_H) * 100).toFixed(2)}%`;
+      host.appendChild(tag);
+    }
+    const hours = geo.fromMs !== null && geo.toMs !== null ? Math.round((geo.toMs - geo.fromMs) / 3_600_000) : 0;
+    $("market-meta").textContent = `last ${hours} h, one-minute closes`;
+    const buys = geo.levels.filter((l) => l.side === "BUY").length;
+    const sells = geo.levels.filter((l) => l.side === "SELL").length;
+    $("market-summary").textContent =
+      `Price between ${priceText(geo.lo)} and ${priceText(geo.hi)} on this chart; ` +
+      `${buys} buy and ${sells} sell order(s) resting on the grid lines.`;
+  }
+
+  const list = $("conditions");
+  clear(list);
+  for (const item of marketConditions(status)) {
+    const row = el("div", `condition condition-${item.tone}`);
+    row.appendChild(el("dt", null, item.label));
+    const dd = el("dd");
+    dd.appendChild(el("span", "condition-value", item.value));
+    if (item.limit) dd.appendChild(el("span", "condition-limit", item.limit));
+    row.appendChild(dd);
+    list.appendChild(row);
+  }
+}
+
+async function refreshMarket(status) {
+  if (Date.now() - marketFetchedAt >= MARKET_REFRESH_MS) {
+    marketFetchedAt = Date.now();
+    const res = await api("/api/market");
+    if (res.status === 200 && Array.isArray(res.body?.candles)) lastMarket = res.body;
+  }
+  renderMarket(status);
+}
+
 function renderDays(snap) {
   const body = $("days-body");
   clear(body);
@@ -728,14 +808,14 @@ function renderCandidates(payload) {
 
   for (const c of rows) {
     const row = el("li", `row${c.symbol === payload.incumbent ? " row-incumbent" : ""}`);
-    row.appendChild(el("span", "row-time", c.score.toFixed(1)));
-    row.appendChild(el("span", "row-side", c.symbol === payload.incumbent ? "NOW" : ""));
+    row.appendChild(el("span", "row-time", `score ${Math.round(c.score)}`));
+    row.appendChild(el("span", "row-side", c.symbol === payload.incumbent ? "current" : ""));
     const range =
       c.lowerBound === null || c.upperBound === null
-        ? "no derived range"
-        : `${c.lowerBound} – ${c.upperBound}` +
-          (c.stepPctAtTop === null ? "" : `, step ${c.stepPctAtTop.toFixed(2)}%`);
-    row.appendChild(el("span", "row-body", `${c.symbol}  ${range}`));
+        ? "no range could be worked out"
+        : `range ${c.lowerBound} to ${c.upperBound}` +
+          (c.stepPctAtTop === null ? "" : `, ${c.stepPctAtTop.toFixed(2)}% between grids`);
+    row.appendChild(el("span", "row-body", `${c.symbol}: ${range}`));
     list.appendChild(row);
   }
 
@@ -743,9 +823,9 @@ function renderCandidates(payload) {
   // scanner's own words, rather than leaving a symbol silently absent.
   for (const c of rejected.slice(0, 5)) {
     const row = el("li", "row row-rejected");
-    row.appendChild(el("span", "row-time", c.score.toFixed(1)));
-    row.appendChild(el("span", "row-side", "no"));
-    row.appendChild(el("span", "row-body", `${c.symbol}  ${c.reasons.join("; ") || "not eligible"}`));
+    row.appendChild(el("span", "row-time", `score ${Math.round(c.score)}`));
+    row.appendChild(el("span", "row-side", "skipped"));
+    row.appendChild(el("span", "row-body", `${c.symbol}: ${c.reasons.join("; ") || "not suitable"}`));
     list.appendChild(row);
   }
 }
@@ -1030,6 +1110,10 @@ function applyRestartGate() {
     $("restart-note"),
     unsaved ? "You have unsaved changes. Save them first: restarting now would keep the old grid." : null,
   );
+  notice(
+    $("engine-restart-note"),
+    unsaved ? "Restart waits: Settings has unsaved changes. Save or clear them there first." : null,
+  );
 }
 
 function renderConfig(payload) {
@@ -1040,6 +1124,15 @@ function renderConfig(payload) {
     typeof payload.staged?.capturedAtMs === "number"
       ? `snapshot ${clock(payload.staged.capturedAtMs)}`
       : "snapshot unknown";
+
+  const setup = $("setup");
+  clear(setup);
+  for (const row of setupRows(payload.keys)) {
+    const item = el("div", "setup-row");
+    item.appendChild(el("dt", null, row.label));
+    item.appendChild(el("dd", null, row.value));
+    setup.appendChild(item);
+  }
 
   const readonly = $("readonly-config");
   clear(readonly);
@@ -1321,8 +1414,18 @@ async function refresh() {
     beat();
     const route = activeRoute;
     const version = routeVersion;
+    if (route !== "overview") {
+      // The masthead's Total PnL is on every page, not only the Bot page,
+      // which reads the same prebuilt snapshot below.
+      const performance = await api("/api/performance");
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== route) return;
+      renderHeroMoney(performance.status === 200 ? performance.body : null);
+    }
     if (route === "overview") {
-      // Grid settings live beside the grid now, so the Bot page reads config too.
+      await refreshMarket(status.body);
+      if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
+      // The settings form lives on the Settings page now, but Restart is
+      // still gated on unsaved edits there, so the Bot page keeps it current.
       const settings = await api("/api/config");
       if (seq !== pollSeq || version !== routeVersion || activeRoute !== "overview") return;
       if (settings.status === 200) renderConfig(settings.body);

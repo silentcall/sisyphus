@@ -60,7 +60,7 @@ import {
   type RotationRefusalReason,
   type RotationRequestResult,
 } from "./webControl.js";
-import { createControlServer, parseDefaultGateway } from "./webServer.js";
+import { createControlServer, MARKET_CANDLES, parseDefaultGateway } from "./webServer.js";
 import { CredentialRestrictionVerifier } from "./credentials.js";
 import { buildWebReportText } from "./report.js";
 import { DailyLedgerJob } from "./dailyLedger.js";
@@ -843,6 +843,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // 5. Seed the regime gate with historical klines (one REST call).
   const gate = new RegimeGate(config);
   gate.seed(startupCandles);
+  // Amendment 2026-09-27c: the Market card's chart reads this ring, never
+  // the exchange. Closed candles only; the stream appends as they close.
+  const recentCandles: Candle[] = startupCandles
+    .filter((c) => c.openTime + 60_000 <= Date.now())
+    .slice(-MARKET_CANDLES);
   log(`gate seeded with ${gate.candleCount} candles (${gate.requiredCandles} required)`);
 
   // Alerts, risk.
@@ -1032,6 +1037,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     useTestnet: config.useTestnet,
     staleDataHaltSec: config.staleDataHaltSec,
     onCandleClose: (c) => {
+      recentCandles.push(c);
+      if (recentCandles.length > MARKET_CANDLES) recentCandles.splice(0, recentCandles.length - MARKET_CANDLES);
       dailyLedger.onCandle(c); // 23.3: observed candles feed the bot's own daily ledger
       void engine.onCandleClose(c);
     },
@@ -1521,6 +1528,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       store,
       status: getModel,
       phase: () => transitions.phase,
+      market: () => ({ candles: recentCandles }),
       config,
       stagedConfig: () => stagedConfigSnapshot,
       staticDir: resolve(import.meta.dirname, "..", "web"),

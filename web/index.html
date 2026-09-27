@@ -101,7 +101,7 @@
 
       <nav class="primary-nav" aria-label="Control plane">
         <a id="nav-overview" class="nav-item" href="#/overview">Bot</a>
-        <a id="nav-config" class="nav-item" href="#/config">Tools</a>
+        <a id="nav-config" class="nav-item" href="#/config">Settings</a>
         <a id="nav-credentials" class="nav-item" href="#/credentials">Credentials</a>
         <a id="nav-logs" class="nav-item" href="#/logs">Logs</a>
         <!-- Sibling instances (Amendment 2026-09-15). Each is its own process,
@@ -118,6 +118,26 @@
       <p id="phase-note" class="notice notice-warn phase-note" role="status" aria-live="polite" hidden></p>
 
       <section id="overview-panel" class="route-panel overview-panel" aria-label="Overview">
+        <!-- Amendment 2026-09-27c: the market as the bot sees it. The chart is
+             the last hours of closed 1m candles with the grid drawn across it;
+             the readings are the safety check's own numbers against the limits
+             that pause buying. It decides nothing. -->
+        <section class="card market-card" aria-labelledby="market-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <h2 id="market-title" class="section-title">Market</h2>
+            </div>
+            <p id="market-meta" class="section-meta"></p>
+          </div>
+          <div class="market-body">
+            <div class="market-plot">
+              <div id="market-chart" class="chart market-chart" role="img" aria-labelledby="market-summary"></div>
+              <p id="market-summary" class="chart-summary"></p>
+            </div>
+            <dl id="conditions" class="conditions" aria-label="Market conditions"></dl>
+          </div>
+        </section>
+
         <!-- The signature element: a depth ladder. Buys rest below the price and
            lean cool to the left; sells rest above and lean warm to the right;
            each bar's length is the size resting at that level. The marker is
@@ -153,99 +173,6 @@
           <p id="ladder-empty" class="empty">No levels yet.</p>
         </section>
 
-        <!-- Grid settings sit beside the grid they change, the way every grid
-             product lays it out (settings beside the chart, the effect shown
-             before you commit). Watching and acting were split across two tabs
-             until 2026-09-17; the operator asked for one page. The server-side
-             rules are unchanged: changes are staged, risk ceilings can only be
-             tightened remotely, and every action confirms on the server. -->
-        <section class="card controls config-settings-card" aria-labelledby="settings-title">
-          <div class="card-head">
-            <div class="card-heading">
-              <h2 id="settings-title" class="section-title">Grid settings</h2>
-            </div>
-            <p id="config-snapshot-age" class="section-meta"></p>
-          </div>
-          <p id="staged-banner" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
-          <form id="config-full-form" class="config">
-            <div class="control-row suggest-row">
-              <button id="suggest-range" class="button button-quiet" type="button">Use suggested range</button>
-              <p id="suggest-note" class="control-note" role="status" hidden></p>
-            </div>
-            <div class="config-grid">
-              <label class="field">
-                <span class="field-label">Lowest price</span>
-                <input class="field-input" type="text" inputmode="decimal" name="lowerBound" />
-                <span id="config-state-lowerBound" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Highest price</span>
-                <input class="field-input" type="text" inputmode="decimal" name="upperBound" />
-                <span id="config-state-upperBound" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Number of grids</span>
-                <input class="field-input" type="text" inputmode="numeric" name="numGrids" />
-                <span id="config-state-numGrids" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Amount per order</span>
-                <input class="field-input" type="text" inputmode="decimal" name="quotePerOrder" />
-                <span id="config-state-quotePerOrder" class="config-value-state"></span>
-              </label>
-              <label class="field">
-                <span class="field-label">Total budget</span>
-                <input class="field-input" type="text" inputmode="decimal" name="totalQuoteCapital" />
-                <span id="config-state-totalQuoteCapital" class="config-value-state"></span>
-              </label>
-            </div>
-            <div class="grid-preview" aria-live="polite">
-              <p class="grid-preview-title">What these settings mean</p>
-              <dl id="grid-preview" class="grid-preview-list"></dl>
-              <p id="grid-preview-note" class="control-note"></p>
-              <div class="control-row">
-                <button id="backtest-run" class="button button-quiet" type="button">
-                  Backtest these settings on the last 7 days
-                </button>
-                <p id="backtest-status" class="control-note" role="status"></p>
-              </div>
-              <dl id="backtest-result" class="grid-preview-list" hidden></dl>
-              <p id="backtest-caveat" class="control-note" hidden>
-                A replay of past prices through the same engine, not a forecast. Fills are optimistic: no queue
-                position, no spread, no slippage. It flatters settings that trade often.
-              </p>
-            </div>
-            <details class="risk-limits">
-              <summary>Risk limits</summary>
-              <div class="config-grid">
-                <label class="field">
-                  <span class="field-label">Max daily loss</span>
-                  <input class="field-input" type="text" inputmode="decimal" name="maxDailyLossQuote" />
-                  <span id="config-state-maxDailyLossQuote" class="config-value-state"></span>
-                </label>
-                <label class="field">
-                  <span class="field-label">Max unrealized loss</span>
-                  <input class="field-input" type="text" inputmode="decimal" name="maxUnrealizedLossQuote" />
-                  <span id="config-state-maxUnrealizedLossQuote" class="config-value-state"></span>
-                </label>
-              </div>
-              <p class="control-note">From this page a limit can only be lowered. Raising one is done on the host.</p>
-            </details>
-            <p id="geometry-refusal" class="notice notice-warn" role="status" hidden></p>
-            <div class="control-row settings-actions">
-              <button id="apply-settings" class="button button-primary" type="button">Save and restart</button>
-              <button id="config-full-submit" class="button button-quiet" type="submit">Save only</button>
-              <button id="apply-range" class="button" type="button" disabled>Apply this range now</button>
-              <details class="info">
-                <summary aria-label="What a restart does to the orders">ⓘ</summary>
-                <p id="geometry-restart-summary"></p>
-              </details>
-            </div>
-            <p id="apply-range-note" class="control-note" hidden></p>
-            <p id="restart-note" class="notice notice-warn" role="status" hidden></p>
-          </form>
-        </section>
-
         <section class="card controls overview-controls" aria-labelledby="controls-title">
           <div class="card-head">
             <div class="card-heading">
@@ -264,6 +191,9 @@
               </p>
             </details>
           </div>
+          <!-- Restart is gated on unsaved edits in Settings; say so here, where
+               the disabled button is, since the form is on another page. -->
+          <p id="engine-restart-note" class="control-note" role="status" hidden></p>
           <!-- 24.3d: stopping is a choice about the orders, as grid products ask it. -->
           <fieldset class="stop-choice">
             <legend>Stop</legend>
@@ -399,14 +329,112 @@
 
       <section id="config-panel" class="route-panel config-panel" aria-labelledby="config-title" hidden>
         <div class="tools-intro">
-          <h1 id="config-title" class="section-title">Tools</h1>
-          <p class="control-note">
-            Research and reference. To change what the bot trades, use Grid settings on the Bot page.
-          </p>
+          <h1 id="config-title" class="section-title">Settings</h1>
         </div>
 
-        <section class="card config-refused-card" aria-labelledby="refused-title">
-          <h2 id="refused-title" class="section-title">Not remotely editable</h2>
+        <!-- Amendment 2026-09-27c: changing the grid lives here, watching it on
+             the Bot page. The server-side rules are unchanged: changes are
+             staged, risk ceilings can only be tightened remotely, and every
+             action confirms on the server. -->
+        <section class="card controls config-settings-card" aria-labelledby="settings-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <h2 id="settings-title" class="section-title">Grid settings</h2>
+            </div>
+            <p id="config-snapshot-age" class="section-meta"></p>
+          </div>
+          <p id="staged-banner" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
+          <form id="config-full-form" class="config">
+            <div class="control-row suggest-row">
+              <button id="suggest-range" class="button button-quiet" type="button">Use suggested range</button>
+              <p id="suggest-note" class="control-note" role="status" hidden></p>
+            </div>
+            <div class="config-grid">
+              <label class="field">
+                <span class="field-label">Lowest price</span>
+                <input class="field-input" type="text" inputmode="decimal" name="lowerBound" />
+                <span id="config-state-lowerBound" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Highest price</span>
+                <input class="field-input" type="text" inputmode="decimal" name="upperBound" />
+                <span id="config-state-upperBound" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Number of grids</span>
+                <input class="field-input" type="text" inputmode="numeric" name="numGrids" />
+                <span id="config-state-numGrids" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Amount per order</span>
+                <input class="field-input" type="text" inputmode="decimal" name="quotePerOrder" />
+                <span id="config-state-quotePerOrder" class="config-value-state"></span>
+              </label>
+              <label class="field">
+                <span class="field-label">Total budget</span>
+                <input class="field-input" type="text" inputmode="decimal" name="totalQuoteCapital" />
+                <span id="config-state-totalQuoteCapital" class="config-value-state"></span>
+              </label>
+            </div>
+            <div class="grid-preview" aria-live="polite">
+              <p class="grid-preview-title">What these settings mean</p>
+              <dl id="grid-preview" class="grid-preview-list"></dl>
+              <p id="grid-preview-note" class="control-note"></p>
+              <div class="control-row">
+                <button id="backtest-run" class="button button-quiet" type="button">
+                  Backtest these settings on the last 7 days
+                </button>
+                <p id="backtest-status" class="control-note" role="status"></p>
+              </div>
+              <dl id="backtest-result" class="grid-preview-list" hidden></dl>
+              <p id="backtest-caveat" class="control-note" hidden>
+                A replay of past prices through the same engine, not a forecast. Fills are optimistic: no queue
+                position, no spread, no slippage. It flatters settings that trade often.
+              </p>
+            </div>
+            <details class="risk-limits">
+              <summary>Risk limits</summary>
+              <div class="config-grid">
+                <label class="field">
+                  <span class="field-label">Max daily loss</span>
+                  <input class="field-input" type="text" inputmode="decimal" name="maxDailyLossQuote" />
+                  <span id="config-state-maxDailyLossQuote" class="config-value-state"></span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Max unrealized loss</span>
+                  <input class="field-input" type="text" inputmode="decimal" name="maxUnrealizedLossQuote" />
+                  <span id="config-state-maxUnrealizedLossQuote" class="config-value-state"></span>
+                </label>
+              </div>
+              <p class="control-note">From this page a limit can only be lowered. Raising one is done on the host.</p>
+            </details>
+            <p id="geometry-refusal" class="notice notice-warn" role="status" hidden></p>
+            <div class="control-row settings-actions">
+              <button id="apply-settings" class="button button-primary" type="button">Save and restart</button>
+              <button id="config-full-submit" class="button button-quiet" type="submit">Save only</button>
+              <button id="apply-range" class="button" type="button" disabled>Apply this range now</button>
+              <details class="info">
+                <summary aria-label="What a restart does to the orders">ⓘ</summary>
+                <p id="geometry-restart-summary"></p>
+              </details>
+            </div>
+            <p id="apply-range-note" class="control-note" hidden></p>
+            <p id="restart-note" class="notice notice-warn" role="status" hidden></p>
+          </form>
+        </section>
+
+
+        <section class="card config-readonly-card" aria-labelledby="setup-title">
+          <div class="card-head">
+            <div class="card-heading">
+              <h2 id="setup-title" class="section-title">Bot setup</h2>
+            </div>
+          </div>
+          <dl id="setup" class="setup-list"></dl>
+          <p class="control-note">These are changed on the host, not from this page.</p>
+          <details class="all-settings">
+            <summary>All settings</summary>
+          <h3 id="refused-title" class="perf-title">Changed on the host only</h3>
           <dl id="refused-config" class="config-read-list">
             <div data-refused-key="useTestnet">
               <dt>useTestnet</dt>
@@ -425,39 +453,40 @@
               <dd id="refused-autopilotEnabled"></dd>
             </div>
           </dl>
-        </section>
-
-        <section class="card config-readonly-card" aria-labelledby="readonly-title">
-          <h2 id="readonly-title" class="section-title">Read-only settings</h2>
+          <h3 id="readonly-title" class="perf-title">Read-only here</h3>
           <dl id="readonly-config" class="config-read-list"></dl>
+          </details>
         </section>
         <section class="card tool-card candidates-card" aria-labelledby="candidates-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">From the last screening the bot recorded</p>
-              <h2 id="candidates-title" class="section-title">Candidates</h2>
+              <h2 id="candidates-title" class="section-title">Compare other pairs</h2>
             </div>
             <p id="candidates-age" class="section-meta"></p>
           </div>
           <ol id="candidates" class="rows"></ol>
           <p id="candidates-empty" class="empty">
-            No scan snapshot yet. Run a screening to rank the universe.
+            No comparison yet. Press Compare now.
           </p>
           <div class="control-row">
-            <button id="screen" class="button" type="button">Run screening</button>
+            <button id="screen" class="button" type="button">Compare now</button>
+            <details class="info">
+              <summary aria-label="What Compare does">ⓘ</summary>
+              <p>
+                Ranks the most traded pairs by how much their price swung back and forth over the last day,
+                which is what a grid earns from. The score is those swings per day, weighted by how much of the
+                day the pair actually traded; higher suits a grid better. It only reads the market: it never places, cancels or moves an
+                order. Switching the bot to another pair is a separate, deliberate step that cancels the
+                current grid.
+              </p>
+            </details>
             <p id="screen-status" class="control-note" role="status" aria-live="polite"></p>
           </div>
-          <p class="control-note">
-            Screening reads the market only &mdash; it ranks the universe and records the result. It never
-            places, cancels or moves an order. Switching symbol is a rotation, which flattens the current
-            grid, and stays a separate deliberate action.
-          </p>
         </section>
         <section class="card tool-card sizing-card" aria-labelledby="sizing-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">A calculator. It reads no account and writes no config.</p>
-              <h2 id="sizing-title" class="section-title">Sizing</h2>
+              <h2 id="sizing-title" class="section-title">Order size calculator</h2>
             </div>
           </div>
           <form id="sizing-form" class="config">
@@ -499,15 +528,14 @@
           </form>
           <pre id="sizing-out" class="report" hidden></pre>
           <p class="control-note">
-            Suggests numbers and says what would break. It never edits the config &mdash; type the result into
-            Staged changes yourself.
+            Suggests numbers and says what would break. It never changes anything: type the result into Grid
+            settings above yourself.
           </p>
         </section>
         <section class="card tool-card report-card" aria-labelledby="report-title">
           <div class="card-head">
             <div class="card-heading">
-              <p class="card-eyebrow">The same text npm run report prints, from the database only</p>
-              <h2 id="report-title" class="section-title">Report</h2>
+              <h2 id="report-title" class="section-title">Text report</h2>
             </div>
             <button id="report-toggle" class="button button-quiet" type="button" aria-expanded="false">
               Show

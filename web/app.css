@@ -1590,18 +1590,26 @@ body {
 }
 
 @media (min-width: 64rem) and (min-height: 42rem) {
-  /* Bot page (Amendment 2026-09-27): the grid with the engine under it on
-     the left, its settings on the right, then one tabbed card for history.
-     Nothing is sticky: a pinned grid beside a taller column read as floating. */
+  /* Bot page (Amendment 2026-09-27c): watching only. The market across the
+     top, then the grid with the engine under it on the left and the activity
+     tabs beside them. Nothing is sticky: a pinned card read as floating. */
   .overview-panel {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: auto auto 1fr;
     grid-template-areas:
-      "ladder ladder ladder ladder ladder settings settings settings settings settings settings settings"
-      "controls controls controls controls controls settings settings settings settings settings settings settings"
-      "streams streams streams streams streams streams streams streams streams streams streams streams";
+      "market market market market market market market market market market market market"
+      "ladder ladder ladder ladder ladder streams streams streams streams streams streams streams"
+      "controls controls controls controls controls streams streams streams streams streams streams streams";
     align-items: start;
+  }
+
+  .market-card {
+    grid-area: market;
+  }
+
+  .market-body {
+    grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr);
   }
 
   .ladder-panel {
@@ -1621,12 +1629,14 @@ body {
   }
 
   /* Tools: research and reference only; the settings moved beside the grid. */
+  /* Settings (Amendment 2026-09-27c): changing the grid first, the bot's
+     fixed setup beside it, then the three tools. */
   .config-panel {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     grid-template-areas:
       "intro intro intro intro intro intro"
-      "refused refused refused readonly readonly readonly"
+      "settings settings settings settings readonly readonly"
       "candidates candidates sizing sizing report report";
     align-items: start;
   }
@@ -1756,4 +1766,157 @@ body {
 
 .theme-select:hover {
   color: var(--text);
+}
+
+/* ---- Amendment 2026-09-27c: the Market card and Bot setup ------------------- */
+
+.market-body {
+  display: grid;
+  gap: 1.1rem;
+  align-items: start;
+}
+
+.market-plot {
+  min-width: 0;
+}
+
+.market-chart {
+  aspect-ratio: 16 / 6;
+  /* Tall enough on a phone that nine price tags do not crowd each other. */
+  min-height: 15rem;
+}
+
+.chart-level-buy,
+.chart-level-sell {
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-level-buy {
+  stroke: var(--buy);
+}
+
+.chart-level-sell {
+  stroke: var(--sell);
+}
+
+.chart-now {
+  stroke: var(--text);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.conditions {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0;
+}
+
+.condition {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius);
+  background: var(--slab-hi);
+  border-left: 3px solid var(--line-soft);
+}
+
+.condition dt {
+  color: var(--text-dim);
+  font-size: 0.86rem;
+}
+
+.condition dd {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.condition-value {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.condition-limit {
+  color: var(--text-faint);
+  font-size: 0.8rem;
+}
+
+.condition-ok {
+  border-left-color: var(--ok);
+}
+
+.condition-warn {
+  border-left-color: var(--warn);
+}
+
+.condition-alarm {
+  border-left-color: var(--alarm);
+}
+
+.setup-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0 0 0.9rem;
+}
+
+.setup-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 13rem) minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.setup-row dt {
+  color: var(--text-dim);
+  font-size: 0.88rem;
+}
+
+.setup-row dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.all-settings {
+  margin-top: 0.9rem;
+}
+
+.all-settings > summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 0.88rem;
+}
+
+.all-settings[open] > summary {
+  margin-bottom: 0.75rem;
+}
+
+/* Price tags on the market chart's grid lines, at the right edge. */
+.market-chart {
+  position: relative;
+}
+
+.chart-tag {
+  position: absolute;
+  right: 0.35rem;
+  transform: translateY(-50%);
+  font-size: 0.72rem;
+  line-height: 1;
+  padding: 0.12rem 0.3rem;
+  border-radius: 4px;
+  background: var(--slab);
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.chart-tag-buy {
+  color: var(--buy);
+}
+
+.chart-tag-sell {
+  color: var(--sell);
 }

@@ -2033,3 +2033,40 @@ uses its own tokens (`--on-primary`, `--on-warn`, `--on-alarm`, `--on-text`,
 The page tests check both palettes.
 
 Build order: 70. Light theme (this amendment).
+
+## Amendment 2026-09-27c — Watch on the Bot page, change in Settings (no order-path change)
+
+The operator: the Tools page is jargon they cannot read, grid settings do
+not belong on the Bot page, and the Bot page should carry data that helps
+watch the live market. This supersedes the 2026-09-17 and 2026-09-27
+placement of Grid settings beside the grid.
+
+**Bot page: watching.** Top to bottom: the masthead (unchanged), a Market
+card, the grid ladder beside the Engine card, and the Activity tabs.
+- Market card: a price chart of the last hours of closed 1m candles with
+  every grid level drawn across it (buy levels and sell levels in their
+  side colours) and the current price; beside it, what the regime gate
+  measures, each reading against its limit in words: choppiness (volatility
+  ratio vs volRatioMax), trend (EMA slope %/h vs emaSlopeMaxPct), spread (vs
+  its rolling median, spreadMaxRatio), big-candle cooldown, warm-up. Then
+  where the price sits in the range (% up the range, % to each edge) and the
+  autopilot's next scan and last decision when it runs.
+- Data: the gate already computes these values to decide; `GateStatus`
+  gains a `metrics` object carrying them. It decides nothing new: `green`
+  and `reasons` are unchanged. The chart reads `GET /api/market`, session
+  gated like every read, allow-listed: `{ symbol, candles: [[openTime,
+  close], ...] }` from an in-memory ring of at most 360 closed candles, fed by
+  the startup klines and the candles the market stream already delivers. No
+  REST from the web path (23.3).
+
+**Settings page (was Tools): changing.** Grid settings (moved, unchanged:
+the same form, preview, backtest, risk limits and Save / Save and restart /
+Apply this range now), then Bot setup in words (exchange, paper mode, pair,
+auto-recenter, fee, range-exit behaviour and the other operator-facing
+settings, with raw key names only inside a closed "All settings" list),
+then Compare other pairs (was Candidates), Order size calculator (was
+Sizing) and Text report. The route stays `#/config`.
+
+Nothing about any control, confirmation, write endpoint or order changes.
+
+Build order: 71. Bot page monitoring and Settings page (this amendment).

@@ -31,6 +31,29 @@ export interface GateStatus {
   green: boolean;
   /** Empty when green; human-readable red reasons otherwise. */
   reasons: string[];
+  /**
+   * Amendment 2026-09-27c: the readings the checks above were decided on, for
+   * the operator to watch. Display only: `green` and `reasons` are the whole
+   * decision, and nothing reads these to decide anything. A reading that
+   * cannot be taken yet (warm-up, too few spread samples) is null.
+   */
+  metrics?: GateMetrics;
+}
+
+export interface GateMetrics {
+  /** Recent 1m-return stdev over its baseline; red above volRatioMax. */
+  volRatio: number | null;
+  volRatioMax: number;
+  /** EMA slope over the last hour, %/h; red beyond +/- emaSlopeMaxPct. */
+  trendPctPerHour: number | null;
+  trendMaxPctPerHour: number;
+  /** Current spread over its rolling median; red above spreadMaxRatio. */
+  spreadRatio: number | null;
+  spreadMaxRatio: number;
+  /** Minutes of big-candle cooldown left; 0 when none. */
+  spikeCooldownMin: number;
+  /** Candles seen and needed while warming up; null once warm. */
+  warmup: { have: number; need: number } | null;
 }
 
 const MINUTE_MS = 60_000;
@@ -130,9 +153,20 @@ export class RegimeGate {
   evaluate(nowMs: number): GateStatus {
     const reasons: string[] = [];
     const cfg = this.#cfg;
+    const metrics: GateMetrics = {
+      volRatio: null,
+      volRatioMax: cfg.volRatioMax,
+      trendPctPerHour: null,
+      trendMaxPctPerHour: cfg.emaSlopeMaxPct,
+      spreadRatio: null,
+      spreadMaxRatio: cfg.spreadMaxRatio,
+      spikeCooldownMin: 0,
+      warmup: null,
+    };
 
     if (this.#candleCount < this.requiredCandles) {
       reasons.push(`warming up: ${this.#candleCount}/${this.requiredCandles} one-minute candles`);
+      metrics.warmup = { have: this.#candleCount, need: this.requiredCandles };
     } else {
       // Volatility ratio: stdev of 1m log returns, recent window vs baseline.
       const returns: number[] = [];
@@ -142,6 +176,7 @@ export class RegimeGate {
       const windowStd = stdev(returns.slice(-cfg.volWindowMin));
       const baseStd = stdev(returns);
       const ratio = windowStd / Math.max(baseStd, 1e-12);
+      if (baseStd > 1e-12) metrics.volRatio = ratio;
       if (baseStd > 1e-12 && ratio > cfg.volRatioMax) {
         reasons.push(`volatility ratio ${ratio.toFixed(2)} above max ${cfg.volRatioMax}`);
       }
@@ -152,6 +187,7 @@ export class RegimeGate {
         const last = this.#emaHistory[this.#emaHistory.length - 1]!;
         const minutes = this.#emaHistory.length - 1;
         const slopePctPerHour = ((last - first) / first) * 100 * (SLOPE_WINDOW_MIN / minutes);
+        metrics.trendPctPerHour = slopePctPerHour;
         if (Math.abs(slopePctPerHour) > cfg.emaSlopeMaxPct) {
           reasons.push(
             `trend: EMA(${cfg.emaPeriod}) slope ${slopePctPerHour >= 0 ? "+" : ""}${slopePctPerHour.toFixed(2)}%/h ` +
@@ -163,6 +199,7 @@ export class RegimeGate {
 
     // Spike cooldown (armed even during warm-up — a spike is a spike).
     if (this.#spikeUntilMs !== null && nowMs < this.#spikeUntilMs) {
+      metrics.spikeCooldownMin = (this.#spikeUntilMs - nowMs) / MINUTE_MS;
       reasons.push(`spike cooldown: ${((this.#spikeUntilMs - nowMs) / MINUTE_MS).toFixed(1)} min remaining`);
     }
 
@@ -171,6 +208,7 @@ export class RegimeGate {
       reasons.push("order book crossed or invalid");
     } else if (this.#lastSpreadRel !== null && this.#spreads.length >= SPREAD_MIN_SAMPLES) {
       const med = median(this.#spreads);
+      if (med > 0) metrics.spreadRatio = this.#lastSpreadRel / med;
       if (med > 0 && this.#lastSpreadRel > cfg.spreadMaxRatio * med) {
         reasons.push(
           `spread ${(this.#lastSpreadRel / med).toFixed(1)}x its rolling median (max ${cfg.spreadMaxRatio}x)`,
@@ -178,6 +216,6 @@ export class RegimeGate {
       }
     }
 
-    return { green: reasons.length === 0, reasons };
+    return { green: reasons.length === 0, reasons, metrics };
   }
 }

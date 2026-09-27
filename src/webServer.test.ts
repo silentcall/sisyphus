@@ -20,6 +20,7 @@ import {
   MAX_BODY_BYTES,
   MAX_CONNECTIONS,
   MAX_CYCLES_PER_RESPONSE,
+  MARKET_CANDLES,
   SECURITY_HEADERS,
   type WebServerDeps,
 } from "./webServer.js";
@@ -1446,6 +1447,45 @@ test("a control body that arrives as a JSON string, not an object, is rejected (
     assert.equal((await post(JSON.stringify(JSON.stringify({})))).status, 400);
   } finally {
     await server.close();
+    d.store.close();
+  }
+});
+
+test("Amendment 2026-09-27c: /api/market serves the in-memory candle ring, allow-listed, behind the gate", async () => {
+  const bare = deps({ config: configFixture() });
+  try {
+    const cookie = await directCookie(bare);
+    assert.equal((await handleRequest(bare, directGet("/api/market", cookie))).status, 404, "not wired: 404");
+  } finally {
+    bare.store.close();
+  }
+
+  const candles = Array.from({ length: MARKET_CANDLES + 40 }, (_, i) => ({
+    openTime: i * 60_000,
+    open: 1,
+    high: 2,
+    low: 0.5,
+    close: 8 + i / 1000,
+    secret: "never leaves",
+  }));
+  let reads = 0;
+  const d = deps({ config: configFixture(), market: () => ((reads += 1), { candles }) });
+  try {
+    assert.equal((await handleRequest(d, directGet("/api/market", ""))).status, 401);
+    assert.equal(reads, 0, "an unauthenticated request never reads the ring");
+    const cookie = await directCookie(d);
+    const post = directGet("/api/market", cookie);
+    post.method = "POST";
+    assert.equal((await handleRequest(d, post)).status, 405);
+    const res = await handleRequest(d, directGet("/api/market", cookie));
+    assert.equal(res.status, 200);
+    const body = responseJson(res);
+    assert.deepEqual(Object.keys(body).sort(), ["candles", "symbol"]);
+    assert.equal(body["symbol"], configFixture().symbol);
+    assert.equal(body["candles"].length, MARKET_CANDLES, "six hours at most");
+    assert.deepEqual(body["candles"][MARKET_CANDLES - 1], [(MARKET_CANDLES + 39) * 60_000, 8 + (MARKET_CANDLES + 39) / 1000]);
+    assert.ok(!String(res.body).includes("never leaves"), "only openTime and close leave");
+  } finally {
     d.store.close();
   }
 });

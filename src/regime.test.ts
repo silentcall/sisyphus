@@ -57,7 +57,29 @@ test("warm-up: red with a progress reason until enough candles", () => {
 test("calm seeded market: green with no reasons", () => {
   const { gate, lastTime } = seededGate();
   const status = gate.evaluate(lastTime);
-  assert.deepEqual(status, { green: true, reasons: [] });
+  assert.equal(status.green, true);
+  assert.deepEqual(status.reasons, []);
+  // Amendment 2026-09-27c: the readings behind the green, for display only.
+  const m = status.metrics!;
+  assert.equal(m.warmup, null);
+  assert.ok(m.volRatio !== null && m.volRatio <= m.volRatioMax);
+  assert.ok(m.trendPctPerHour !== null && Math.abs(m.trendPctPerHour) <= m.trendMaxPctPerHour);
+  assert.equal(m.spikeCooldownMin, 0);
+  assert.equal(m.spreadRatio, null, "no book ticks yet: no spread reading");
+});
+
+test("Amendment 2026-09-27c: the readings agree with the decision they explain", () => {
+  const { gate, lastTime } = seededGate();
+  const wild = Array.from({ length: 30 }, (_, i) => 60000 * (1 + (i % 2 === 0 ? 1 : -1) * 0.006));
+  gate.seed(candlesFrom(wild, lastTime, 60000));
+  const red = gate.evaluate(lastTime + 30 * MIN);
+  assert.ok(red.metrics!.volRatio! > red.metrics!.volRatioMax, "the ratio shown is the one that turned it red");
+  assert.ok(red.reasons.some((r) => r.startsWith(`volatility ratio ${red.metrics!.volRatio!.toFixed(2)}`)));
+
+  const fresh = new RegimeGate(CFG);
+  const warm = fresh.evaluate(0);
+  assert.deepEqual(warm.metrics!.warmup, { have: 0, need: fresh.requiredCandles });
+  assert.equal(warm.metrics!.volRatio, null);
 });
 
 test("volatility ratio: 30 minutes of violent chop turns the gate red", () => {
