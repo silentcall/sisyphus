@@ -1636,7 +1636,9 @@ test("2026-09-29: coin amounts carry their money value; $ only for a dollar-stab
   assert.equal(raw.moneyText(11.8364, "BTCUSDT"), "$11.84");
   assert.equal(raw.moneyText(0.25, "DOGEUSDC"), "$0.2500", "small sums keep their cents' worth");
   assert.deepEqual({ ...raw.pairAssets("ETHFDUSD") }, { base: "ETH", quote: "FDUSD", usd: true }, "FDUSD, not USD");
-  assert.equal(raw.moneyText(2, "ETHBTC"), "2.00", "a non-dollar quote never shows $");
+  assert.equal(raw.moneyText(2, "ETHBTC"), "2.00 BTC", "a non-dollar quote shows its code, never $");
+  assert.equal(raw.amountText("0.5", "0.036", "ETHBTC"), "0.5 ETH (0.0180 BTC)");
+  assert.deepEqual({ ...raw.pairAssets("BTCFDUSD") }, { base: "BTC", quote: "FDUSD", usd: true });
   const setup = JSON.parse(JSON.stringify(raw.setupRows([{ key: "symbol", running: "BTCUSDT", staged: "BTCUSDT" }])));
   assert.deepEqual(setup.map((r: { label: string }) => r.label), ["Pair", "Money is kept in"]);
   assert.match(setup[1].value, /USDT, which tracks the US dollar: every \$ on this page is USDT/);

@@ -123,7 +123,7 @@ export function startupRangeDecision(
   price: number,
   lastClosedClose: number | null,
   existingGrid: boolean,
-  configUnchanged: boolean,
+  gridUnchanged: boolean,
 ): StartupRangeDecision {
   if (!(Number.isFinite(price) && price > 0)) {
     return { kind: "refuse", message: `no usable price at startup (mid ${price}) — the order book may be empty` };
@@ -131,11 +131,13 @@ export function startupRangeDecision(
   const margin = rangeMarginViolation(config, price);
   if (margin === null) return { kind: "start" };
   if (!existingGrid) return { kind: "refuse", message: margin };
-  // Review 2026-09-24: the grid was built on the LAST run's config. A range
-  // edited since (by hand: every page path checks the margin first) is no
-  // grid a running bot ever had, so a typo must refuse, never cancel.
-  if (!configUnchanged) {
-    return { kind: "refuse", message: `${margin} (the config changed since the grid was built, so it is judged as a new grid)` };
+  // Review 2026-09-24: the grid was built on the LAST run's geometry. A range
+  // edited since (by hand: every page path that moves the grid checks the
+  // margin first) is no grid a running bot ever had, so a typo must refuse,
+  // never cancel. Review 2026-09-29: geometry only. A risk limit or order size
+  // saved with Save and restart while out of range must not strand the grid.
+  if (!gridUnchanged) {
+    return { kind: "refuse", message: `${margin} (the grid's range changed since it was built, so it is judged as a new grid)` };
   }
   if (lastClosedClose === null || !(Number.isFinite(lastClosedClose) && lastClosedClose > 0)) {
     return { kind: "refuse", message: `${margin} (and no closed candle to judge the existing grid by)` };
@@ -158,6 +160,25 @@ export function lastClosedCandleClose(candles: readonly Candle[], nowMs: number)
     if (c.openTime + 60_000 <= nowMs) return c.close;
   }
   return null;
+}
+
+/** Review 2026-09-29: the fields that define the grid itself. */
+export const GRID_GEOMETRY_META = "gridGeometry";
+export function gridGeometryKey(config: Pick<GridBotConfig, "symbol" | "lowerBound" | "upperBound" | "numGrids">): string {
+  return JSON.stringify([config.symbol, config.lowerBound, config.upperBound, config.numGrids]);
+}
+
+/** Whether the grid on the ledger is the one this config describes. A ledger
+ *  from before the geometry was recorded falls back to the whole-config
+ *  fingerprint, which can only be stricter. */
+export function gridGeometryUnchanged(
+  store: Pick<GridStore, "getMeta">,
+  config: GridBotConfig,
+  fingerprint: string,
+): boolean {
+  const recorded = store.getMeta(GRID_GEOMETRY_META);
+  if (recorded !== undefined) return recorded === gridGeometryKey(config);
+  return store.getMeta("configFingerprint") === fingerprint;
 }
 
 /** Amendment 2026-09-24 B: the ledger holds a grid for this symbol — any
@@ -828,7 +849,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     startMid,
     lastClosedCandleClose(startupCandles, Date.now()),
     ledgerHoldsGrid(store, config),
-    store.getMeta("configFingerprint") === fingerprint,
+    gridGeometryUnchanged(store, config, fingerprint),
   );
   if (startupRange.kind === "refuse") throw new ConfigError([startupRange.message]);
   if (startupRange.kind === "outside") {
@@ -871,6 +892,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   }
   store.setMeta("generation", String(generation));
   store.setMeta("configFingerprint", fingerprint);
+  // Review 2026-09-29: what "the grid a running bot had" means at the next
+  // startup. Written only once startup has passed the range decision.
+  store.setMeta(GRID_GEOMETRY_META, gridGeometryKey(config));
 
   const onEvent = (kind: string, message: string): void => {
     store.addEvent(kind, message);

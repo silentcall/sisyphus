@@ -1944,11 +1944,15 @@ disk starts on the next try.
 - "Existing grid" means the ledger for this symbol and environment holds any
   open order, any held inventory, or any PENDING_PAIR. Shadow orders do not
   count: step 6 expires them at every restart.
-- The grid must also be the one the last run traded: if the config
-  fingerprint changed since then (a hand edit; every page path checks the
-  margin first), the grid is judged as new and an out-of-range start
-  refuses, touching nothing (review 2026-09-24: a typo must never become a
-  cancel-all). An empty ledger is a
+- The grid must also be the one the last run traded: if its geometry (pair,
+  lowerBound, upperBound, numGrids, recorded at each successful start)
+  changed since then (a hand edit; every page path that moves the grid
+  checks the margin first), the grid is judged as new and an out-of-range
+  start refuses, touching nothing (review 2026-09-24: a typo must never
+  become a cancel-all). Only geometry counts (review 2026-09-29): a risk
+  limit or order size saved with Save and restart while out of range must
+  not strand the grid in a refusal loop. A ledger from before the geometry
+  was recorded falls back to the whole-config fingerprint. An empty ledger is a
   fresh grid: step 4 still refuses it (the config is simply wrong), with A's
   alert.
 - The ledger is opened, and its startup checks run, before step 4.

@@ -358,10 +358,18 @@
    * without the exchange's trailing zeros.
    */
   const USD_QUOTES = ["FDUSD", "USDT", "USDC", "TUSD", "BUSD", "USD"];
+  // Review 2026-09-29: the other quote assets Binance lists, so a non-dollar
+  // pair shows its own code instead of a bare number. Longest first, so
+  // FDUSD is never read as USD.
+  const QUOTES = [...USD_QUOTES, "BTC", "ETH", "BNB", "EUR", "TRY", "BRL", "JPY", "GBP", "AUD", "DAI"].sort(
+    (a, b) => b.length - a.length,
+  );
   function pairAssets(symbol) {
     const sym = String(symbol ?? "").toUpperCase();
-    const quote = USD_QUOTES.find((q) => sym.endsWith(q) && sym.length > q.length) ?? null;
-    return quote === null ? { base: null, quote: null, usd: false } : { base: sym.slice(0, -quote.length), quote, usd: true };
+    const quote = QUOTES.find((q) => sym.endsWith(q) && sym.length > q.length) ?? null;
+    return quote === null
+      ? { base: null, quote: null, usd: false }
+      : { base: sym.slice(0, -quote.length), quote, usd: USD_QUOTES.includes(quote) };
   }
 
   function moneyText(quoteAmount, symbol) {
@@ -697,7 +705,11 @@
       ["symbol", "Pair", (v) => String(v)],
       ["symbol", "Money is kept in", (v) => {
         const { usd, quote } = pairAssets(v);
-        return usd ? `${quote}, which tracks the US dollar: every $ on this page is ${quote}` : "the pair's second asset";
+        return usd
+          ? `${quote}, which tracks the US dollar: every $ on this page is ${quote}`
+          : quote
+            ? `${quote}; amounts on this page are in ${quote}, not dollars`
+            : "the pair's second asset";
       }],
       ["autopilotEnabled", "Auto-recenter", onOff],
       ["scanIntervalHours", "Auto-recenter checks every", (v) => `${v} hours`],

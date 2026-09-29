@@ -147,16 +147,42 @@ test("review: a successful start forgets the last refusal, so the same reason la
   assert.ok(started > 0 && cleared > started && cleared - started < 300);
 });
 
-test("review: an existing grid whose config changed since it was built is judged as a new grid, and refuses", () => {
+test("review: an existing grid whose range changed since it was built is judged as a new grid, and refuses", () => {
   // A hand-typed range that misses the price: before this, a hard-halt bot
   // would have cancelled every order over a typo.
   for (const cfg of [HALT, PAUSE]) {
     const d = startupRangeDecision(cfg, 65000, 65000, true, false);
     assert.equal(d.kind, "refuse");
-    assert.match((d as { message: string }).message, /config changed since the grid was built/);
+    assert.match((d as { message: string }).message, /the grid's range changed since it was built/);
   }
   // A changed config that the price sits inside starts as usual.
   assert.equal(startupRangeDecision(HALT, 55000, 55000, true, false).kind, "start");
   // Unchanged: the grid is the one a running bot had.
   assert.equal(startupRangeDecision(HALT, 65000, 65000, true, true).kind, "outside");
+});
+
+test("review 2026-09-29: only the grid's geometry decides 'unchanged'; a risk limit saved out of range does not strand it", async () => {
+  const { gridGeometryUnchanged, gridGeometryKey, GRID_GEOMETRY_META } = await import("./index.js");
+  const meta = new Map<string, string>();
+  const store = { getMeta: (k: string) => meta.get(k) };
+  const running = buildConfig({ lowerBound: 50000, upperBound: 60000, pauseBuysOnRangeExit: true });
+  meta.set(GRID_GEOMETRY_META, gridGeometryKey(running));
+  meta.set("configFingerprint", "old-fingerprint");
+  // Save and restart tightened a loss limit and resized orders: same grid.
+  const tightened = buildConfig({ lowerBound: 50000, upperBound: 60000, pauseBuysOnRangeExit: true, maxDailyLossQuote: 5, quotePerOrder: 10 });
+  assert.equal(gridGeometryUnchanged(store, tightened, "new-fingerprint"), true);
+  assert.equal(startupRangeDecision(tightened, 65000, 65000, true, true).kind, "outside", "starts paused, not refused");
+  // A different range, grid count or pair is a different grid.
+  for (const over of [{ upperBound: 61000 }, { numGrids: 9 }, { symbol: "ETHUSDT" }]) {
+    assert.equal(gridGeometryUnchanged(store, { ...running, ...over }, "old-fingerprint"), false, JSON.stringify(over));
+  }
+  // A ledger from before the geometry was recorded: the whole fingerprint, as before.
+  meta.delete(GRID_GEOMETRY_META);
+  assert.equal(gridGeometryUnchanged(store, tightened, "old-fingerprint"), true);
+  assert.equal(gridGeometryUnchanged(store, tightened, "new-fingerprint"), false);
+  // Written only after startup passed the range decision.
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const decided = index.indexOf("if (startupRange.kind === \"refuse\") throw new ConfigError");
+  const written = index.indexOf("store.setMeta(GRID_GEOMETRY_META, gridGeometryKey(config));");
+  assert.ok(decided > 0 && written > decided);
 });
