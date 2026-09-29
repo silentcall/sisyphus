@@ -376,8 +376,11 @@
     const n = Number(quoteAmount);
     if (!Number.isFinite(n)) return "\u2014";
     const { usd, quote } = pairAssets(symbol);
-    const digits = Math.abs(n) >= 1 ? 2 : 4;
-    return usd ? `$${n.toFixed(digits)}` : `${n.toFixed(digits)}${quote ? ` ${quote}` : ""}`;
+    if (usd) return `$${n.toFixed(Math.abs(n) >= 1 ? 2 : 4)}`;
+    // Review 2026-09-29: a coin-quoted value (BTC, ETH...) is small; cents-style
+    // rounding printed a 0.00003 BTC profit as 0.0000. Significant digits instead.
+    const text = n === 0 ? "0" : String(Number(n.toPrecision(4)));
+    return `${text}${quote ? ` ${quote}` : ""}`;
   }
 
   function amountText(qty, price, symbol) {
