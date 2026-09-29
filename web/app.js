@@ -20,6 +20,8 @@ const POLL_MS = 5000;
 const {
   LOG_PAGE_CAP,
   backtestPresentation,
+  amountText,
+  moneyText,
   configValueState,
   credentialAlarms,
   credentialFix,
@@ -188,7 +190,7 @@ function renderLadder(status) {
       "aria-label",
       side === null
         ? `Empty grid level at ${level.price}`
-        : `${level.side} ${level.qty ?? "unknown quantity"} at ${level.price}${pending ? ", pending" : ""}`,
+        : `${level.side} ${level.qty === null || level.qty === undefined ? "unknown quantity" : amountText(level.qty, level.price, status.symbol)} at ${level.price}${pending ? ", pending" : ""}`,
     );
     rung.appendChild(el("span", "rung-price", level.price));
 
@@ -208,7 +210,9 @@ function renderLadder(status) {
     }
     rung.appendChild(buyside);
     rung.appendChild(sellside);
-    rung.appendChild(el("span", "rung-size", side === null ? "" : pending ? "…" : (level.qty ?? "")));
+    // 2026-09-29: the coin amount with its money value, "0.00014 BTC ($11.90)".
+    const size = level.qty === null || level.qty === undefined ? "" : amountText(level.qty, level.price, status.symbol);
+    rung.appendChild(el("span", "rung-size", side === null ? "" : pending ? "…" : size));
     rungs.appendChild(rung);
   }
 
@@ -554,7 +558,7 @@ function renderFills(status) {
     const row = el("li", `row row-${fill.side === "BUY" ? "buy" : "sell"}`);
     row.appendChild(el("span", "row-time", clock(fill.ts)));
     row.appendChild(el("span", "row-side", fill.side));
-    row.appendChild(el("span", "row-body", `${fill.qty} @ ${fill.avgPrice} = ${fill.quote}`));
+    row.appendChild(el("span", "row-body", `${amountText(fill.qty, fill.avgPrice, status.symbol)} at ${fill.avgPrice}`));
     if (fill.partial) row.appendChild(el("span", "row-flag", "partial"));
     list.appendChild(row);
   }
@@ -595,7 +599,7 @@ function renderOrders(payload, status) {
     const v = orderView(order, mid, now, payload?.currentGeneration ?? null);
     const row = el("li", `row row-order row-${v.side === "BUY" ? "buy" : "sell"}`);
     row.appendChild(el("span", "row-side", v.side === "BUY" ? "Buy" : "Sell"));
-    row.appendChild(el("span", "row-body", `${v.size} at ${v.price}, ${v.level}`));
+    row.appendChild(el("span", "row-body", `${amountText(v.size, v.price, status?.symbol)} at ${v.price}, ${v.level}`));
     row.appendChild(el("span", "row-meta", `${v.distance} from price, placed ${v.age}`));
     if (v.partial) row.appendChild(el("span", "row-flag", "partly filled"));
     list.appendChild(row);
@@ -613,7 +617,9 @@ function renderCycles(payload) {
     row.appendChild(el("span", "row-side", `grid ${c.level}`));
     const net = Number(c.pnlQuote);
     const signed = Number.isFinite(net) ? `${net >= 0 ? "+" : "\u2212"}${Math.abs(net).toFixed(4)}` : "\u2014";
-    const body = el("span", "row-body", `${c.qty} bought for ${Number(c.buyQuote).toFixed(2)}, sold for ${Number(c.sellQuote).toFixed(2)}`);
+    const sym = lastStatus?.symbol;
+    const coin = amountText(c.qty, null, sym);
+    const body = el("span", "row-body", `${coin} bought for ${moneyText(c.buyQuote, sym)}, sold for ${moneyText(c.sellQuote, sym)}`);
     row.appendChild(body);
     const result = el(
       "span",

@@ -656,7 +656,7 @@ body {
 .rung {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(3.75rem, 5rem) minmax(0, 1fr) minmax(0, 1fr) minmax(3.25rem, 4.5rem);
+  grid-template-columns: minmax(3.75rem, 5rem) minmax(0, 1fr) minmax(0, 1fr) minmax(6.5rem, 9rem);
   align-items: center;
   gap: 0 0.6rem;
   height: var(--rung-gap);

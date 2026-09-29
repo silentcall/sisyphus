@@ -350,6 +350,37 @@
   /** A price or price gap with as many decimals as its size needs. Two fixed
    *  decimals collapse neighbouring grid lines on a pair priced under $1
    *  ("0.12" for every level) and show a real gap as "0.00". */
+  /**
+   * 2026-09-29: coin amounts with their money value beside them. The bot's
+   * money is the pair's quote asset; for the dollar stablecoins that is
+   * shown as "$" (USDT tracks the US dollar; the page says so once), for any
+   * other quote as the amount and its code. The coin keeps its own digits,
+   * without the exchange's trailing zeros.
+   */
+  const USD_QUOTES = ["FDUSD", "USDT", "USDC", "TUSD", "BUSD", "USD"];
+  function pairAssets(symbol) {
+    const sym = String(symbol ?? "").toUpperCase();
+    const quote = USD_QUOTES.find((q) => sym.endsWith(q) && sym.length > q.length) ?? null;
+    return quote === null ? { base: null, quote: null, usd: false } : { base: sym.slice(0, -quote.length), quote, usd: true };
+  }
+
+  function moneyText(quoteAmount, symbol) {
+    const n = Number(quoteAmount);
+    if (!Number.isFinite(n)) return "\u2014";
+    const { usd, quote } = pairAssets(symbol);
+    const digits = Math.abs(n) >= 1 ? 2 : 4;
+    return usd ? `$${n.toFixed(digits)}` : `${n.toFixed(digits)}${quote ? ` ${quote}` : ""}`;
+  }
+
+  function amountText(qty, price, symbol) {
+    const q = Number(qty);
+    if (!Number.isFinite(q)) return "\u2014";
+    const { base } = pairAssets(symbol);
+    const coin = `${Number(q.toPrecision(8))}${base ? ` ${base}` : ""}`;
+    const p = Number(price);
+    return Number.isFinite(p) && p > 0 ? `${coin} (${moneyText(q * p, symbol)})` : coin;
+  }
+
   function priceText(value) {
     const n = Number(value);
     if (!Number.isFinite(n)) return "\u2014";
@@ -664,6 +695,10 @@
       ["useTestnet", "Exchange", (v) => (v === true ? "Binance testnet (practice money)" : v === false ? "Binance (real money)" : "unknown")],
       ["shadowMode", "Paper trading", (v) => (v === true ? "on: watches the market, places no orders" : v === false ? "off: places real orders" : "unknown")],
       ["symbol", "Pair", (v) => String(v)],
+      ["symbol", "Money is kept in", (v) => {
+        const { usd, quote } = pairAssets(v);
+        return usd ? `${quote}, which tracks the US dollar: every $ on this page is ${quote}` : "the pair's second asset";
+      }],
       ["autopilotEnabled", "Auto-recenter", onOff],
       ["scanIntervalHours", "Auto-recenter checks every", (v) => `${v} hours`],
       ["maxRotationsPer30d", "Switches to another pair by itself", (v) => (v === 0 ? "never" : `at most ${v} times in 30 days`)],
@@ -909,6 +944,9 @@
     backtestPresentation,
     orderView,
     priceText,
+    amountText,
+    moneyText,
+    pairAssets,
     suggestedRange,
     settingCaption,
     stagedBanner,

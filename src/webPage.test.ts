@@ -1622,3 +1622,27 @@ test("Amendment 2026-09-27c: a Restart held back by unsaved Settings says why, o
   const gate = jsCode.slice(jsCode.indexOf("function applyRestartGate"));
   assert.match(gate.slice(0, gate.indexOf("\n}")), /notice\(\s*\$\("engine-restart-note"\),\s*unsaved \?/);
 });
+
+test("2026-09-29: coin amounts carry their money value; $ only for a dollar-stablecoin quote", () => {
+  const raw = browserLogic() as unknown as {
+    amountText: (q: unknown, p: unknown, s: unknown) => string;
+    moneyText: (q: unknown, s: unknown) => string;
+    pairAssets: (s: unknown) => { base: string | null; quote: string | null; usd: boolean };
+    setupRows: (k: unknown) => { key: string; label: string; value: string }[];
+  };
+  assert.equal(raw.amountText("0.00014000", "85103.86", "BTCUSDT"), "0.00014 BTC ($11.91)");
+  assert.equal(raw.amountText("0.00014", null, "BTCUSDT"), "0.00014 BTC", "no price, no value invented");
+  assert.equal(raw.amountText("—", "1", "BTCUSDT"), "—");
+  assert.equal(raw.moneyText(11.8364, "BTCUSDT"), "$11.84");
+  assert.equal(raw.moneyText(0.25, "DOGEUSDC"), "$0.2500", "small sums keep their cents' worth");
+  assert.deepEqual({ ...raw.pairAssets("ETHFDUSD") }, { base: "ETH", quote: "FDUSD", usd: true }, "FDUSD, not USD");
+  assert.equal(raw.moneyText(2, "ETHBTC"), "2.00", "a non-dollar quote never shows $");
+  const setup = JSON.parse(JSON.stringify(raw.setupRows([{ key: "symbol", running: "BTCUSDT", staged: "BTCUSDT" }])));
+  assert.deepEqual(setup.map((r: { label: string }) => r.label), ["Pair", "Money is kept in"]);
+  assert.match(setup[1].value, /USDT, which tracks the US dollar: every \$ on this page is USDT/);
+  assert.match(html, /<span class="field-label">Amount per order \(\$\)<\/span>/);
+  // Wiring: ladder, orders and fills all show the pair's amount with its value.
+  assert.match(jsCode, /amountText\(level\.qty, level\.price, status\.symbol\)/);
+  assert.match(jsCode, /amountText\(v\.size, v\.price, status\?\.symbol\)/);
+  assert.match(jsCode, /amountText\(fill\.qty, fill\.avgPrice, status\.symbol\)/);
+});
