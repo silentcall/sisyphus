@@ -616,15 +616,18 @@ function renderCycles(payload) {
     row.appendChild(el("span", "row-time", clock(c.closedAt)));
     row.appendChild(el("span", "row-side", `grid ${c.level}`));
     const net = Number(c.pnlQuote);
-    const signed = Number.isFinite(net) ? `${net >= 0 ? "+" : "\u2212"}${Math.abs(net).toFixed(4)}` : "\u2014";
     const sym = lastStatus?.symbol;
+    // Review 2026-10-16: the result reads in the same money as the costs beside
+    // it. A bare "+0.0741" next to "sold for $11.84" named no currency at all,
+    // and on a coin-quoted pair it named the wrong one by implication.
+    const signed = Number.isFinite(net) ? `${net >= 0 ? "+" : "\u2212"}${moneyText(Math.abs(net), sym)}` : "\u2014";
     const coin = amountText(c.qty, null, sym);
     const body = el("span", "row-body", `${coin} bought for ${moneyText(c.buyQuote, sym)}, sold for ${moneyText(c.sellQuote, sym)}`);
     row.appendChild(body);
     const result = el(
       "span",
       `row-net ${c.unvalued ? "" : net > 0 ? "num-up" : net < 0 ? "num-down" : ""}`.trim(),
-      c.unvalued ? `${signed}, fee not valued yet` : `${signed} after ${Number(c.feeQuote).toFixed(4)} fees`,
+      c.unvalued ? `${signed}, fee not valued yet` : `${signed} after ${moneyText(c.feeQuote, sym)} fees`,
     );
     row.appendChild(result);
     list.appendChild(row);

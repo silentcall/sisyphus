@@ -1649,4 +1649,10 @@ test("2026-09-29: coin amounts carry their money value; $ only for a dollar-stab
   assert.match(jsCode, /amountText\(level\.qty, level\.price, status\.symbol\)/);
   assert.match(jsCode, /amountText\(v\.size, v\.price, status\?\.symbol\)/);
   assert.match(jsCode, /amountText\(fill\.qty, fill\.avgPrice, status\.symbol\)/);
+  // The cycle's result reads in the same money as the costs beside it.
+  assert.match(jsCode, /\$\{moneyText\(Math\.abs\(net\), sym\)\}/);
+  assert.match(jsCode, /after \$\{moneyText\(c\.feeQuote, sym\)\} fees/);
+  assert.doesNotMatch(jsCode, /Math\.abs\(net\)\.toFixed\(4\)/, "no bare, unnamed money in a cycle row");
+  // The live-price chip has a gutter of its own, so it covers no rung's amount.
+  assert.match(css, /grid-template-columns:[^;]*minmax\(6\.5rem, 9rem\) 5\.5rem;/);
 });
