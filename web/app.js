@@ -231,7 +231,14 @@ function renderLadder(status) {
   // orientation and font-size changes without measuring the DOM.
   marker.style.bottom = `${clamped * 100}%`;
   marker.className = outside ? "marker marker-out" : "marker";
-  $("marker-price").textContent = outside ? `${plain(mid)} out of range` : plain(mid);
+  // Review 2026-10-16: the chip says the price and nothing else. "out of range"
+  // made it three times its gutter, so it covered the rung it sits on — and the
+  // state is already said twice over: this chip turns alarm-red (.marker-out),
+  // and the Market card's "Price in range" row reads "above/below the range
+  // by N%" in words. The full sentence stays as the marker's tooltip.
+  const price = $("marker-price");
+  price.textContent = plain(mid);
+  price.title = outside ? `${plain(mid)} — outside the grid range` : plain(mid);
   show(marker, true);
 }
 
@@ -572,7 +579,7 @@ function renderEvents(events) {
   for (const event of rows) {
     // 24.1: a plain sentence and a tone. The raw engine text stays reachable
     // as the row's title here, and in full on the Logs route.
-    const said = describeEvent(event);
+    const said = describeEvent(event, lastStatus?.symbol);
     const row = el("li", `row row-tone-${said.tone}`);
     row.appendChild(el("span", "row-time", clock(event.ts)));
     row.appendChild(el("span", "row-dot"));
@@ -1636,7 +1643,7 @@ function applyGeometryRefusal() {
 let backtestPolling = null;
 
 function renderBacktest(b) {
-  const view = backtestPresentation(b, Date.now());
+  const view = backtestPresentation(b, Date.now(), lastStatus?.symbol);
   const status = $("backtest-status");
   status.textContent = view.status;
   status.className = view.failed || view.halted ? "control-note grid-preview-problem" : "control-note";

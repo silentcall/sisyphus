@@ -1058,7 +1058,7 @@ test("2026-09-17 review: Restart is blocked while the settings boxes hold unsave
 // ---- Section 24 stage 1 ---------------------------------------------------------
 
 interface Section24Logic {
-  describeEvent: (e: { kind: string; message: string }) => { text: string; tone: string; raw: string };
+  describeEvent: (e: { kind: string; message: string }, symbol?: string) => { text: string; tone: string; raw: string };
   orderView: (o: Record<string, unknown>, mid: number, now: number) => Record<string, unknown>;
   healthItems: (s: Record<string, unknown>, beatAgeMs: number, pollMs: number) => { label: string; value: string; tone: string }[];
 }
@@ -1066,7 +1066,7 @@ function section24(): Section24Logic {
   const raw = browserLogic() as unknown as Section24Logic;
   const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   return {
-    describeEvent: (e) => plain(raw.describeEvent(e)),
+    describeEvent: (e, symbol) => plain(raw.describeEvent(e, symbol)),
     orderView: (o, m, n) => plain(raw.orderView(o, m, n)),
     healthItems: (s, a, p) => plain(raw.healthItems(s, a, p)),
   };
@@ -1079,8 +1079,8 @@ test("24.1: engine events read as plain sentences with a tone, and unknown text 
     ["gate", "gate GREEN: trading enabled", /buying is allowed/, "ok"],
     ["halt", "market data stale for 41s (> 30s) — never trade blind", /Bot halted: no market data for 41s/, "alarm"],
     ["halt", "daily loss limit reached", /Bot halted: daily loss limit reached/, "alarm"],
-    ["cycle", "cycle closed at L3: PnL 0.2051 (fees 0.0180)", /Grid 3 completed a buy and sell: \+0\.2051 after 0\.0180/, "ok"],
-    ["cycle", "cycle closed at L3: PnL -0.0100 (fees 0.0180)", /−0\.0100/, "warn"],
+    ["cycle", "cycle closed at L3: PnL 0.2051 (fees 0.0180)", /Grid 3 completed a buy and sell: \+0\.2051 after 0\.018/, "ok"],
+    ["cycle", "cycle closed at L3: PnL -0.0100 (fees 0.0180)", /−0\.01/, "warn"],
     ["stream", "user-data stream gap epoch 2: pausing new orders — closed", /new orders paused/, "alarm"],
     ["warn", "feePctPerSide 0.00075 assumes the BNB discount but fees are paid in USDT — discount NOT active", /BNB discount.*not active/, "warn"],
     ["pair", "repricing SELL: level L4 -> L5 (price moved)", /from grid 4 to grid 5/, "neutral"],
@@ -1096,6 +1096,25 @@ test("24.1: engine events read as plain sentences with a tone, and unknown text 
   // Halts and stream gaps are never softened below alarm.
   assert.equal(describeEvent({ kind: "halt", message: "anything" }).tone, "alarm");
   assert.equal(describeEvent({ kind: "quarantine", message: "anything" }).tone, "alarm");
+});
+
+test("2026-10-16: a cycle in the log names its money, like the Cycles tab beside it", () => {
+  const { describeEvent } = section24();
+  const closed = { kind: "cycle", message: "cycle closed at L3: PnL 0.2051 (fees 0.0180)" };
+  assert.equal(
+    describeEvent(closed, "BTCUSDT").text,
+    "Grid 3 completed a buy and sell: +$0.2051 after $0.0180 in fees",
+  );
+  assert.equal(
+    describeEvent(closed, "ETHBTC").text,
+    "Grid 3 completed a buy and sell: +0.2051 BTC after 0.018 BTC in fees",
+    "a coin-quoted pair never implies dollars",
+  );
+  // No symbol in hand (the first paint, before any status): a bare number, as before.
+  assert.match(describeEvent(closed).text, /\+0\.2051 after 0\.018 in fees/);
+  // The wiring: the log and the backtest rows are given the running symbol.
+  assert.match(jsCode, /describeEvent\(event, lastStatus\?\.symbol\)/);
+  assert.match(jsCode, /backtestPresentation\(b, Date\.now\(\), lastStatus\?\.symbol\)/);
 });
 
 test("24.1: a shutdown event says what happened, never 'stopped' for a request that was ignored or queued", () => {
@@ -1178,7 +1197,7 @@ test("24.1: the Bot page has one tabbed Activity card, fetches orders and cycles
   for (const tab of ["cycles", "fills", "log"]) assert.match(bot, new RegExp(`id="panel-${tab}"[^>]*hidden`));
   assert.match(jsCode, /e\.key === "ArrowRight" \? 1 : e\.key === "ArrowLeft" \? -1/, "arrow keys move between tabs");
   assert.match(jsCode, /route === "overview"\) \{[\s\S]*?api\("\/api\/orders"\)[\s\S]*?api\("\/api\/cycles\?limit=50"\)/);
-  assert.match(jsCode, /const said = describeEvent\(event\)/);
+  assert.match(jsCode, /const said = describeEvent\(event, lastStatus\?\.symbol\)/);
   assert.match(jsCode, /body\.setAttribute\("title", said\.raw\)/, "the raw engine text stays reachable");
   // The Logs route still renders raw kind and message, unmapped.
   const eventRow = jsCode.slice(jsCode.indexOf("function eventRow"), jsCode.indexOf("function updateLogMeta"));
@@ -1290,13 +1309,16 @@ test("24.2: the engine runs the backtest on a worker with no inherited flags and
 });
 
 test("24.1 review: the log mapping matches the engine's real halt and partial-cycle text", () => {
-  const raw = browserLogic() as unknown as { describeEvent: (e: { kind: string; message: string }) => { text: string; tone: string } };
-  const d = (kind: string, message: string) => JSON.parse(JSON.stringify(raw.describeEvent({ kind, message }))) as { text: string; tone: string };
+  const raw = browserLogic() as unknown as {
+    describeEvent: (e: { kind: string; message: string }, symbol?: string) => { text: string; tone: string };
+  };
+  const d = (kind: string, message: string, symbol = "BTCUSDT") =>
+    JSON.parse(JSON.stringify(raw.describeEvent({ kind, message }, symbol))) as { text: string; tone: string };
   // index.ts formats the stale-data halt with one decimal.
   assert.match(d("halt", "market data stale for 12.5s (> 30s) — never trade blind").text, /no market data for 12\.5s/);
   // engine.ts can close part of a cycle.
   const partial = d("cycle", "cycle partially closed at L4: PnL 0.1200 (fees 0.0100)");
-  assert.match(partial.text, /Grid 4 partly completed a buy and sell: \+0\.1200 after 0\.0100/);
+  assert.match(partial.text, /Grid 4 partly completed a buy and sell: \+\$0\.1200 after \$0\.0100/);
   assert.equal(partial.tone, "ok");
 });
 
@@ -1654,5 +1676,22 @@ test("2026-09-29: coin amounts carry their money value; $ only for a dollar-stab
   assert.match(jsCode, /after \$\{moneyText\(c\.feeQuote, sym\)\} fees/);
   assert.doesNotMatch(jsCode, /Math\.abs\(net\)\.toFixed\(4\)/, "no bare, unnamed money in a cycle row");
   // The live-price chip has a gutter of its own, so it covers no rung's amount.
-  assert.match(css, /grid-template-columns:[^;]*minmax\(6\.5rem, 9rem\) 5\.5rem;/);
+  // Review 2026-10-16: the bars keep a floor so the gutter is not paid for by
+  // collapsing them at phone width, and the amount gives way first (it has
+  // overflow/ellipsis of its own, and the Orders tab repeats it).
+  assert.match(
+    css,
+    /grid-template-columns: minmax\(3\.75rem, 5rem\) minmax\(1\.5rem, 1fr\) minmax\(1\.5rem, 1fr\) minmax\(0, 9rem\) 5\.5rem;/,
+  );
+  // The chip can never outgrow that gutter, whatever it is asked to say.
+  const chip = css.slice(css.indexOf(".marker-price {"));
+  const chipRule = chip.slice(0, chip.indexOf("}"));
+  assert.match(chipRule, /max-width: 5\.5rem;/);
+  assert.match(chipRule, /text-overflow: ellipsis;/);
+  // ...which is why it says the price and nothing else: "out of range" was
+  // three times the gutter wide. The state is said by the chip's alarm colour
+  // and by the Market card's own row.
+  assert.doesNotMatch(jsCode, /\$\{plain\(mid\)\} out of range/);
+  assert.match(jsCode, /price\.title = outside \?/);
+  assert.match(css, /\.marker-out \.marker-price \{/);
 });

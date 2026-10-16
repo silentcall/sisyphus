@@ -659,8 +659,12 @@ body {
   /* Review 2026-10-16: the last column is an empty gutter the live-price chip
      sits in. Without it the chip, which is right-aligned over the whole
      ladder, covered the resting amount on the rung nearest the price — the
-     one rung an operator is most likely to be reading. */
-  grid-template-columns: minmax(3.75rem, 5rem) minmax(0, 1fr) minmax(0, 1fr) minmax(6.5rem, 9rem) 5.5rem;
+     one rung an operator is most likely to be reading.
+     Measured at 320px: the gutter was paid for entirely by the two bar
+     columns, which collapsed to 0 and took the ladder's whole shape with
+     them. The bars keep a floor, and the amount — which also reads in the
+     Orders tab — gives way first through its own ellipsis. */
+  grid-template-columns: minmax(3.75rem, 5rem) minmax(1.5rem, 1fr) minmax(1.5rem, 1fr) minmax(0, 9rem) 5.5rem;
   align-items: center;
   gap: 0 0.6rem;
   height: var(--rung-gap);
@@ -771,6 +775,11 @@ body {
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
   white-space: nowrap;
+  /* The chip may never outgrow the gutter reserved for it above, whatever it
+     is asked to say: beyond the gutter it covers a rung's amount again. */
+  max-width: 5.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .marker-out::before {

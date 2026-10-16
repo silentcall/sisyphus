@@ -241,7 +241,7 @@
   /** An engine event as one plain sentence and a tone (24.1). The mapping is
    *  a convenience over the raw text, never a replacement: anything it does
    *  not recognise comes back verbatim, and the Logs tab always shows raw. */
-  function describeEvent(event) {
+  function describeEvent(event, symbol) {
     const kind = String(event?.kind ?? "");
     const message = String(event?.message ?? "");
     const said = (text, tone = "neutral") => ({ text, tone, raw: message });
@@ -271,8 +271,14 @@
         if ((m = /^cycle (partially )?closed at L(\d+): PnL (-?[\d.]+) \(fees ([\d.]+)\)/.exec(message))) {
           const what = m[1] ? "partly completed a buy and sell" : "completed a buy and sell";
           const pnl = Number(m[3]);
-          const signed = `${pnl >= 0 ? "+" : "−"}${Math.abs(pnl).toFixed(4)}`;
-          return said(`Grid ${m[2]} ${what}: ${signed} after ${Number(m[4]).toFixed(4)} in fees`, pnl >= 0 ? "ok" : "warn");
+          // Review 2026-10-16: the same money the Cycles tab beside this log
+          // now names. A bare "+0.0741" named no currency, and on a
+          // coin-quoted pair it implied the wrong one.
+          const signed = `${pnl >= 0 ? "+" : "−"}${moneyText(Math.abs(pnl), symbol)}`;
+          return said(
+            `Grid ${m[2]} ${what}: ${signed} after ${moneyText(Number(m[4]), symbol)} in fees`,
+            pnl >= 0 ? "ok" : "warn",
+          );
         }
         break;
       case "order":
@@ -432,7 +438,7 @@
   }
 
   /** 24.2: the backtest job as words. Never a projection: past window only. */
-  function backtestPresentation(b, nowMs) {
+  function backtestPresentation(b, nowMs, symbol) {
     if (!b || b.state === "idle") return { status: "", rows: [], showCaveat: false, running: false };
     if (b.state === "running") {
       const secs = Math.max(0, Math.round((nowMs - b.startedAtMs) / 1000));
@@ -442,12 +448,12 @@
       return { status: `The backtest failed: ${b.error}`, rows: [], showCaveat: false, running: false, failed: true };
     }
     const s = b.summary ?? {};
-    const money = (n) => `${n >= 0 ? "+" : "\u2212"}${Math.abs(Number(n)).toFixed(4)}`;
+    const money = (n) => `${n >= 0 ? "+" : "\u2212"}${moneyText(Math.abs(Number(n)), symbol)}`;
     const rows = [
       ["Completed grids", String(s.cycles)],
       ["Net after fees", money(s.netQuote)],
-      ["Fees", Number(s.feeQuote).toFixed(4)],
-      ["Worst drop on held coin", Number(s.worstDrawdownQuote).toFixed(2)],
+      ["Fees", moneyText(Number(s.feeQuote), symbol)],
+      ["Worst drop on held coin", moneyText(Number(s.worstDrawdownQuote), symbol)],
       ["Time outside the range", `${Number(s.outOfRangePct).toFixed(0)}%`],
       ["Time buying was paused", `${Number(s.gateRedPct).toFixed(0)}%`],
     ];
