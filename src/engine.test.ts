@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Engine, WouldMatchRejection, type OrderGateway, type GateLike } from "./engine.js";
+import { Engine, OrderRefused, WouldMatchRejection, type OrderGateway, type GateLike } from "./engine.js";
 import { buildConfig } from "./config.js";
 import { parseSymbolFilters } from "./exchangeFilters.js";
 import { parseClientOrderId } from "./grid.js";
@@ -49,10 +49,18 @@ class TestGateway implements OrderGateway {
   #attempts = 0;
   #nextId = 1000;
   beforePlace: ((p: PlacedOrder) => Promise<void>) | null = null;
+  /** Return an error to make a placement fail with it (null = accept). */
+  refuse: (p: PlacedOrder) => Error | null = () => null;
+  /** Every placement REST call made, accepted or not. */
+  get attempts(): number {
+    return this.#attempts;
+  }
 
   async placeLimitMaker(p: PlacedOrder): Promise<{ orderId: number }> {
     this.#attempts++;
     if (this.rejectWouldMatch(p, this.#attempts)) throw new WouldMatchRejection();
+    const refused = this.refuse(p);
+    if (refused) throw refused;
     await this.beforePlace?.(p);
     this.placed.push(p);
     return { orderId: this.#nextId++ };
@@ -2718,5 +2726,181 @@ test("review: shadow orders expire at restart, so they are no grid (shadow inven
   await engine.start(55499, 55501);
   assert.ok(store.openOrders().length > 0, "the shadow engine did place orders");
   assert.equal(ledgerHoldsGrid(store, { ...CONFIG, shadowMode: true }), false);
+  store.close();
+});
+
+
+// ---- 2026-10-17: pending-pair retry throttle and the reprice direction ----------
+
+test("a pending SELL that keeps being refused is retried at most every 2s, not on every tick", async () => {
+  let clock = 1_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => clock);
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  gateway.rejectWouldMatch = (p) => p.side === "SELL";
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1, "every attempt was refused, so the obligation is durable");
+
+  const afterFill = gateway.attempts;
+  // A whipsaw: fifty book updates inside one second, the exchange refusing each time.
+  for (let i = 0; i < 50; i++) {
+    clock += 20;
+    await engine.onBookTicker(55499, 55501);
+  }
+  assert.ok(
+    gateway.attempts - afterFill <= 5,
+    `one retry (up to 5 attempts) inside the 2s window, not 50 x 5: made ${gateway.attempts - afterFill}`,
+  );
+
+  clock += 2_000;
+  const before = gateway.attempts;
+  await engine.onBookTicker(55499, 55501);
+  assert.ok(gateway.attempts > before, "after the window the retry runs again");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1, "still pending: nothing was ever placed");
+  store.close();
+});
+
+test("a refused SELL never lands below its lot's intended level, even when a lower level is free", async () => {
+  const { engine, store, gateway } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  // Another SELL already rests on the pair's intended level (56000), so the
+  // intended level is occupied. The old search ran from level 0 upward and
+  // would take the first free level above the ask: 55000, the lot's own cost.
+  store.recordPendingNew({
+    symbol: "BTCUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 6,
+    price: "56000.00",
+    origQty: "0.00010",
+    pairClientOrderId: null,
+    clientOrderId: "g1_S_L6_squat",
+  });
+  store.ackOrder("g1_S_L6_squat", 777);
+  await engine.onBookTicker(54899, 54901); // the ask is now BELOW the buy's own price
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  const sells = gateway.placed.filter((p) => p.side === "SELL");
+  assert.ok(sells.length > 0, "the sell is placed somewhere");
+  for (const sell of sells) {
+    assert.ok(
+      Number(sell.price) > 55000,
+      `a sell at ${sell.price} is at or below the lot's cost 55000.00 and cannot profit`,
+    );
+  }
+  assert.equal(sells[sells.length - 1]!.price, "57000.00", "the next free level above the intended one");
+  store.close();
+});
+
+
+// ---- 2026-10-17: an order the exchange refused is not an order of unknown fate ----
+
+const NO_BALANCE = () => new OrderRefused("insufficient balance", "Account has insufficient balance for requested action.");
+const candleInRange = (at: number): Candle => ({ openTime: at - 60_000, open: 55000, high: 55050, low: 54950, close: 55000 });
+
+test("a BUY refused for balance pauses buys; it never halts and never cancels the book", async () => {
+  let clock = 5_000_000;
+  const { engine, store, gateway, alerts } = build({}, undefined, () => clock);
+  gateway.refuse = (p) => (p.side === "BUY" ? NO_BALANCE() : null);
+  await engine.start(55499, 55501);
+
+  assert.equal(engine.halted, false, "a refusal is a known outcome, not a reason to cancel everything");
+  assert.equal(gateway.cancelAllCalls, 0);
+  assert.equal(gateway.attempts, 1, "the arming pass stops at the first refusal: every level is the same size");
+  assert.equal(store.openOrders().length, 0);
+  assert.equal(store.ordersByStatus("REJECTED").length, 1, "the write-ahead row is closed, not left pending");
+  assert.match(engine.buysPaused ?? "", /insufficient balance/);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0]!, /refused a BUY \(insufficient balance\)/);
+
+  // Still refusing when the pause ends: one more attempt, paused again.
+  clock += 10 * 60_000;
+  await engine.onCandleClose(candleInRange(clock));
+  assert.equal(gateway.attempts, 2, "exactly one retry after the pause, not one per level");
+  assert.equal(engine.halted, false);
+  assert.match(engine.buysPaused ?? "", /insufficient balance/);
+
+  // The cause clears (a sell freed quote): the next window arms the grid again.
+  gateway.refuse = () => null;
+  clock += 10 * 60_000;
+  await engine.onCandleClose(candleInRange(clock));
+  assert.equal(engine.buysPaused, null, "the pause lifts by itself");
+  assert.ok(store.openOrders().some((o) => o.side === "BUY"), "buys are resting again");
+  store.close();
+});
+
+test("a SELL refused by the exchange keeps its pairing pending and halts nothing", async () => {
+  let clock = 7_000_000;
+  const { engine, store, gateway, alerts } = build({}, undefined, () => clock);
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  gateway.refuse = (p) => (p.side === "SELL" ? new OrderRefused("rate limited", "429") : null);
+
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  assert.equal(engine.halted, false);
+  assert.equal(gateway.cancelAllCalls, 0, "a halt here would cancel the other resting buys too");
+  const pending = store.pendingPairs("BTCUSDT");
+  assert.equal(pending.length, 1, "the bought coin's obligation is durable");
+  assert.equal(pending[0]!.qty, "0.00018");
+  assert.match(engine.buysPaused ?? "", /rate limited/, "no NEW risk while a sell cannot be placed");
+  assert.equal(alerts.filter((a) => /refused a SELL/.test(a)).length, 1);
+
+  // The cause persists. The first retry is refused too, which earns the pair a
+  // long backoff: no more write-ahead rows and events every 2 seconds.
+  clock += 2_000;
+  await engine.onBookTicker(55499, 55501);
+  const afterRefusedRetry = gateway.attempts;
+  for (const dt of [10_000, 20_000, 25_000]) {
+    clock += dt;
+    await engine.onBookTicker(55499, 55501);
+  }
+  assert.equal(gateway.attempts, afterRefusedRetry, "no attempt for 55s after a refusal");
+  clock += 6_000;
+  await engine.onBookTicker(55499, 55501);
+  assert.equal(gateway.attempts, afterRefusedRetry + 1, "one attempt once the 60s backoff is over");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+
+  gateway.refuse = () => null;
+  clock += 61_000;
+  await engine.onBookTicker(55499, 55501);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0, "settled once the sell is placed");
+  const sell = gateway.placed.filter((p) => p.side === "SELL");
+  assert.equal(sell.length, 1);
+  assert.equal(sell[0]!.price, "56000.00");
+  store.close();
+});
+
+test("a placement error that proves nothing still halts: the outcome is unknown", async () => {
+  const { engine, store, gateway, events } = build();
+  gateway.refuse = () => new Error("network error: outcome unknown and POST was not retried");
+  await engine.start(55499, 55501);
+  assert.equal(engine.halted, true);
+  assert.equal(gateway.cancelAllCalls, 1);
+  assert.ok(events.some((e) => e.startsWith("halt:") && e.includes("placement outcome unknown")));
   store.close();
 });

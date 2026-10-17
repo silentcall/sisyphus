@@ -55,6 +55,19 @@ export class WouldMatchRejection extends Error {
   }
 }
 
+/** Thrown by gateways when the exchange DEFINITELY did not place the order and
+ *  the reason is not a would-match: no balance, rate limited, a filter failure.
+ *  Anything the gateway cannot prove (network death, 5xx, an unknown code) is
+ *  NOT this: it stays a plain error, and the engine halts on it. */
+export class OrderRefused extends Error {
+  readonly reason: string;
+  constructor(reason: string, message: string) {
+    super(message);
+    this.name = "OrderRefused";
+    this.reason = reason;
+  }
+}
+
 /** The single seam between engine and exchange. Real REST, shadow, and test
  *  gateways implement this — everything above it is shared code. */
 export interface OrderGateway {
@@ -113,6 +126,17 @@ const REPRICE_MAX_ATTEMPTS = 5;
  */
 const PARTIAL_BUY_MAX_REST_MS = 60 * 60_000;
 const PARTIAL_BUY_CANCEL_RETRY_MS = 5 * 60_000;
+/** A refused order pauses new BUYs this long, then the grid tries again. */
+const ORDER_REFUSED_PAUSE_MS = 10 * 60_000;
+/** Refusals repeat every pause window while the cause persists; alert once. */
+const REFUSAL_ALERT_MS = 10 * 60_000;
+/** Minimum gap between REST attempts for one PENDING_PAIR. A whipsaw delivers
+ *  many book updates a second; without this each one re-sends up to 5 orders. */
+const PENDING_PAIR_RETRY_MS = 2_000;
+/** After the exchange REFUSES a pairing outright, wait longer: the cause (no
+ *  balance, a filter) does not clear in seconds, and every attempt writes a
+ *  write-ahead order row and an event. */
+const REFUSED_PENDING_RETRY_MS = 60_000;
 
 export class Engine {
   readonly levels: string[];
@@ -129,6 +153,10 @@ export class Engine {
   #haltCleanupPending = false;
   #quarantined = false;
   #quarantineReason: string | null = null;
+  #refusedUntil: number | null = null;
+  #lastRefusalAlertAt: number | null = null;
+  /** pending-pair id -> earliest time its next REST attempt may run. */
+  readonly #pendingRetryAt = new Map<number, number>();
   readonly #buyPauseReasons = new Map<string, string>();
   /** The newest disconnected user-stream generation awaiting reconciliation.
    *  A generation, rather than a boolean, prevents an older successful
@@ -615,6 +643,7 @@ export class Engine {
         this.#d.alert("Buys resumed: price back inside the grid range");
       }
       this.#syncFeeIntegrityPause();
+      this.#liftRefusalPause();
 
       this.#checkGateTransition();
       if (this.#gateGreen()) await this.#armGrid();
@@ -1328,7 +1357,7 @@ export class Engine {
     for (let attempt = 1; attempt <= REPRICE_MAX_ATTEMPTS; attempt++) {
       if (level === null) return false;
       if (this.#levelOccupied(level) || !this.#placeableAsMaker(side, level)) {
-        const next = this.#nearestPlaceableLevel(side);
+        const next = this.#nearestPlaceableLevel(side, level);
         if (next === null) return false;
         if (next !== level) {
           this.#d.onEvent("pair", `repricing ${side}: level L${intendedLevel} -> L${next} (price moved)`);
@@ -1337,9 +1366,10 @@ export class Engine {
       }
       const outcome = await this.#placeOrder(side, level, qty, pairOf, pendingId);
       if (outcome === "placed") return true;
-      if (outcome === "halted") return false;
-      // would-match race: book moved between our check and the exchange; try again.
-      level = this.#nearestPlaceableLevel(side);
+      if (outcome === "halted" || outcome === "refused") return false;
+      // would-match race: book moved between our check and the exchange; try again,
+      // never from below the level just tried (that could only be a worse price).
+      level = this.#nearestPlaceableLevel(side, level);
     }
     return false;
   }
@@ -1351,7 +1381,7 @@ export class Engine {
     qty: string,
     pairOf: string | null,
     pendingId?: number,
-  ): Promise<"placed" | "would-match" | "halted"> {
+  ): Promise<"placed" | "would-match" | "refused" | "halted"> {
     const price = this.levels[level]!;
     const violations = validateOrder(this.#d.filters, price, qty);
     if (violations.length > 0) {
@@ -1406,6 +1436,32 @@ export class Engine {
         if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
         this.#d.onEvent("pair", `${clientOrderId} rejected: would immediately match`);
         return "would-match";
+      }
+      if (e instanceof OrderRefused) {
+        // The exchange proved it placed nothing. That is a known outcome, not an
+        // ambiguous one, so it must not tear down the book: a BUY refused for
+        // balance after a few losing cycles is routine, and a halt here cancels
+        // every resting order, protective SELLs included. The row closes, the
+        // obligation (if any) stays durable, and NEW risk waits.
+        this.#d.store.closeOrder(clientOrderId, "REJECTED", this.#d.nowFn());
+        if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
+        const now = this.#d.nowFn();
+        if (pendingId !== undefined) this.#pendingRetryAt.set(pendingId, now + REFUSED_PENDING_RETRY_MS);
+        this.#refusedUntil = now + ORDER_REFUSED_PAUSE_MS;
+        this.#buyPauseReasons.set(
+          "order-refused",
+          `the exchange refused a ${side} (${e.reason}); buys wait ${ORDER_REFUSED_PAUSE_MS / 60_000} min`,
+        );
+        this.#d.onEvent("order", `${clientOrderId} refused by the exchange (${e.reason}): ${e.message}`);
+        if (this.#lastRefusalAlertAt === null || now - this.#lastRefusalAlertAt >= REFUSAL_ALERT_MS) {
+          this.#lastRefusalAlertAt = now;
+          this.#d.alert(
+            `Exchange refused a ${side} (${e.reason}): ${e.message}. Resting orders untouched; ` +
+              (side === "SELL" ? "the pairing stays pending and retries. " : "") +
+              `New buys paused ${ORDER_REFUSED_PAUSE_MS / 60_000} min.`,
+          );
+        }
+        return "refused";
       }
       // Outcome unknown (network death mid-call, etc.): the order may exist.
       // Never guess — halt; reconciliation resolves the row on restart.
@@ -1481,7 +1537,9 @@ export class Engine {
         continue;
       }
       const outcome = await this.#placeOrder("BUY", level, qty, null);
-      if (outcome === "halted") return;
+      // A refusal ends this pass: every remaining level has the same size and
+      // would be refused for the same reason.
+      if (outcome === "halted" || outcome === "refused") return;
       // would-match on a grid buy means price crossed below this level mid-flight;
       // the next armGrid pass re-evaluates from fresh book data.
     }
@@ -1519,19 +1577,25 @@ export class Engine {
       const intendedLevel = originLevel === null ? pending.level : originLevel + 1;
       const level = this.#placeableAsMaker(pending.side, intendedLevel)
         ? intendedLevel
-        : this.#nearestPlaceableLevel(pending.side);
+        : this.#nearestPlaceableLevel(pending.side, intendedLevel);
       if (level !== null && validateOrder(this.#d.filters, this.levels[level]!, pending.qty).length === 0) {
-        const ok = await this.#tryPlaceWithReprice(
-          pending.side,
-          level,
-          pending.qty,
-          pending.originClientOrderId,
-          pending.id,
-        );
-        if (ok) {
-          this.#d.store.settlePendingPair(pending.id);
-          this.#d.onEvent("pair", `PENDING_PAIR for ${pending.originClientOrderId} placed`);
-          continue;
+        const now = this.#d.nowFn();
+        const notBefore = this.#pendingRetryAt.get(pending.id);
+        if (notBefore === undefined || now >= notBefore) {
+          this.#pendingRetryAt.set(pending.id, now + PENDING_PAIR_RETRY_MS);
+          const ok = await this.#tryPlaceWithReprice(
+            pending.side,
+            level,
+            pending.qty,
+            pending.originClientOrderId,
+            pending.id,
+          );
+          if (ok) {
+            this.#pendingRetryAt.delete(pending.id);
+            this.#d.store.settlePendingPair(pending.id);
+            this.#d.onEvent("pair", `PENDING_PAIR for ${pending.originClientOrderId} placed`);
+            continue;
+          }
         }
       }
       if (!pending.alerted && this.#d.nowFn() - pending.createdAt > PENDING_PAIR_ALERT_MS) {
@@ -1666,18 +1730,34 @@ export class Engine {
     });
   }
 
-  /** Nearest grid level placeable as a maker order right now, or null. */
-  #nearestPlaceableLevel(side: OrderSide): number | null {
+  /**
+   * Nearest grid level placeable as a maker order right now, searching only in
+   * the FAVOURABLE direction from `from`: a SELL looks at `from` and above, a
+   * BUY at `from` and below (Section 4: a reprice "never reduces the pair's
+   * profit"). The old search ran from the far end of the ladder, so a SELL
+   * whose intended level was taken could land on the first free level above the
+   * ask, which can be the very level the lot was bought at.
+   */
+  #nearestPlaceableLevel(side: OrderSide, from: number): number | null {
+    const start = Math.min(Math.max(from, 0), this.levels.length - 1);
     if (side === "SELL") {
-      for (let i = 0; i < this.levels.length; i++) {
+      for (let i = start; i < this.levels.length; i++) {
         if (this.#placeableAsMaker("SELL", i) && !this.#levelOccupied(i)) return i;
       }
     } else {
-      for (let i = this.levels.length - 1; i >= 0; i--) {
+      for (let i = start; i >= 0; i--) {
         if (this.#placeableAsMaker("BUY", i) && !this.#levelOccupied(i)) return i;
       }
     }
     return null;
+  }
+
+  #liftRefusalPause(): void {
+    if (this.#refusedUntil === null || this.#d.nowFn() < this.#refusedUntil) return;
+    this.#refusedUntil = null;
+    if (this.#buyPauseReasons.delete("order-refused")) {
+      this.#d.onEvent("order", "refusal pause over: trying the grid again");
+    }
   }
 
   #placeableAsMaker(side: OrderSide, level: number): boolean {

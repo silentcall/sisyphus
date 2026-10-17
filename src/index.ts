@@ -15,7 +15,14 @@ import {
   ConfigError,
   type GridBotConfig,
 } from "./config.js";
-import { BinanceRest, BinanceApiError, isWouldMatchError, signQuery, accountBaseQty } from "./binanceRest.js";
+import {
+  BinanceRest,
+  BinanceApiError,
+  isWouldMatchError,
+  placementRefusal,
+  signQuery,
+  accountBaseQty,
+} from "./binanceRest.js";
 import { parseSymbolFilters, quoteFloorViolation, type SymbolFilters } from "./exchangeFilters.js";
 import { RegimeGate, type Candle } from "./regime.js";
 import { GridStore, ledgerDatabasePath, ledgerEnvironment, modeLabel } from "./state.js";
@@ -29,7 +36,7 @@ import {
 } from "./reconcile.js";
 import { FeeConverter } from "./feeConverter.js";
 import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
-import { Engine, WouldMatchRejection, type OrderGateway } from "./engine.js";
+import { Engine, OrderRefused, WouldMatchRejection, type OrderGateway } from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
 import {
@@ -535,6 +542,11 @@ export class RestGateway implements OrderGateway {
       if (isWouldMatchError(e)) {
         throw new WouldMatchRejection(e.message);
       }
+      // Errors that PROVE nothing was placed (no balance, rate limited, a filter
+      // failure). Everything else, duplicate-order -2010 included, stays a plain
+      // error: the outcome is unknown and the engine halts on it.
+      const refusal = placementRefusal(e);
+      if (refusal !== null) throw new OrderRefused(refusal, (e as Error).message);
       throw e;
     }
   }

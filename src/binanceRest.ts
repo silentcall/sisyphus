@@ -51,6 +51,27 @@ export function isWouldMatchError(error: unknown): error is BinanceApiError {
   );
 }
 
+/** Why an order-placement error DEFINITELY means "no order exists". */
+export type PlacementRefusal = "insufficient balance" | "rate limited" | "filter failure" | "clock skew";
+
+/**
+ * An ALLOW-LIST of errors that prove the exchange did not place the order.
+ *
+ * It is deliberately not "any 4xx": `-2010 Duplicate order sent` is a 4xx whose
+ * order may already exist, and an unrecognized code is exactly the case the
+ * engine must keep halting on. Each entry here is a rejection Binance makes
+ * before the order reaches the matching engine. A network error (status 0), a
+ * 5xx, -1006/-1007 ("execution status unknown") and 418 are never listed.
+ */
+export function placementRefusal(error: unknown): PlacementRefusal | null {
+  if (!(error instanceof BinanceApiError)) return null;
+  if (error.status === 429 || error.binanceCode === -1015) return "rate limited";
+  if (error.binanceCode === -2010 && /insufficient balance/i.test(error.detail)) return "insufficient balance";
+  if (error.binanceCode === -1013) return "filter failure";
+  if (error.binanceCode === -1021) return "clock skew";
+  return null;
+}
+
 /** HMAC-SHA256 hex signature over the exact query string, per Binance docs. */
 export function signQuery(query: string, secret: string): string {
   return createHmac("sha256", secret).update(query).digest("hex");

@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { RestGateway, ShadowGateway, parseKlines, rangeMarginViolation } from "./index.js";
-import { WouldMatchRejection } from "./engine.js";
-import { BinanceApiError } from "./binanceRest.js";
+import { OrderRefused, WouldMatchRejection } from "./engine.js";
+import { BinanceApiError, BinanceHaltError, placementRefusal } from "./binanceRest.js";
 import { buildConfig } from "./config.js";
 import type { ExecutionReport } from "./binanceWs.js";
 
@@ -68,6 +68,45 @@ test("RestGateway: other errors pass through untouched", async () => {
     () => new RestGateway(rest).placeLimitMaker(ORDER),
     (e: unknown) => e instanceof BinanceApiError && e.binanceCode === -2019,
   );
+});
+
+test("RestGateway: errors that PROVE nothing was placed become OrderRefused", async () => {
+  const cases: [BinanceApiError, string][] = [
+    [new BinanceApiError(400, -2010, "Account has insufficient balance for requested action.", "/api/v3/order"), "insufficient balance"],
+    [new BinanceApiError(429, null, "rate limited; order placement was not retried", "/api/v3/order"), "rate limited"],
+    [new BinanceApiError(429, -1015, "Too many new orders.", "/api/v3/order"), "rate limited"],
+    [new BinanceApiError(400, -1013, "Filter failure: NOTIONAL", "/api/v3/order"), "filter failure"],
+    [new BinanceApiError(400, -1021, "Timestamp for this request is outside of the recvWindow.", "/api/v3/order"), "clock skew"],
+  ];
+  for (const [error, reason] of cases) {
+    const rest = { signed: async () => { throw error; } };
+    await assert.rejects(
+      () => new RestGateway(rest).placeLimitMaker(ORDER),
+      (e: unknown) => e instanceof OrderRefused && e.reason === reason,
+      reason,
+    );
+  }
+});
+
+test("RestGateway: an error that does not prove it stays unknown and is never OrderRefused", async () => {
+  const unknown: unknown[] = [
+    new BinanceApiError(0, null, "network error: outcome unknown and POST was not retried", "/api/v3/order"),
+    new BinanceApiError(503, null, "Service Unavailable", "/api/v3/order"),
+    new BinanceApiError(503, -1007, "Timeout waiting for response from backend server. Send status unknown.", "/api/v3/order"),
+    new BinanceApiError(500, -1006, "An unexpected response was received from the message bus.", "/api/v3/order"),
+    new BinanceApiError(400, -2010, "Duplicate order sent.", "/api/v3/order"),
+    new BinanceApiError(400, -9999, "a code this build has never seen", "/api/v3/order"),
+    new BinanceHaltError("HTTP 418 (IP auto-ban)"),
+    new Error("not even a Binance error"),
+  ];
+  for (const error of unknown) {
+    assert.equal(placementRefusal(error), null, String((error as Error).message));
+    const rest = { signed: async () => { throw error; } };
+    await assert.rejects(
+      () => new RestGateway(rest).placeLimitMaker(ORDER),
+      (e: unknown) => e === error,
+    );
+  }
 });
 
 test("RestGateway: cancel-all with nothing open (-2011) is zero, not an error", async () => {
