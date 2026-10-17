@@ -128,8 +128,9 @@ const PARTIAL_BUY_MAX_REST_MS = 60 * 60_000;
 const PARTIAL_BUY_CANCEL_RETRY_MS = 5 * 60_000;
 /** A refused order pauses new BUYs this long, then the grid tries again. */
 const ORDER_REFUSED_PAUSE_MS = 10 * 60_000;
-/** Refusals repeat every pause window while the cause persists; alert once. */
-const REFUSAL_ALERT_MS = 10 * 60_000;
+/** Refusals repeat every pause window while the cause persists; alert once
+ *  per window (the same length, so retuning the pause retunes the alert). */
+const REFUSAL_ALERT_MS = ORDER_REFUSED_PAUSE_MS;
 /** Minimum gap between REST attempts for one PENDING_PAIR. A whipsaw delivers
  *  many book updates a second; without this each one re-sends up to 5 orders. */
 const PENDING_PAIR_RETRY_MS = 2_000;
@@ -155,8 +156,10 @@ export class Engine {
   #quarantineReason: string | null = null;
   #refusedUntil: number | null = null;
   #lastRefusalAlertAt: number | null = null;
-  /** pending-pair id -> earliest time its next REST attempt may run. */
-  readonly #pendingRetryAt = new Map<number, number>();
+  /** Origin order id of a pairing -> earliest time its next REST attempt may
+   *  run. Keyed by origin, not by row id, so the FIRST refusal (before the
+   *  PENDING_PAIR row exists) is gated too; pruned to live pairings each pass. */
+  readonly #pairRetryAt = new Map<string, number>();
   readonly #buyPauseReasons = new Map<string, string>();
   /** The newest disconnected user-stream generation awaiting reconciliation.
    *  A generation, rather than a boolean, prevents an older successful
@@ -1367,9 +1370,18 @@ export class Engine {
       const outcome = await this.#placeOrder(side, level, qty, pairOf, pendingId);
       if (outcome === "placed") return true;
       if (outcome === "halted" || outcome === "refused") return false;
-      // would-match race: book moved between our check and the exchange; try again,
-      // never from below the level just tried (that could only be a worse price).
-      level = this.#nearestPlaceableLevel(side, level);
+      // would-match: the exchange's book is at or through the price we just tried.
+      // Our own book cannot have changed (this task holds the queue), so retrying
+      // the same level re-sends the identical refused order. Step one level in
+      // the favourable direction (Section 4: the sell moves up, the buy down) and
+      // log it, as every reprice must be.
+      const stepped: number = side === "SELL" ? level + 1 : level - 1;
+      const next: number | null =
+        stepped >= 0 && stepped < this.levels.length ? this.#nearestPlaceableLevel(side, stepped) : null;
+      if (next !== null) {
+        this.#d.onEvent("pair", `repricing ${side}: L${level} -> L${next} (the exchange rejected L${level} as would-match)`);
+      }
+      level = next;
     }
     return false;
   }
@@ -1446,7 +1458,21 @@ export class Engine {
         this.#d.store.closeOrder(clientOrderId, "REJECTED", this.#d.nowFn());
         if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
         const now = this.#d.nowFn();
-        if (pendingId !== undefined) this.#pendingRetryAt.set(pendingId, now + REFUSED_PENDING_RETRY_MS);
+        if (side === "SELL" && e.reason === "insufficient balance") {
+          // Different in kind: the ledger says we hold base the exchange says we
+          // do not. Waiting does not fix that, and it is exactly the disagreement
+          // quarantine exists for (cancel resting BUYs, keep SELLs, refuse to
+          // trade until reconcile has checked the account). The pairing stays
+          // durable as PENDING_PAIR either way.
+          void this.quarantineNow(
+            `SELL ${clientOrderId} refused for insufficient balance: the ledger holds base the account does not (${e.message})`,
+          );
+          return "halted";
+        }
+        if (pairOf !== null) this.#pairRetryAt.set(pairOf, now + REFUSED_PENDING_RETRY_MS);
+        // While a pairing keeps being refused this is re-extended on every retry,
+        // on purpose: no NEW risk while a protective SELL cannot be placed. The
+        // alert (once per window) is how the operator hears it.
         this.#refusedUntil = now + ORDER_REFUSED_PAUSE_MS;
         this.#buyPauseReasons.set(
           "order-refused",
@@ -1548,7 +1574,10 @@ export class Engine {
   // ---- pending pairs -------------------------------------------------------
 
   async #retryPendingPairs(): Promise<void> {
-    for (const pending of this.#d.store.pendingPairs(this.#d.config.symbol)) {
+    const pendingNow = this.#d.store.pendingPairs(this.#d.config.symbol);
+    const live = new Set(pendingNow.map((p) => p.originClientOrderId));
+    for (const origin of this.#pairRetryAt.keys()) if (!live.has(origin)) this.#pairRetryAt.delete(origin);
+    for (const pending of pendingNow) {
       if (this.#halted) return;
       const origin = this.#d.store.getOrder(pending.originClientOrderId);
       const existingSell = this.#d.store
@@ -1580,9 +1609,9 @@ export class Engine {
         : this.#nearestPlaceableLevel(pending.side, intendedLevel);
       if (level !== null && validateOrder(this.#d.filters, this.levels[level]!, pending.qty).length === 0) {
         const now = this.#d.nowFn();
-        const notBefore = this.#pendingRetryAt.get(pending.id);
+        const notBefore = this.#pairRetryAt.get(pending.originClientOrderId);
         if (notBefore === undefined || now >= notBefore) {
-          this.#pendingRetryAt.set(pending.id, now + PENDING_PAIR_RETRY_MS);
+          this.#pairRetryAt.set(pending.originClientOrderId, now + PENDING_PAIR_RETRY_MS);
           const ok = await this.#tryPlaceWithReprice(
             pending.side,
             level,
@@ -1591,7 +1620,7 @@ export class Engine {
             pending.id,
           );
           if (ok) {
-            this.#pendingRetryAt.delete(pending.id);
+            this.#pairRetryAt.delete(pending.originClientOrderId);
             this.#d.store.settlePendingPair(pending.id);
             this.#d.onEvent("pair", `PENDING_PAIR for ${pending.originClientOrderId} placed`);
             continue;

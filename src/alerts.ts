@@ -46,7 +46,17 @@ export class TelegramAlerts {
 
   /** Fire-and-forget from the engine's perspective: resolves true/false, never rejects. */
   async send(text: string): Promise<boolean> {
-    if (!this.#enabled) return false;
+    return (await this.sendChecked(text)) === "delivered";
+  }
+
+  /**
+   * Like send(), but says WHY it failed. "permanent" is a 4xx other than 429: a
+   * wrong token or chat, which no amount of waiting fixes. "transient" is a
+   * network error, 429 or 5xx that outlasted the retries: Telegram, or the
+   * route to it, is down, which says nothing about the credentials.
+   */
+  async sendChecked(text: string): Promise<"delivered" | "permanent" | "transient" | "disabled"> {
+    if (!this.#enabled) return "disabled";
     const attempts = 1 + this.#retryDelaysMs.length;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       if (attempt > 1) await this.#sleep(this.#retryDelaysMs[attempt - 2]!);
@@ -59,16 +69,16 @@ export class TelegramAlerts {
         });
         if (res.ok) {
           if (attempt > 1) this.#onEvent(`telegram alert delivered on attempt ${attempt}`);
-          return true;
+          return "delivered";
         }
         // Never include the URL (it contains the token) in events.
         this.#onEvent(`telegram alert failed: HTTP ${res.status}`);
         const retryable = res.status === 429 || res.status >= 500;
-        if (!retryable) return false; // bad token/chat is permanent — don't hammer
+        if (!retryable) return "permanent"; // bad token/chat is permanent — don't hammer
       } catch (e) {
         this.#onEvent(`telegram alert failed: ${(e as Error).name}`);
       }
     }
-    return false;
+    return "transient";
   }
 }

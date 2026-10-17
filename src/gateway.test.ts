@@ -75,7 +75,7 @@ test("RestGateway: errors that PROVE nothing was placed become OrderRefused", as
     [new BinanceApiError(400, -2010, "Account has insufficient balance for requested action.", "/api/v3/order"), "insufficient balance"],
     [new BinanceApiError(429, null, "rate limited; order placement was not retried", "/api/v3/order"), "rate limited"],
     [new BinanceApiError(429, -1015, "Too many new orders.", "/api/v3/order"), "rate limited"],
-    [new BinanceApiError(400, -1013, "Filter failure: NOTIONAL", "/api/v3/order"), "filter failure"],
+    [new BinanceApiError(400, -1013, "Filter failure: PERCENT_PRICE_BY_SIDE", "/api/v3/order"), "price band"],
     [new BinanceApiError(400, -1021, "Timestamp for this request is outside of the recvWindow.", "/api/v3/order"), "clock skew"],
   ];
   for (const [error, reason] of cases) {
@@ -95,6 +95,15 @@ test("RestGateway: an error that does not prove it stays unknown and is never Or
     new BinanceApiError(503, -1007, "Timeout waiting for response from backend server. Send status unknown.", "/api/v3/order"),
     new BinanceApiError(500, -1006, "An unexpected response was received from the message bus.", "/api/v3/order"),
     new BinanceApiError(400, -2010, "Duplicate order sent.", "/api/v3/order"),
+    // -1013 is deterministic unless it is the market-following price band: a
+    // wrong tick, lot or notional means OUR filters or rounding are wrong.
+    new BinanceApiError(400, -1013, "Filter failure: LOT_SIZE", "/api/v3/order"),
+    new BinanceApiError(400, -1013, "Filter failure: NOTIONAL", "/api/v3/order"),
+    new BinanceApiError(400, -1013, "Filter failure: PRICE_FILTER", "/api/v3/order"),
+    new BinanceApiError(400, -1013, "Invalid quantity.", "/api/v3/order"),
+    // The phrase must be the whole message, not a mention inside another one.
+    new BinanceApiError(400, -2010, "Duplicate order sent. (no insufficient balance involved)", "/api/v3/order"),
+    new BinanceApiError(400, -2010, "Account has insufficient balance for requested action and also something else", "/api/v3/order"),
     new BinanceApiError(400, -9999, "a code this build has never seen", "/api/v3/order"),
     new BinanceHaltError("HTTP 418 (IP auto-ban)"),
     new Error("not even a Binance error"),

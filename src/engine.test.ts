@@ -1496,9 +1496,13 @@ test("would-match rejection retries deterministically and logs the reprice", asy
 
   const sell = gateway.placed[gateway.placed.length - 1]!;
   assert.equal(sell.side, "SELL");
-  assert.equal(sell.price, "56000.00");
+  // 2026-10-17 review: a would-match means the exchange's book is at or through
+  // 56000, so re-sending 56000 re-sends the same refused order. The reprice
+  // moves up one level (Section 4) and says so.
+  assert.equal(sell.price, "57000.00");
   assert.equal(store.ordersByStatus("REJECTED").length, 1, "rejected attempt row is closed, not lost");
   assert.ok(events.some((e) => e.includes("would immediately match")));
+  assert.ok(events.some((e) => e.includes("repricing SELL: L6 -> L7")), "every reprice is logged");
   store.close();
 });
 
@@ -2870,19 +2874,18 @@ test("a SELL refused by the exchange keeps its pairing pending and halts nothing
   assert.match(engine.buysPaused ?? "", /rate limited/, "no NEW risk while a sell cannot be placed");
   assert.equal(alerts.filter((a) => /refused a SELL/.test(a)).length, 1);
 
-  // The cause persists. The first retry is refused too, which earns the pair a
-  // long backoff: no more write-ahead rows and events every 2 seconds.
-  clock += 2_000;
-  await engine.onBookTicker(55499, 55501);
-  const afterRefusedRetry = gateway.attempts;
-  for (const dt of [10_000, 20_000, 25_000]) {
+  // The cause persists. The very first refusal (before the PENDING_PAIR row
+  // existed) already earned the pairing a long backoff: no write-ahead row and
+  // no event every 2 seconds.
+  const afterFirstRefusal = gateway.attempts;
+  for (const dt of [2_000, 10_000, 20_000, 25_000]) {
     clock += dt;
     await engine.onBookTicker(55499, 55501);
   }
-  assert.equal(gateway.attempts, afterRefusedRetry, "no attempt for 55s after a refusal");
-  clock += 6_000;
+  assert.equal(gateway.attempts, afterFirstRefusal, "no attempt for 57s after the first refusal");
+  clock += 4_000;
   await engine.onBookTicker(55499, 55501);
-  assert.equal(gateway.attempts, afterRefusedRetry + 1, "one attempt once the 60s backoff is over");
+  assert.equal(gateway.attempts, afterFirstRefusal + 1, "one attempt once the 60s backoff is over");
   assert.equal(store.pendingPairs("BTCUSDT").length, 1);
 
   gateway.refuse = () => null;
@@ -2902,5 +2905,57 @@ test("a placement error that proves nothing still halts: the outcome is unknown"
   assert.equal(engine.halted, true);
   assert.equal(gateway.cancelAllCalls, 1);
   assert.ok(events.some((e) => e.startsWith("halt:") && e.includes("placement outcome unknown")));
+  store.close();
+});
+
+
+test("a would-match reprice climbs a level per attempt instead of re-sending the refused price", async () => {
+  const { engine, store, gateway, events } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  const tried: string[] = [];
+  gateway.rejectWouldMatch = (p) => {
+    if (p.side !== "SELL") return false;
+    tried.push(p.price);
+    return true;
+  };
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  assert.deepEqual(tried, ["56000.00", "57000.00", "58000.00", "59000.00", "60000.00"], "five different prices, each above the last");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1, "nothing placeable: durable, retried on a later tick");
+  assert.ok(events.some((e) => e.includes("repricing SELL: L6 -> L7")));
+  store.close();
+});
+
+test("a SELL refused for balance is a ledger/exchange disagreement: quarantine, not a retry loop", async () => {
+  const { engine, store, gateway, alerts } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  gateway.refuse = (p) => (p.side === "SELL" ? NO_BALANCE() : null);
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  assert.equal(engine.quarantined, true);
+  assert.match(engine.quarantineReason ?? "", /insufficient balance: the ledger holds base the account does not/);
+  assert.equal(engine.halted, false, "quarantine keeps resting SELLs; a halt would cancel them");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1, "the obligation survives for reconcile");
+  assert.ok(alerts.some((a) => a.startsWith("QUARANTINE:")));
+  // Quarantine's cleanup runs on the engine queue after the callback returns;
+  // let it finish before the store closes underneath it.
+  await engine.quarantineNow("test: wait for the privileged cleanup");
+  assert.ok(gateway.canceled.length > 0, "cleanup cancelled the resting BUYs and kept the SELLs");
   store.close();
 });

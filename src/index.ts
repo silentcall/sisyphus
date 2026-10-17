@@ -185,28 +185,35 @@ export function startupRiskHalt(risk: Pick<RiskMonitor, "evaluate">, nowMs: numb
 }
 
 /**
- * Amendment 2026-10-17: prove the alert channel works before trading on it. A
- * wrong-but-present Telegram token passes `loadCredentials` and then fails
- * silently forever (a 4xx is "permanent", logged once), while every halt and
- * quarantine alert is the operator's only alarm. With real money
- * (`requireDelivery`) an undelivered check refuses to start; elsewhere it is
- * reported and the run continues. A channel the operator turned off
- * (`telegramEnabled: false`) is theirs to have turned off.
+ * Amendment 2026-10-17: prove the alert channel's CREDENTIALS work before
+ * trading on it. A wrong-but-present Telegram token passes `loadCredentials`
+ * and then fails silently forever (a 4xx is "permanent", logged once), while
+ * every halt and quarantine alert is the operator's only alarm. Only a
+ * permanent rejection proves that; with real money (`requireDelivery`) it
+ * refuses to start. A transient failure (network, 429, 5xx) proves nothing
+ * about the credentials, and refusing then would leave a supervised restart
+ * looping while live orders rest with nothing managing them: it warns and the
+ * run continues. A channel the operator turned off (`telegramEnabled: false`)
+ * is theirs to have turned off.
  */
 export async function verifyAlertChannel(
-  alerts: Pick<TelegramAlerts, "enabled" | "send">,
+  alerts: Pick<TelegramAlerts, "enabled" | "sendChecked">,
   text: string,
   opts: { requireDelivery: boolean },
-): Promise<"delivered" | "disabled" | "undelivered"> {
+): Promise<"delivered" | "disabled" | "rejected" | "unreachable"> {
   if (!alerts.enabled) return "disabled";
-  if (await alerts.send(text)) return "delivered";
-  if (opts.requireDelivery) {
-    throw new ConfigError([
-      "Telegram did not accept the startup alert — check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID. " +
-        "With real money every halt alert depends on this channel, so the bot will not start without it.",
-    ]);
+  const outcome = await alerts.sendChecked(text);
+  if (outcome === "delivered") return "delivered";
+  if (outcome === "permanent") {
+    if (opts.requireDelivery) {
+      throw new ConfigError([
+        "Telegram rejected the startup alert — check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID. " +
+          "With real money every halt alert depends on this channel, so the bot will not start without it.",
+      ]);
+    }
+    return "rejected";
   }
-  return "undelivered";
+  return outcome === "transient" ? "unreachable" : "disabled";
 }
 
 /** Review 2026-09-29: the fields that define the grid itself. */
@@ -938,8 +945,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   const alertStatus = await verifyAlertChannel(alerts, `[${mode} ${config.symbol}] starting — alert channel check`, {
     requireDelivery: !config.useTestnet && !config.shadowMode,
   });
-  if (alertStatus === "undelivered") {
-    log("WARNING: the Telegram startup alert was not delivered — halts will not reach you until that is fixed");
+  if (alertStatus === "rejected") {
+    log("WARNING: Telegram rejected the startup alert (bad token or chat) — halts will not reach you until that is fixed");
+  } else if (alertStatus === "unreachable") {
+    log("WARNING: Telegram could not be reached for the startup alert — it is retried on every real alert, but check the channel");
   }
 
   // Generation: bump when the effective config changed since the last run.
@@ -1203,6 +1212,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     Date.now(),
     lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : startMid,
   );
+  // Nothing below may `await` before the halt is issued (a test pins it): the
+  // engine is neither started nor halted until then, and the user stream is
+  // already subscribed.
   if (startupHalt === null) {
     await engine.start(lastBid, lastAsk);
   } else {

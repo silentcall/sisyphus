@@ -52,22 +52,34 @@ export function isWouldMatchError(error: unknown): error is BinanceApiError {
 }
 
 /** Why an order-placement error DEFINITELY means "no order exists". */
-export type PlacementRefusal = "insufficient balance" | "rate limited" | "filter failure" | "clock skew";
+export type PlacementRefusal = "insufficient balance" | "rate limited" | "price band" | "clock skew";
 
 /**
  * An ALLOW-LIST of errors that prove the exchange did not place the order.
  *
  * It is deliberately not "any 4xx": `-2010 Duplicate order sent` is a 4xx whose
  * order may already exist, and an unrecognized code is exactly the case the
- * engine must keep halting on. Each entry here is a rejection Binance makes
- * before the order reaches the matching engine. A network error (status 0), a
- * 5xx, -1006/-1007 ("execution status unknown") and 418 are never listed.
+ * engine must keep halting on. Each entry is a rejection Binance makes before
+ * the order reaches the matching engine AND a cause that can clear by itself or
+ * by waiting. A network error (status 0), any 5xx, -1006/-1007 ("execution
+ * status unknown") and 418 are never listed.
+ *
+ * -1013 is listed ONLY for PERCENT_PRICE: that band follows the market and
+ * rejects in a fast move. Every other -1013 (LOT_SIZE, PRICE_FILTER, NOTIONAL,
+ * "Invalid quantity") means our cached filters or our rounding are wrong; it is
+ * deterministic, waiting never fixes it, and the engine must keep halting on it
+ * rather than retry a systematic fault forever. Wording is matched tightly: a
+ * message this build does not recognize falls back to "unknown", which halts.
  */
 export function placementRefusal(error: unknown): PlacementRefusal | null {
   if (!(error instanceof BinanceApiError)) return null;
   if (error.status === 429 || error.binanceCode === -1015) return "rate limited";
-  if (error.binanceCode === -2010 && /insufficient balance/i.test(error.detail)) return "insufficient balance";
-  if (error.binanceCode === -1013) return "filter failure";
+  if (error.binanceCode === -2010 && /^Account has insufficient balance for requested action\.?$/i.test(error.detail.trim())) {
+    return "insufficient balance";
+  }
+  if (error.binanceCode === -1013 && /^Filter failure: PERCENT_PRICE(_BY_SIDE)?\.?$/i.test(error.detail.trim())) {
+    return "price band";
+  }
   if (error.binanceCode === -1021) return "clock skew";
   return null;
 }

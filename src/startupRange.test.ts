@@ -268,20 +268,48 @@ test("2026-10-17: startup wiring: Layer 2 runs before start(), and the alert che
   assert.match(index, /if \(startupHalt === null\) \{\s*await engine\.start\(lastBid, lastAsk\);/);
 });
 
-test("2026-10-17: the alert channel is proven before trading, and live will not start without it", async () => {
-  const channel = (status: number | "off") =>
+test("2026-10-17: a rejected alert channel refuses live; an unreachable one only warns", async () => {
+  const channel = (respond: () => Response | never) =>
     new TelegramAlerts({
-      enabled: status !== "off",
+      enabled: true,
       botToken: "123:abc",
       chatId: "42",
-      fetchFn: (async () => new Response("{}", { status: status === "off" ? 200 : status })) as typeof fetch,
+      fetchFn: (async () => respond()) as typeof fetch,
     });
   const live = { requireDelivery: true };
   const paper = { requireDelivery: false };
-  assert.equal(await verifyAlertChannel(channel(200), "ping", live), "delivered");
-  // A wrong token: Telegram answers 401, which TelegramAlerts calls permanent.
-  assert.equal(await verifyAlertChannel(channel(401), "ping", paper), "undelivered", "testnet keeps running");
-  await assert.rejects(() => verifyAlertChannel(channel(401), "ping", live), ConfigError, "live refuses");
+  const ok = () => new Response("{}", { status: 200 });
+  const wrongToken = () => new Response("{}", { status: 401 });
+  const outage = () => new Response("{}", { status: 503 });
+  const rateLimited = () => new Response("{}", { status: 429 });
+  const networkDown = (): never => {
+    throw new TypeError("fetch failed");
+  };
+
+  assert.equal(await verifyAlertChannel(channel(ok), "ping", live), "delivered");
+  // A wrong token: Telegram answers 401, which no waiting fixes.
+  assert.equal(await verifyAlertChannel(channel(wrongToken), "ping", paper), "rejected", "testnet keeps running");
+  await assert.rejects(() => verifyAlertChannel(channel(wrongToken), "ping", live), ConfigError, "live refuses");
+  // A transient failure proves nothing about the credentials. Refusing would
+  // leave a supervised restart looping while live orders rest unmanaged.
+  for (const down of [outage, rateLimited, networkDown]) {
+    assert.equal(await verifyAlertChannel(channel(down), "ping", live), "unreachable", down.name);
+  }
   // A channel the operator turned off is theirs to have turned off.
-  assert.equal(await verifyAlertChannel(channel("off"), "ping", live), "disabled");
+  const off = new TelegramAlerts({ enabled: false, botToken: null, chatId: null });
+  assert.equal(await verifyAlertChannel(off, "ping", live), "disabled");
+});
+
+test("2026-10-17: nothing async can run between a skipped start() and the startup halt", () => {
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const from = index.indexOf("const startupHalt = startupRiskHalt(");
+  const to = index.indexOf("void engine.haltNow(`at startup: ${startupHalt}`)");
+  assert.ok(from >= 0 && to > from);
+  const code = index
+    .slice(from, to)
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("//"))
+    .join("\n");
+  assert.equal((code.match(/\bawait\b/g) ?? []).length, 1, "the only await is engine.start() in the not-halted branch");
+  assert.match(code, /await engine\.start\(lastBid, lastAsk\)/);
 });
