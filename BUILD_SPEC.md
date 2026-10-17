@@ -2165,9 +2165,22 @@ touched: no order type, no level, no size changes.
    the stream, which a busy live pair is and testnet never is.
 6. **Local order-rate guard.** The `X-MBX-ORDER-COUNT-10S` header of the latest
    order response is tracked. While it reads 45 or more of Binance's 50 and is
-   still inside its own 10 s window, an order is not sent: it is refused
-   locally as a 429, which item 1 already treats as "rate limited" (buys pause,
-   a pairing waits). Reads and cancels are never guarded.
+   still inside its own 10 s window, a BUY is not sent: it is refused locally,
+   which pauses buys for 15 s without an alert (it clears by itself) and never
+   backs a pairing off. A protective SELL is never held back by this guard; if
+   the account really is over the limit Binance refuses it, and that real 429
+   is handled as a refusal under item 1. Reads and cancels are never guarded.
+7. **Refusal details settled in review.** A SELL refused for insufficient balance
+   quarantines only if the account's base balance (free plus locked) really is
+   below what the ledger says the bot owns, or cannot be read; otherwise it is
+   the transient case (balance still locked by an order being replaced) and is
+   retried like any refusal. The pairing retry gate is keyed by the pairing's
+   source order (unique per PENDING_PAIR), so two pairings of one origin never
+   share a gate. Neither the arming pass nor the retry pass continues once the
+   engine is quarantined. A throw from the gate on a book update halts the
+   engine. A Telegram check that cannot reach Telegram on live is repeated
+   every 5 minutes, loudly, until it can. `formatReconcileReport` no longer
+   prints an always-empty `adopted:` line.
 
 Build order: 73. Refused orders, bounded pairing retries, reprice direction. 74.
-Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard.
+Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard. 77. Review refinements (item 7).

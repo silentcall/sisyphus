@@ -349,10 +349,10 @@ test("accountBaseQty sums the exchange's own decimals, never a float", async () 
 test("2026-10-17: the 10 s order count stops order placement locally near Binance's limit", async () => {
   let clock = 1_000_000;
   const { client, calls } = makeClient(
-    [res(200, { orderId: 1 }, { "x-mbx-order-count-10s": "46" }), res(200, { orderId: 2 })],
+    [res(200, { orderId: 1 }, { "x-mbx-order-count-10s": "46" }), res(200, { orderId: 2 }), res(200, { orderId: 3 })],
     { nowFn: () => clock },
   );
-  const place = () => client.signed("POST", "/api/v3/order", { symbol: "BTCUSDT" });
+  const place = (side = "BUY") => client.signed("POST", "/api/v3/order", { symbol: "BTCUSDT", side });
   await place();
   assert.deepEqual(client.orderCount10s, { count: 46, seenAtMs: 1_000_000 });
 
@@ -362,11 +362,14 @@ test("2026-10-17: the 10 s order count stops order placement locally near Binanc
   await assert.rejects(place, (e: unknown) => e instanceof BinanceApiError && e.status === 429 && /order-rate guard/.test(e.detail));
   assert.equal(calls.length, 1, "the guarded order never reached the network");
 
-  // Reads and cancels are not orders and are never guarded.
+  // A protective SELL is never held back by OUR guard (Binance still can).
+  await place("SELL");
+  assert.equal(calls.length, 2, "the SELL went out inside the guarded window");
+
   // A reading older than its own 10 s window proves nothing: send again.
   clock += 8_000;
   await place();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test("2026-10-17: a count below the guard never blocks", async () => {

@@ -46,6 +46,7 @@ import {
   type MissedFill,
 } from "./reconcile.js";
 import type { FeeRateSource } from "./feeConverter.js";
+import { checkAccountBaseBalance } from "./inventoryBalance.js";
 
 /** Thrown by gateways when LIMIT_MAKER would immediately match (Binance -2010). */
 export class WouldMatchRejection extends Error {
@@ -138,6 +139,8 @@ const PENDING_PAIR_RETRY_MS = 2_000;
  *  balance, a filter) does not clear in seconds, and every attempt writes a
  *  write-ahead order row and an event. */
 const REFUSED_PENDING_RETRY_MS = 60_000;
+/** Our own 10 s order-rate guard clears by itself: wait seconds, say nothing. */
+const RATE_GUARD_PAUSE_MS = 15_000;
 
 export class Engine {
   readonly levels: string[];
@@ -158,9 +161,10 @@ export class Engine {
   #bookTaskQueued = false;
   #refusedUntil: number | null = null;
   #lastRefusalAlertAt: number | null = null;
-  /** Origin order id of a pairing -> earliest time its next REST attempt may
-   *  run. Keyed by origin, not by row id, so the FIRST refusal (before the
-   *  PENDING_PAIR row exists) is gated too; pruned to live pairings each pass. */
+  /** Pairing (its source order id, unique per PENDING_PAIR) -> earliest time its
+   *  next REST attempt may run. Keyed by source, not row id, so the FIRST refusal
+   *  (before the row exists; a fresh BUY pairing's source IS its origin) is gated
+   *  too, and two pairings of one origin never share a gate. Pruned each pass. */
   readonly #pairRetryAt = new Map<string, number>();
   readonly #buyPauseReasons = new Map<string, string>();
   /** The newest disconnected user-stream generation awaiting reconciliation.
@@ -609,7 +613,12 @@ export class Engine {
     // only needs the LATEST book, so at most one such task waits in the queue:
     // on a busy live feed the old one-task-per-update queue grew without bound
     // whenever the engine was slower than the stream.
-    this.#d.gate.onBookTicker(bid, ask);
+    try {
+      this.#d.gate.onBookTicker(bid, ask);
+    } catch (e) {
+      // Outside the queue now, so its error handler no longer covers this.
+      return this.haltNow(`engine error: ${(e as Error).message}`);
+    }
     this.#latestBook = { bid, ask };
     if (this.#bookTaskQueued) return this.#queue;
     this.#bookTaskQueued = true;
@@ -1471,18 +1480,31 @@ export class Engine {
         this.#d.store.closeOrder(clientOrderId, "REJECTED", this.#d.nowFn());
         if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
         const now = this.#d.nowFn();
-        if (side === "SELL" && e.reason === "insufficient balance") {
-          // Different in kind: the ledger says we hold base the exchange says we
-          // do not. Waiting does not fix that, and it is exactly the disagreement
-          // quarantine exists for (cancel resting BUYs, keep SELLs, refuse to
-          // trade until reconcile has checked the account). The pairing stays
-          // durable as PENDING_PAIR either way.
+        if (e.reason === "order-rate guard") {
+          // Our own throttle: it clears within seconds. No alert, no long
+          // backoff; the arming pass resumes at the next candle close.
+          this.#refusedUntil = Math.max(this.#refusedUntil ?? 0, now + RATE_GUARD_PAUSE_MS);
+          this.#buyPauseReasons.set("order-refused", "order-rate guard: near Binance's 50 orders per 10 s");
+          this.#d.onEvent("order", `${clientOrderId} held back by the local order-rate guard`);
+          return "refused";
+        }
+        if (side === "SELL" && e.reason === "insufficient balance" && (await this.#sellBalanceIsMissing())) {
+          // The account really holds less base than the ledger says it owns: the
+          // ledger and the exchange disagree. Waiting does not fix that, and it is
+          // exactly what quarantine exists for (cancel resting BUYs, keep SELLs,
+          // refuse to trade until reconcile has checked the account). The pairing
+          // stays durable as PENDING_PAIR either way. (When the account DOES hold
+          // enough, the refusal was transient, e.g. base still locked by an order
+          // being replaced, and falls through to the ordinary retry below.)
           void this.quarantineNow(
             `SELL ${clientOrderId} refused for insufficient balance: the ledger holds base the account does not (${e.message})`,
           );
           return "halted";
         }
-        if (pairOf !== null) this.#pairRetryAt.set(pairOf, now + REFUSED_PENDING_RETRY_MS);
+        if (pairOf !== null) {
+          const key = pendingId !== undefined ? this.#sourceOfPending(pendingId) ?? pairOf : pairOf;
+          this.#pairRetryAt.set(key, now + REFUSED_PENDING_RETRY_MS);
+        }
         // While a pairing keeps being refused this is re-extended on every retry,
         // on purpose: no NEW risk while a protective SELL cannot be placed. The
         // alert (once per window) is how the operator hears it.
@@ -1545,6 +1567,7 @@ export class Engine {
     if (
       !this.#started ||
       this.#halted ||
+      this.#quarantined ||
       this.buysPaused !== null ||
       this.#userStreamGapEpoch !== null ||
       !this.#gateGreen()
@@ -1555,7 +1578,7 @@ export class Engine {
     this.#recordGenerationStart();
 
     for (let level = this.levels.length - 1; level >= 0; level--) {
-      if (this.#userStreamGapEpoch !== null) return;
+      if (this.#userStreamGapEpoch !== null || this.#quarantined) return;
       const price = Number(this.levels[level]);
       if (price >= bid) continue;
       if (this.#levelOccupied(level) || this.#levelOccupied(level + 1, "SELL")) continue;
@@ -1588,10 +1611,10 @@ export class Engine {
 
   async #retryPendingPairs(): Promise<void> {
     const pendingNow = this.#d.store.pendingPairs(this.#d.config.symbol);
-    const live = new Set(pendingNow.map((p) => p.originClientOrderId));
+    const live = new Set(pendingNow.map((p) => p.sourceClientOrderId));
     for (const origin of this.#pairRetryAt.keys()) if (!live.has(origin)) this.#pairRetryAt.delete(origin);
     for (const pending of pendingNow) {
-      if (this.#halted) return;
+      if (this.#halted || this.#quarantined) return;
       const origin = this.#d.store.getOrder(pending.originClientOrderId);
       const existingSell = this.#d.store
         .openOrders()
@@ -1622,9 +1645,9 @@ export class Engine {
         : this.#nearestPlaceableLevel(pending.side, intendedLevel);
       if (level !== null && validateOrder(this.#d.filters, this.levels[level]!, pending.qty).length === 0) {
         const now = this.#d.nowFn();
-        const notBefore = this.#pairRetryAt.get(pending.originClientOrderId);
+        const notBefore = this.#pairRetryAt.get(pending.sourceClientOrderId);
         if (notBefore === undefined || now >= notBefore) {
-          this.#pairRetryAt.set(pending.originClientOrderId, now + PENDING_PAIR_RETRY_MS);
+          this.#pairRetryAt.set(pending.sourceClientOrderId, now + PENDING_PAIR_RETRY_MS);
           const ok = await this.#tryPlaceWithReprice(
             pending.side,
             level,
@@ -1633,7 +1656,7 @@ export class Engine {
             pending.id,
           );
           if (ok) {
-            this.#pairRetryAt.delete(pending.originClientOrderId);
+            this.#pairRetryAt.delete(pending.sourceClientOrderId);
             this.#d.store.settlePendingPair(pending.id);
             this.#d.onEvent("pair", `PENDING_PAIR for ${pending.originClientOrderId} placed`);
             continue;
@@ -1792,6 +1815,26 @@ export class Engine {
       }
     }
     return null;
+  }
+
+  #sourceOfPending(pendingId: number): string | undefined {
+    return this.#d.store.pendingPairs(this.#d.config.symbol).find((p) => p.id === pendingId)?.sourceClientOrderId;
+  }
+
+  /** True when the account does NOT hold the base the ledger says the bot owns,
+   *  or when that cannot be checked (never assume a mismatch is harmless). */
+  async #sellBalanceIsMissing(): Promise<boolean> {
+    if (!this.#d.gateway.accountBaseQty) return true;
+    try {
+      const expected = this.#d.store.ledgerInventory(
+        this.#d.config.symbol,
+        ledgerEnvironment(this.#d.config),
+      ).accountBase;
+      const actual = await this.#d.gateway.accountBaseQty(this.#d.filters.baseAsset);
+      return !checkAccountBaseBalance(actual, expected, this.#d.filters.stepSize).sufficient;
+    } catch {
+      return true;
+    }
   }
 
   #liftRefusalPause(): void {

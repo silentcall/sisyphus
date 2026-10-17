@@ -941,6 +941,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     retryDelaysMs: [5_000, 30_000, 120_000],
   });
   const risk = new RiskMonitor(config, store);
+  let alertRecheckTimer: NodeJS.Timeout | null = null;
   // Before anything can trade: a dead alarm channel is a refusal on live.
   const alertStatus = await verifyAlertChannel(alerts, `[${mode} ${config.symbol}] starting — alert channel check`, {
     requireDelivery: !config.useTestnet && !config.shadowMode,
@@ -948,7 +949,30 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (alertStatus === "rejected") {
     log("WARNING: Telegram rejected the startup alert (bad token or chat) — halts will not reach you until that is fixed");
   } else if (alertStatus === "unreachable") {
-    log("WARNING: Telegram could not be reached for the startup alert — it is retried on every real alert, but check the channel");
+    log("WARNING: Telegram could not be reached for the startup alert — retrying every 5 minutes until it is");
+    // A broken DNS, egress or proxy looks exactly like an outage, and on live the
+    // operator's only alarm would be dead. Say so, loudly and repeatedly, until
+    // the channel works (or the session ends).
+    const note = (m: string): void => {
+      try {
+        store.addEvent("alert", m);
+      } catch {
+        // the session may have ended and closed the store
+      }
+      log(m);
+    };
+    const recheck = setInterval(() => {
+      void alerts.sendChecked(`[${mode} ${config.symbol}] alert channel recheck`).then((outcome) => {
+        if (outcome === "delivered") {
+          clearInterval(recheck);
+          note("Telegram reachable again: alert channel recovered");
+        } else {
+          note(`WARNING: still no working alert channel (${outcome}): halts will not reach you`);
+        }
+      });
+    }, 5 * 60_000);
+    recheck.unref();
+    alertRecheckTimer = recheck;
   }
 
   // Generation: bump when the effective config changed since the last run.
@@ -1262,6 +1286,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   /** Stop everything that drives the engine; leaves the store open. */
   const stopAll = (): void => {
+    if (alertRecheckTimer) clearInterval(alertRecheckTimer);
     autopilot?.stop();
     credentialVerifier?.stop();
     if (statusTimer) clearInterval(statusTimer);

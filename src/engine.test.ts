@@ -2992,3 +2992,73 @@ test("2026-10-17: a burst of book updates queues ONE engine task, and the gate s
   assert.equal(engine.currentPrice, 55401);
   store.close();
 });
+
+
+test("our own order-rate guard pauses buys for seconds, quietly, and never backs a SELL off", async () => {
+  let clock = 9_000_000;
+  const { engine, gateway, alerts, store } = build({}, undefined, () => clock);
+  gateway.refuse = (p) => (p.side === "BUY" ? new OrderRefused("order-rate guard", "local order-rate guard: 46 orders") : null);
+  await engine.start(55499, 55501);
+  assert.match(engine.buysPaused ?? "", /order-rate guard/);
+  assert.equal(alerts.length, 0, "a throttle that clears by itself is not an alert");
+  assert.equal(engine.halted, false);
+
+  gateway.refuse = () => null;
+  clock += 14_000;
+  await engine.onCandleClose(candleInRange(clock));
+  assert.match(engine.buysPaused ?? "", /order-rate guard/, "still inside the 15 s window");
+  clock += 2_000;
+  await engine.onCandleClose(candleInRange(clock));
+  assert.equal(engine.buysPaused, null, "15 s, not the 10 minutes a real refusal earns");
+  assert.ok(store.openOrders().some((o) => o.side === "BUY"));
+  store.close();
+});
+
+test("two pairings of one origin have separate retry gates", async () => {
+  const clock = 11_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => clock);
+  await engine.start(55499, 55501);
+  const base = { originClientOrderId: "g1_B_L5_origin", symbol: "BTCUSDT", side: "SELL" as const, generation: 1, costBasisQuote: 9.9, createdAt: clock };
+  store.addPendingPair({ ...base, sourceClientOrderId: "g1_B_L5_origin", level: 6, qty: "0.00018" });
+  store.addPendingPair({ ...base, sourceClientOrderId: "g1_S_L6_remainder", level: 7, qty: "0.00010" });
+  // Only the first is refused. The second is a different pairing and must still go out.
+  gateway.refuse = (p) => (p.qty === "0.00018" ? new OrderRefused("rate limited", "429") : null);
+  await engine.onBookTicker(55499, 55501);
+  const placedQty = gateway.placed.filter((p) => p.side === "SELL").map((p) => p.qty);
+  assert.deepEqual(placedQty, ["0.00010"], "the second pairing was not starved by the first one's gate");
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+  store.close();
+});
+
+test("a SELL refused for balance quarantines only when the account really is short", async () => {
+  for (const [held, expectQuarantine] of [["0", true], ["1", false]] as const) {
+    const { engine, store, gateway } = build();
+    (gateway as unknown as { accountBaseQty: (a: string) => Promise<string> }).accountBaseQty = async () => held;
+    await engine.start(55499, 55501);
+    const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+    gateway.refuse = (p) => (p.side === "SELL" ? NO_BALANCE() : null);
+    await engine.onExecutionReport(
+      report({ clientOrderId: buy.clientOrderId, status: "FILLED", executedQty: "0.00018", cummulativeQuoteQty: "9.90", lastExecutedPrice: "55000.00" }),
+    );
+    assert.equal(engine.quarantined, expectQuarantine, `account holds ${held} BTC`);
+    if (!expectQuarantine) {
+      assert.match(engine.buysPaused ?? "", /insufficient balance/, "treated as a transient refusal: pairing retried, buys wait");
+    }
+    assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+    await engine.quarantineNow("test: drain");
+    store.close();
+  }
+});
+
+test("a gate that throws on a book update halts the engine instead of escaping into the socket", async () => {
+  const { engine, store, gate, gateway } = build();
+  await engine.start(55499, 55501);
+  gate.onBookTicker = () => {
+    throw new Error("gate exploded");
+  };
+  await engine.onBookTicker(55499, 55501);
+  assert.equal(engine.halted, true);
+  assert.match(engine.haltReason ?? "", /gate exploded/);
+  assert.equal(gateway.cancelAllCalls, 1);
+  store.close();
+});

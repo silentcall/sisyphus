@@ -52,7 +52,7 @@ export function isWouldMatchError(error: unknown): error is BinanceApiError {
 }
 
 /** Why an order-placement error DEFINITELY means "no order exists". */
-export type PlacementRefusal = "insufficient balance" | "rate limited" | "price band" | "clock skew";
+export type PlacementRefusal = "insufficient balance" | "rate limited" | "order-rate guard" | "price band" | "clock skew";
 
 /**
  * An ALLOW-LIST of errors that prove the exchange did not place the order.
@@ -73,6 +73,11 @@ export type PlacementRefusal = "insufficient balance" | "rate limited" | "price 
  */
 export function placementRefusal(error: unknown): PlacementRefusal | null {
   if (!(error instanceof BinanceApiError)) return null;
+  // Our own guard, not Binance's: it clears within its 10 s window, so the engine
+  // waits seconds, not the minutes a real 429 earns.
+  if (error.status === 429 && error.binanceCode === null && /^local order-rate guard/.test(error.detail)) {
+    return "order-rate guard";
+  }
   if (error.status === 429 || error.binanceCode === -1015) return "rate limited";
   if (error.binanceCode === -2010 && /^Account has insufficient balance for requested action\.?$/i.test(error.detail.trim())) {
     return "insufficient balance";
@@ -193,7 +198,10 @@ export class BinanceRest {
       );
     }
     const isOrderPlacement = method === "POST" && path === "/api/v3/order";
-    if (isOrderPlacement && this.#orderRateGuardTripped()) {
+    // BUYs only: a protective SELL reduces risk and must go out; if the account
+    // is truly over the limit Binance itself refuses it, and that real 429 is
+    // handled as such.
+    if (isOrderPlacement && params?.["side"] === "BUY" && this.#orderRateGuardTripped()) {
       // Never reaches the network: a refusal Binance would only repeat, with 429s
       // that count toward a ban. The engine maps this to "rate limited": buys
       // pause, a pairing waits.

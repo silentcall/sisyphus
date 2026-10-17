@@ -75,6 +75,7 @@ test("RestGateway: errors that PROVE nothing was placed become OrderRefused", as
     [new BinanceApiError(400, -2010, "Account has insufficient balance for requested action.", "/api/v3/order"), "insufficient balance"],
     [new BinanceApiError(429, null, "rate limited; order placement was not retried", "/api/v3/order"), "rate limited"],
     [new BinanceApiError(429, -1015, "Too many new orders.", "/api/v3/order"), "rate limited"],
+    [new BinanceApiError(429, null, "local order-rate guard: 46 orders in the last 10 s (limit 50); order placement was not sent", "/api/v3/order"), "order-rate guard"],
     [new BinanceApiError(400, -1013, "Filter failure: PERCENT_PRICE_BY_SIDE", "/api/v3/order"), "price band"],
     [new BinanceApiError(400, -1021, "Timestamp for this request is outside of the recvWindow.", "/api/v3/order"), "clock skew"],
   ];
