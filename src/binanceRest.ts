@@ -108,6 +108,10 @@ export interface BinanceRestOptions {
   randomFn?: () => number;
 }
 
+/** Binance's account limit is 50 orders per 10 s; stop sending at 45. */
+const ORDER_COUNT_GUARD = 45;
+const ORDER_COUNT_WINDOW_MS = 10_000;
+
 type AuthLevel = "none" | "key" | "signed";
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -116,6 +120,10 @@ export class BinanceRest {
   readonly baseUrl: string;
   /** Latest X-MBX-USED-WEIGHT-1M seen on any response; shown on the dashboard. */
   usedWeight1m: number | null = null;
+  /** X-MBX-ORDER-COUNT-10S from the latest order response, and when it was seen.
+   *  Binance allows 50 orders per 10 s per account; the header is the only place
+   *  it says how close we are. */
+  orderCount10s: { count: number; seenAtMs: number } | null = null;
 
   readonly #apiKey: string;
   readonly #apiSecret: string;
@@ -141,6 +149,13 @@ export class BinanceRest {
     this.#sleepFn = opts.sleepFn ?? defaultSleep;
     this.#nowFn = opts.nowFn ?? Date.now;
     this.#randomFn = opts.randomFn ?? Math.random;
+  }
+
+  /** True while the last observed 10 s order count is within 5 of Binance's 50
+   *  and still inside its own 10 s window (a stale reading proves nothing). */
+  #orderRateGuardTripped(): boolean {
+    const seen = this.orderCount10s;
+    return seen !== null && this.#nowFn() - seen.seenAtMs < ORDER_COUNT_WINDOW_MS && seen.count >= ORDER_COUNT_GUARD;
   }
 
   /** Unauthenticated market/data endpoint. */
@@ -178,6 +193,17 @@ export class BinanceRest {
       );
     }
     const isOrderPlacement = method === "POST" && path === "/api/v3/order";
+    if (isOrderPlacement && this.#orderRateGuardTripped()) {
+      // Never reaches the network: a refusal Binance would only repeat, with 429s
+      // that count toward a ban. The engine maps this to "rate limited": buys
+      // pause, a pairing waits.
+      throw new BinanceApiError(
+        429,
+        null,
+        `local order-rate guard: ${this.orderCount10s!.count} orders in the last 10 s (limit 50); order placement was not sent`,
+        path,
+      );
+    }
 
     for (let attempt = 1; attempt <= this.#maxAttempts; attempt++) {
       const qs = new URLSearchParams();
@@ -224,6 +250,11 @@ export class BinanceRest {
         continue;
       }
 
+      const orders = res.headers.get("x-mbx-order-count-10s");
+      if (orders !== null) {
+        const n = Number.parseInt(orders, 10);
+        if (Number.isFinite(n)) this.orderCount10s = { count: n, seenAtMs: this.#nowFn() };
+      }
       const weight = res.headers.get("x-mbx-used-weight-1m");
       if (weight !== null) {
         const n = Number.parseInt(weight, 10);

@@ -2158,5 +2158,16 @@ touched: no order type, no level, no size changes.
    with nothing managing them. `telegramEnabled: false` is the operator's own
    choice and is not checked.
 
+5. **Book updates are coalesced.** The regime gate still samples every update
+   (its spread window needs them, and it is in-memory), but the engine keeps at
+   most ONE book task queued and that task reads the latest book. A queue with
+   one task per update grew without bound whenever the engine was slower than
+   the stream, which a busy live pair is and testnet never is.
+6. **Local order-rate guard.** The `X-MBX-ORDER-COUNT-10S` header of the latest
+   order response is tracked. While it reads 45 or more of Binance's 50 and is
+   still inside its own 10 s window, an order is not sent: it is refused
+   locally as a 429, which item 1 already treats as "rate limited" (buys pause,
+   a pairing waits). Reads and cancels are never guarded.
+
 Build order: 73. Refused orders, bounded pairing retries, reprice direction. 74.
-Layer 2 at startup. 75. Alert channel proof at startup.
+Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard.

@@ -344,3 +344,37 @@ test("accountBaseQty sums the exchange's own decimals, never a float", async () 
   // Binance omits assets the account has never held.
   assert.equal(await accountBaseQty(rest([{ asset: "ETH", free: "1", locked: "0" }]), "BTC"), "0");
 });
+
+
+test("2026-10-17: the 10 s order count stops order placement locally near Binance's limit", async () => {
+  let clock = 1_000_000;
+  const { client, calls } = makeClient(
+    [res(200, { orderId: 1 }, { "x-mbx-order-count-10s": "46" }), res(200, { orderId: 2 })],
+    { nowFn: () => clock },
+  );
+  const place = () => client.signed("POST", "/api/v3/order", { symbol: "BTCUSDT" });
+  await place();
+  assert.deepEqual(client.orderCount10s, { count: 46, seenAtMs: 1_000_000 });
+
+  // Inside the window at 46/50: refused before the network, as a 429 the engine
+  // already treats as "rate limited" (pause buys, pairing waits).
+  clock += 3_000;
+  await assert.rejects(place, (e: unknown) => e instanceof BinanceApiError && e.status === 429 && /order-rate guard/.test(e.detail));
+  assert.equal(calls.length, 1, "the guarded order never reached the network");
+
+  // Reads and cancels are not orders and are never guarded.
+  // A reading older than its own 10 s window proves nothing: send again.
+  clock += 8_000;
+  await place();
+  assert.equal(calls.length, 2);
+});
+
+test("2026-10-17: a count below the guard never blocks", async () => {
+  const { client, calls } = makeClient([
+    res(200, { orderId: 1 }, { "x-mbx-order-count-10s": "44" }),
+    res(200, { orderId: 2 }),
+  ]);
+  await client.signed("POST", "/api/v3/order", {});
+  await client.signed("POST", "/api/v3/order", {});
+  assert.equal(calls.length, 2);
+});

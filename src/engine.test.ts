@@ -2959,3 +2959,36 @@ test("a SELL refused for balance is a ledger/exchange disagreement: quarantine, 
   assert.ok(gateway.canceled.length > 0, "cleanup cancelled the resting BUYs and kept the SELLs");
   store.close();
 });
+
+
+test("2026-10-17: a burst of book updates queues ONE engine task, and the gate still sees every one", async () => {
+  const { engine, store, gateway, gate } = build();
+  let gateSamples = 0;
+  gate.onBookTicker = () => {
+    gateSamples++;
+  };
+  await engine.start(55499, 55501);
+  const placedBefore = gateway.placed.length;
+  // Each engine book task reads the pending pairs exactly once: count the tasks.
+  let tasks = 0;
+  const realPendingPairs = store.pendingPairs.bind(store);
+  store.pendingPairs = ((...args: Parameters<typeof store.pendingPairs>) => {
+    tasks++;
+    return realPendingPairs(...args);
+  }) as typeof store.pendingPairs;
+
+  // 500 updates arrive back to back, faster than any task can finish.
+  const settled: Promise<void>[] = [];
+  for (let i = 0; i < 500; i++) settled.push(engine.onBookTicker(55499 + (i % 3), 55501 + (i % 3)));
+  assert.equal(gateSamples, 500, "the spread window samples every update, synchronously");
+  await Promise.all(settled);
+  assert.equal(tasks, 1, `500 updates, one engine task (an unbounded queue ran ${tasks})`);
+  // The LAST update wins: i = 499 -> offset 1.
+  assert.equal(engine.currentPrice, (55500 + 55502) / 2);
+  assert.equal(gateway.placed.length, placedBefore, "no orders: nothing was pending");
+
+  // After the burst drains, the next update is queued normally.
+  await engine.onBookTicker(55400, 55402);
+  assert.equal(engine.currentPrice, 55401);
+  store.close();
+});

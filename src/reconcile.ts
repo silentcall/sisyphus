@@ -2,7 +2,10 @@
 // exchange and repair mechanically — or refuse to trade.
 //
 // Rules:
-// - Exchange open orders matching our clientOrderId scheme but unknown locally -> ADOPT.
+// - Exchange open orders with no authorized ledger row are NEVER adopted: they are
+//   recorded as evidence, the symbol is quarantined, and the report is not ok.
+//   (`adopted` stays in the report shape for its consumers and is always empty;
+//   `import` is the only path that takes a foreign order into the ledger.)
 // - Local open rows the exchange shows differently -> sync (exchange is truth).
 // - Local open rows the exchange has no record of: PENDING_NEW means the crash
 //   happened before placement succeeded -> close as never-placed. Anything else
@@ -844,7 +847,6 @@ export function reconcileDisagreements(report: ReconcileReport): string[] {
 export function formatReconcileReport(r: ReconcileReport): string {
   const lines = [
     `reconcile ${r.ok ? "OK" : "FAILED — QUARANTINE/REFUSAL REQUIRED"}:`,
-    `  adopted: ${r.adopted.length ? r.adopted.join(", ") : "none"}`,
     `  synced: ${r.synced.length ? r.synced.join(", ") : "none"}`,
     `  closed never-placed: ${r.closedNeverPlaced.length ? r.closedNeverPlaced.join(", ") : "none"}`,
     `  missed fills: ${r.missedFills.length ? r.missedFills.map((m) => `${m.clientOrderId} (${m.executedQty})`).join(", ") : "none"}`,

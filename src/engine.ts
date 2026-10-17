@@ -154,6 +154,8 @@ export class Engine {
   #haltCleanupPending = false;
   #quarantined = false;
   #quarantineReason: string | null = null;
+  #latestBook: { bid: number; ask: number } | null = null;
+  #bookTaskQueued = false;
   #refusedUntil: number | null = null;
   #lastRefusalAlertAt: number | null = null;
   /** Origin order id of a pairing -> earliest time its next REST attempt may
@@ -601,10 +603,21 @@ export class Engine {
   // ---- market events -------------------------------------------------------
 
   onBookTicker(bid: number, ask: number): Promise<void> {
+    if (!this.#acceptingWork) return Promise.resolve();
+    // The gate's spread window wants EVERY update and is in-memory, so it sees
+    // each one now. The engine's own work (a ledger read and maybe an order)
+    // only needs the LATEST book, so at most one such task waits in the queue:
+    // on a busy live feed the old one-task-per-update queue grew without bound
+    // whenever the engine was slower than the stream.
+    this.#d.gate.onBookTicker(bid, ask);
+    this.#latestBook = { bid, ask };
+    if (this.#bookTaskQueued) return this.#queue;
+    this.#bookTaskQueued = true;
     return this.#enqueue(async () => {
-      this.#d.gate.onBookTicker(bid, ask);
-      this.#lastBid = bid;
-      this.#lastAsk = ask;
+      this.#bookTaskQueued = false;
+      const book = this.#latestBook!;
+      this.#lastBid = book.bid;
+      this.#lastAsk = book.ask;
       if (!this.#started) return;
       if (this.#halted) return;
       await this.#retryPendingPairs();
