@@ -193,7 +193,7 @@ function scanConfig() {
     upperBound: 120,
     symbol: "BTCUSDT",
     useTestnet: false,
-    telegramEnabled: false,
+    telegramEnabled: true,
     universeTop: 5,
     minQuoteVolume24h: 0,
   });

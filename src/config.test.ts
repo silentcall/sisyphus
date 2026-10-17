@@ -293,3 +293,15 @@ test("crash recovery: a config killed mid-rewrite is always complete and parseab
     JSON.parse(text); // parseable, i.e. startup would not refuse it
   }
 });
+
+
+test("2026-10-17: live requires Telegram; testnet and the shadow paper instance do not", () => {
+  const base = { lowerBound: 50000, upperBound: 60000, telegramEnabled: false };
+  assert.throws(
+    () => buildConfig({ ...base, useTestnet: false }),
+    (e: unknown) => e instanceof ConfigError && e.errors.some((m) => m.includes("telegramEnabled cannot be false on live")),
+  );
+  assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: true }), "testnet");
+  assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: false, shadowMode: true }), "shadow-live paper instance places no orders");
+  assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: false, telegramEnabled: true }), "live with Telegram");
+});

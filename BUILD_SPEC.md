@@ -2181,6 +2181,12 @@ touched: no order type, no level, no size changes.
    engine. A Telegram check that cannot reach Telegram on live is repeated
    every 5 minutes, loudly, until it can. `formatReconcileReport` no longer
    prints an always-empty `adopted:` line.
+8. **Live requires Telegram.** `buildConfig` refuses `telegramEnabled: false`
+   when `useTestnet` is false and `shadowMode` is false, beside the existing
+   autopilot-on-live refusal, so startup, the setup wizard and the web config
+   writer all enforce it. With real money a halt, quarantine or refusal reaches
+   the operator through Telegram and nothing else. Testnet and the shadow paper
+   instance are exempt. The wizard defaults Telegram to yes on live.
 
 Build order: 73. Refused orders, bounded pairing retries, reprice direction. 74.
-Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard. 77. Review refinements (item 7).
+Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard. 77. Review refinements (item 7). 78. Live requires Telegram (item 8).

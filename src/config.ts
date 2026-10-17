@@ -410,6 +410,17 @@ export function buildConfig(raw: unknown): GridBotConfig {
     );
   }
 
+  // Amendment 2026-10-17: with real money every halt, quarantine and refusal
+  // reaches the operator through Telegram and nothing else. A live bot that was
+  // told not to use it can stop trading at 3 a.m. and nobody would know. The
+  // paper instance (shadow) places no orders and is exempt.
+  if (useTestnet === false && shadowMode === false && telegramEnabled === false) {
+    errors.push(
+      "telegramEnabled cannot be false on live (useTestnet: false, shadowMode: false) — " +
+        "Telegram is the only channel a halt or quarantine reaches you on",
+    );
+  }
+
   if (errors.length > 0) throw new ConfigError(errors);
 
   return Object.freeze({
