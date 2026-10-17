@@ -2094,3 +2094,52 @@ words change:
 - The page reads the persisted snapshot at most once a minute, on any page.
 
 Build order: 72. Exchange key safety in Settings (this amendment).
+
+## Amendment 2026-10-17 — A refused order is not an order of unknown fate; Layer 2 before the first order; a proven alert channel (amends Section 4 and startup step 8)
+
+Found by a pre-live read of the order paths. None of it is visible on testnet,
+whose balances are huge and whose book is nearly silent. Section 2 is not
+touched: no order type, no level, no size changes.
+
+1. **Refused orders (amends the "outcome unknown" rule in Section 4).** An
+   error that PROVES the exchange did not place the order must not be treated
+   as an order of unknown fate. The proof is an allow-list in
+   `placementRefusal`, not "any 4xx": insufficient balance (-2010 with that
+   text), rate limited (429, -1015), filter failure (-1013) and clock skew
+   (-1021). `-2010 Duplicate order sent` is a 4xx whose order may exist; a
+   network error, any 5xx, -1006/-1007, 418 and every unrecognized code stay
+   unknown and still hard-halt. A proven refusal closes the write-ahead row
+   REJECTED, leaves a pairing durable as PENDING_PAIR, pauses NEW BUYs for 10
+   minutes (then the grid tries again), and alerts once per window. It never
+   cancels anything: a hard halt cancels every resting order, protective SELLs
+   included, which is the wrong response to a BUY refused because a few losing
+   cycles left less quote than `totalQuoteCapital`. A refused pairing waits 60 s
+   before its next attempt so a persistent cause cannot write an order row and
+   an event every 2 s. Misclassifying a refusal the exchange did not make would
+   leave a live order the ledger believes rejected, and reconcile would then
+   quarantine on "local terminal, exchange OPEN": loud, never silent.
+2. **Pairing retries (amends the retry rule in Section 4).** "Retry on each
+   price tick" is bounded to one pass per pairing every 2 s (a pass is still up
+   to 5 attempts). A pump makes our best ask lag the exchange's, and the
+   refusals repeat; 50 book updates produced 250 placement calls before this.
+   A reprice searches only in the favourable direction from the intended
+   level, so a SELL never lands below the level its lot needs; the old search
+   began at the far end of the ladder and could choose the level the lot was
+   bought at.
+3. **Layer 2 at startup (amends startup step 8).** The Layer-2 halts that read
+   only the ledger (daily realized loss, unrealized loss on held inventory) are
+   evaluated before `engine.start()` arms anything, and a breach starts the
+   engine halted instead of armed. They were evaluated only at a candle close,
+   so a restart after a loss-limit halt (including the supervised restart that
+   follows a stale-data halt) re-armed and bought for up to a minute. The range
+   rule is not repeated here: step 4 owns it. A consequence stated plainly: a
+   restart while a loss limit is still breached cancels the resting orders
+   immediately, which the next candle close did before; recover with
+   `maxUnrealizedLossQuote`, a re-range, or disposal as always.
+4. **Alert channel (amends startup step 1).** One alert is sent at startup and
+   its delivery checked. Live (`useTestnet: false`, not shadow) refuses to start
+   when Telegram does not accept it; testnet and shadow log a warning.
+   `telegramEnabled: false` is the operator's own choice and is not checked.
+
+Build order: 73. Refused orders, bounded pairing retries, reprice direction. 74.
+Layer 2 at startup. 75. Alert channel proof at startup.

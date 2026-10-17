@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildConfig } from "./config.js";
-import { lastClosedCandleClose, startupRangeDecision } from "./index.js";
+import { lastClosedCandleClose, startupRangeDecision, startupRiskHalt, verifyAlertChannel } from "./index.js";
+import { ConfigError } from "./config.js";
+import { GridStore } from "./state.js";
+import { RiskMonitor, type RiskConfig } from "./risk.js";
+import { TelegramAlerts } from "./alerts.js";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -185,4 +189,99 @@ test("review 2026-09-29: only the grid's geometry decides 'unchanged'; a risk li
   const decided = index.indexOf("if (startupRange.kind === \"refuse\") throw new ConfigError");
   const written = index.indexOf("store.setMeta(GRID_GEOMETRY_META, gridGeometryKey(config));");
   assert.ok(decided > 0 && written > decided);
+});
+
+
+// ---- Amendment 2026-10-17: Layer 2 before the first order; a proven alert channel ----
+
+const RISK_CFG: RiskConfig = {
+  symbol: "BTCUSDT",
+  lowerBound: 50000,
+  upperBound: 60000,
+  maxDailyLossQuote: 25,
+  maxUnrealizedLossQuote: 30,
+  pauseBuysOnRangeExit: true,
+  useTestnet: true,
+  shadowMode: false,
+};
+const T0 = Date.UTC(2026, 9, 17, 14, 30, 0);
+
+function riskStore(): GridStore {
+  return new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-startup-risk-")), "test.db"));
+}
+
+test("2026-10-17: a daily-loss breach already in the ledger blocks arming at startup", () => {
+  const store = riskStore();
+  const risk = new RiskMonitor(RISK_CFG, store);
+  assert.equal(startupRiskHalt(risk, T0, 55000), null, "a clean ledger starts");
+  store.recordCycle({
+    symbol: "BTCUSDT",
+    environment: "testnet",
+    generation: 1,
+    level: 1,
+    qty: "0.002",
+    buyClientOrderId: "b",
+    sellClientOrderId: "s",
+    buyQuote: 110,
+    sellQuote: 80,
+    feeQuote: 0.1,
+    pnlQuote: -30.1,
+    closedAt: T0 - 60_000,
+  });
+  const halt = startupRiskHalt(risk, T0, 55000);
+  assert.match(halt ?? "", /daily realized loss -30\.10 breaches maxDailyLossQuote 25/);
+  // The same loss yesterday is not today's breach: the day rolls at UTC midnight.
+  assert.equal(startupRiskHalt(risk, T0 + 24 * 3_600_000, 55000), null);
+  store.close();
+});
+
+test("2026-10-17: an unrealized-loss breach blocks arming, judged at the startup price", () => {
+  const store = riskStore();
+  const risk = new RiskMonitor(RISK_CFG, store);
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L2_x",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 2,
+    price: "55000.00",
+    origQty: "0.002",
+  });
+  store.applyOrderState({ clientOrderId: "g1_B_L2_x", status: "FILLED", executedQty: "0.002", cummulativeQuoteQty: "110.00" });
+  assert.equal(startupRiskHalt(risk, T0, 51000), null, "-8 on 110 is inside the 30 limit");
+  assert.match(startupRiskHalt(risk, T0, 39000) ?? "", /unrealized loss/, "-32 is not");
+  store.close();
+});
+
+test("2026-10-17: startup wiring: Layer 2 runs before start(), and the alert check before any engine exists", () => {
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const at = (needle: string): number => {
+    const i = index.indexOf(needle);
+    assert.ok(i >= 0, `index.ts lost: ${needle}`);
+    return i;
+  };
+  assert.ok(at("const startupHalt = startupRiskHalt(") < at("await engine.start(lastBid, lastAsk)"));
+  assert.ok(at("await verifyAlertChannel(") < at("const engine: Engine = new Engine("));
+  // The halt is issued after lastStartAt, so `scan` reads the bot as halted.
+  assert.ok(at('store.setMeta("lastStartAt"') < at("void engine.haltNow(`at startup: ${startupHalt}`)"));
+  // And the engine is never started on a breach.
+  assert.match(index, /if \(startupHalt === null\) \{\s*await engine\.start\(lastBid, lastAsk\);/);
+});
+
+test("2026-10-17: the alert channel is proven before trading, and live will not start without it", async () => {
+  const channel = (status: number | "off") =>
+    new TelegramAlerts({
+      enabled: status !== "off",
+      botToken: "123:abc",
+      chatId: "42",
+      fetchFn: (async () => new Response("{}", { status: status === "off" ? 200 : status })) as typeof fetch,
+    });
+  const live = { requireDelivery: true };
+  const paper = { requireDelivery: false };
+  assert.equal(await verifyAlertChannel(channel(200), "ping", live), "delivered");
+  // A wrong token: Telegram answers 401, which TelegramAlerts calls permanent.
+  assert.equal(await verifyAlertChannel(channel(401), "ping", paper), "undelivered", "testnet keeps running");
+  await assert.rejects(() => verifyAlertChannel(channel(401), "ping", live), ConfigError, "live refuses");
+  // A channel the operator turned off is theirs to have turned off.
+  assert.equal(await verifyAlertChannel(channel("off"), "ping", live), "disabled");
 });

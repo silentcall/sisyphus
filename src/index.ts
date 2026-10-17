@@ -169,6 +169,46 @@ export function lastClosedCandleClose(candles: readonly Candle[], nowMs: number)
   return null;
 }
 
+/**
+ * Amendment 2026-10-17: the Layer-2 halts, evaluated at startup. The engine
+ * only evaluates them when a candle closes, but the numbers they read are in
+ * the ledger and survive a restart while the halt latch does not, so a restart
+ * after a loss-limit halt armed a fresh grid and bought for up to a minute
+ * before the next candle noticed. The stale-data halt exits into a supervised
+ * restart on purpose, so this is reachable with nobody touching anything.
+ * The range rule is not evaluated here (no candle is passed): startup step 4
+ * owns the range, and judges an existing grid on a closed candle.
+ */
+export function startupRiskHalt(risk: Pick<RiskMonitor, "evaluate">, nowMs: number, price: number): string | null {
+  const { halts } = risk.evaluate({ nowMs, currentPrice: price });
+  return halts.length > 0 ? halts.join("; ") : null;
+}
+
+/**
+ * Amendment 2026-10-17: prove the alert channel works before trading on it. A
+ * wrong-but-present Telegram token passes `loadCredentials` and then fails
+ * silently forever (a 4xx is "permanent", logged once), while every halt and
+ * quarantine alert is the operator's only alarm. With real money
+ * (`requireDelivery`) an undelivered check refuses to start; elsewhere it is
+ * reported and the run continues. A channel the operator turned off
+ * (`telegramEnabled: false`) is theirs to have turned off.
+ */
+export async function verifyAlertChannel(
+  alerts: Pick<TelegramAlerts, "enabled" | "send">,
+  text: string,
+  opts: { requireDelivery: boolean },
+): Promise<"delivered" | "disabled" | "undelivered"> {
+  if (!alerts.enabled) return "disabled";
+  if (await alerts.send(text)) return "delivered";
+  if (opts.requireDelivery) {
+    throw new ConfigError([
+      "Telegram did not accept the startup alert — check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID. " +
+        "With real money every halt alert depends on this channel, so the bot will not start without it.",
+    ]);
+  }
+  return "undelivered";
+}
+
 /** Review 2026-09-29: the fields that define the grid itself. */
 export const GRID_GEOMETRY_META = "gridGeometry";
 export function gridGeometryKey(config: Pick<GridBotConfig, "symbol" | "lowerBound" | "upperBound" | "numGrids">): string {
@@ -894,6 +934,13 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     retryDelaysMs: [5_000, 30_000, 120_000],
   });
   const risk = new RiskMonitor(config, store);
+  // Before anything can trade: a dead alarm channel is a refusal on live.
+  const alertStatus = await verifyAlertChannel(alerts, `[${mode} ${config.symbol}] starting — alert channel check`, {
+    requireDelivery: !config.useTestnet && !config.shadowMode,
+  });
+  if (alertStatus === "undelivered") {
+    log("WARNING: the Telegram startup alert was not delivered — halts will not reach you until that is fixed");
+  }
 
   // Generation: bump when the effective config changed since the last run.
   let generation = Number(store.getMeta("generation") ?? "1");
@@ -1148,7 +1195,19 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   }
 
   // 8. Enter the engine loop (initial buys only when the gate is green).
-  await engine.start(lastBid, lastAsk);
+  // Amendment 2026-10-17: Layer 2 first. A breach already in the ledger means
+  // nothing may be armed; the halt itself is issued below, after lastStartAt,
+  // so `scan` reads the bot as halted (lastHalt after lastStartAt).
+  const startupHalt = startupRiskHalt(
+    risk,
+    Date.now(),
+    lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : startMid,
+  );
+  if (startupHalt === null) {
+    await engine.start(lastBid, lastAsk);
+  } else {
+    onEvent("risk", `not arming the grid at startup: ${startupHalt}`);
+  }
   // Liveness markers for the Stage A tools (Section 11): `rotate` refuses to
   // run while the heartbeat is fresh; `scan` treats lastHalt > lastStartAt as
   // "currently halted".
@@ -1157,10 +1216,14 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // Amendment A: started, so the next refusal is news, whatever its reason.
   clearStartupRefusalRecord();
 
+  if (startupHalt !== null) void engine.haltNow(`at startup: ${startupHalt}`);
+
   // Amendment 2026-09-24 B: said once, after reconcile, so the operator hears
   // the bot is up and can recenter it from the page. The halt comes after
   // lastStartAt so scan reads it as halted.
-  if (startupRange.kind === "outside") {
+  // (Skipped when the startup halt above fired: "sells keep working" would
+  // contradict a hard halt that cancels them.)
+  if (startupRange.kind === "outside" && startupHalt === null) {
     if (startupRange.mode === "halt") {
       // Hard-halt mode: what the candle-close check does to a running bot.
       void engine.haltNow(`${startupRange.reason} (pauseBuysOnRangeExit is false)`);
