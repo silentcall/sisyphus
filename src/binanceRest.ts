@@ -43,6 +43,15 @@ export class BinanceApiError extends Error {
   }
 }
 
+/** Our own 10 s order-rate guard, as opposed to a 429 from Binance. A type, not
+ *  a message to match: rewording the text must not change how it is handled. */
+export class LocalOrderRateGuard extends BinanceApiError {
+  constructor(count: number, path: string) {
+    super(429, null, `local order-rate guard: ${count} orders in the last 10 s (limit 50); order placement was not sent`, path);
+    this.name = "LocalOrderRateGuard";
+  }
+}
+
 export function isWouldMatchError(error: unknown): error is BinanceApiError {
   return (
     error instanceof BinanceApiError &&
@@ -75,9 +84,7 @@ export function placementRefusal(error: unknown): PlacementRefusal | null {
   if (!(error instanceof BinanceApiError)) return null;
   // Our own guard, not Binance's: it clears within its 10 s window, so the engine
   // waits seconds, not the minutes a real 429 earns.
-  if (error.status === 429 && error.binanceCode === null && /^local order-rate guard/.test(error.detail)) {
-    return "order-rate guard";
-  }
+  if (error instanceof LocalOrderRateGuard) return "order-rate guard";
   if (error.status === 429 || error.binanceCode === -1015) return "rate limited";
   if (error.binanceCode === -2010 && /^Account has insufficient balance for requested action\.?$/i.test(error.detail.trim())) {
     return "insufficient balance";
@@ -203,16 +210,9 @@ export class BinanceRest {
     // handled as such.
     if (isOrderPlacement && params?.["side"] === "BUY" && this.#orderRateGuardTripped()) {
       // Never reaches the network: a refusal Binance would only repeat, with 429s
-      // that count toward a ban. The engine maps this to "rate limited": buys
-      // pause, a pairing waits.
-      throw new BinanceApiError(
-        429,
-        null,
-        `local order-rate guard: ${this.orderCount10s!.count} orders in the last 10 s (limit 50); order placement was not sent`,
-        path,
-      );
+      // that count toward a ban. The engine gives it its own short, quiet pause.
+      throw new LocalOrderRateGuard(this.orderCount10s!.count, path);
     }
-
     for (let attempt = 1; attempt <= this.#maxAttempts; attempt++) {
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(params ?? {})) {

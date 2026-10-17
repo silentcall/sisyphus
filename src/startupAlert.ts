@@ -103,7 +103,13 @@ export async function alertStartupRefusalFromEnv(message: string, label: string)
     let telegramEnabled = true;
     try {
       const raw = JSON.parse(readFileSync("gridbot.config.json", "utf8")) as Record<string, unknown>;
-      if (raw["telegramEnabled"] === false) telegramEnabled = false;
+      // Off only where it is allowed to be off. On live the config validator
+      // REFUSES telegramEnabled: false, and that refusal is exactly what must
+      // not be swallowed by the same flag: the supervisor would loop silently.
+      const liveByFile = raw["useTestnet"] === false && raw["shadowMode"] !== true;
+      const pinnedSafe =
+        process.env["SISYPHUS_FORCE_SHADOW"] === "true" || process.env["SISYPHUS_FORCE_TESTNET"] === "true";
+      if (raw["telegramEnabled"] === false && !(liveByFile && !pinnedSafe)) telegramEnabled = false;
     } catch {
       // Unreadable config: say so if a chat is configured at all.
     }

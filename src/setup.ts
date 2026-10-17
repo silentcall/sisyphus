@@ -184,15 +184,11 @@ export async function runSetup(io: SetupIO): Promise<SetupResult> {
 
   // --- telegram ---
   // On live it is mandatory (config.ts): a halt reaches the operator through
-  // Telegram and nothing else, so the default there is yes.
-  const telegramEnabled = await askBool(
-    io,
-    "\nEnable Telegram alerts (halts, gate changes)",
-    !useTestnet && !shadowMode,
-  );
-  if (!telegramEnabled && !useTestnet && !shadowMode) {
-    io.out("  Live trading requires Telegram alerts: the bot will refuse to start without them.");
-  }
+  // Telegram and nothing else. Asking would only offer an answer the bot refuses.
+  const telegramRequired = !useTestnet && !shadowMode;
+  if (telegramRequired) io.out("\nTelegram alerts are required on live trading (halts reach you only there).");
+  const telegramEnabled =
+    telegramRequired || (await askBool(io, "\nEnable Telegram alerts (halts, gate changes)", false));
   let telegramBotToken: string | null = null;
   let telegramChatId: string | null = null;
   if (telegramEnabled) {

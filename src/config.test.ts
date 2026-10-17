@@ -305,3 +305,13 @@ test("2026-10-17: live requires Telegram; testnet and the shadow paper instance 
   assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: false, shadowMode: true }), "shadow-live paper instance places no orders");
   assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: false, telegramEnabled: true }), "live with Telegram");
 });
+
+
+test("2026-10-17: the live-Telegram rule is judged on the EFFECTIVE mode (paper and canary pins)", () => {
+  const raw = { lowerBound: 50000, upperBound: 60000, telegramEnabled: false, useTestnet: false, shadowMode: false };
+  // The paper service's volume file may say live + no Telegram: the image pins it to shadow.
+  assert.doesNotThrow(() => buildConfig(raw, { SISYPHUS_FORCE_SHADOW: "true" }));
+  assert.doesNotThrow(() => buildConfig(raw, { SISYPHUS_FORCE_TESTNET: "true" }));
+  assert.throws(() => buildConfig(raw, {}), ConfigError, "no pin: it really is live");
+  assert.throws(() => buildConfig(raw, { SISYPHUS_FORCE_SHADOW: "yes" }), ConfigError, "only the exact value pins");
+});

@@ -198,7 +198,7 @@ function isFiniteNumber(v: unknown): v is number {
  * Merge raw input over defaults, validate everything, and return a frozen config.
  * Throws ConfigError listing ALL problems at once (refuse to start on any).
  */
-export function buildConfig(raw: unknown): GridBotConfig {
+export function buildConfig(raw: unknown, env: Record<string, string | undefined> = process.env): GridBotConfig {
   const errors: string[] = [];
 
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
@@ -414,7 +414,11 @@ export function buildConfig(raw: unknown): GridBotConfig {
   // reaches the operator through Telegram and nothing else. A live bot that was
   // told not to use it can stop trading at 3 a.m. and nobody would know. The
   // paper instance (shadow) places no orders and is exempt.
-  if (useTestnet === false && shadowMode === false && telegramEnabled === false) {
+  // Judged on the EFFECTIVE mode: the paper and canary services are made safe by
+  // image-level pins (SISYPHUS_FORCE_SHADOW / _FORCE_TESTNET) applied after the
+  // file is read, so their volume file may legitimately say otherwise.
+  const pinnedSafe = env["SISYPHUS_FORCE_SHADOW"] === "true" || env["SISYPHUS_FORCE_TESTNET"] === "true";
+  if (!pinnedSafe && useTestnet === false && shadowMode === false && telegramEnabled === false) {
     errors.push(
       "telegramEnabled cannot be false on live (useTestnet: false, shadowMode: false) — " +
         "Telegram is the only channel a halt or quarantine reaches you on",

@@ -942,6 +942,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   });
   const risk = new RiskMonitor(config, store);
   let alertRecheckTimer: NodeJS.Timeout | null = null;
+  let alertBlind = false;
+  let engineForAlertRecheck: Engine | null = null;
   // Before anything can trade: a dead alarm channel is a refusal on live.
   const alertStatus = await verifyAlertChannel(alerts, `[${mode} ${config.symbol}] starting — alert channel check`, {
     requireDelivery: !config.useTestnet && !config.shadowMode,
@@ -949,10 +951,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (alertStatus === "rejected") {
     log("WARNING: Telegram rejected the startup alert (bad token or chat) — halts will not reach you until that is fixed");
   } else if (alertStatus === "unreachable") {
-    log("WARNING: Telegram could not be reached for the startup alert — retrying every 5 minutes until it is");
+    const live = !config.useTestnet && !config.shadowMode;
+    log(
+      "WARNING: Telegram could not be reached for the startup alert — retrying every 5 minutes until it is" +
+        (live ? "; NEW buys are held until then (protective sells keep working)" : ""),
+    );
     // A broken DNS, egress or proxy looks exactly like an outage, and on live the
-    // operator's only alarm would be dead. Say so, loudly and repeatedly, until
-    // the channel works (or the session ends).
+    // operator's only alarm would be dead. The bot may keep what it has working,
+    // but it must not add risk while nobody can be told: buys are held (engine
+    // wiring below) until a send succeeds.
+    alertBlind = live;
     const note = (m: string): void => {
       try {
         store.addEvent("alert", m);
@@ -961,15 +969,26 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       }
       log(m);
     };
+    let inFlight = false;
     const recheck = setInterval(() => {
-      void alerts.sendChecked(`[${mode} ${config.symbol}] alert channel recheck`).then((outcome) => {
-        if (outcome === "delivered") {
-          clearInterval(recheck);
-          note("Telegram reachable again: alert channel recovered");
-        } else {
-          note(`WARNING: still no working alert channel (${outcome}): halts will not reach you`);
-        }
-      });
+      if (inFlight) return;
+      inFlight = true;
+      alerts
+        .sendChecked(`[${mode} ${config.symbol}] alert channel recheck`)
+        .then((outcome) => {
+          if (outcome === "delivered") {
+            clearInterval(recheck);
+            alertBlind = false;
+            engineForAlertRecheck?.releaseBuys("alert-channel");
+            note("Telegram reachable again: alert channel recovered");
+          } else {
+            note(`WARNING: still no working alert channel (${outcome}): halts will not reach you`);
+          }
+        })
+        .catch((e: unknown) => note(`alert recheck failed: ${(e as Error).message}`))
+        .finally(() => {
+          inFlight = false;
+        });
     }, 5 * 60_000);
     recheck.unref();
     alertRecheckTimer = recheck;
@@ -1027,6 +1046,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     // the outage that caused the halt (~9 min of coverage).
     haltCancelRetryDelaysMs: [10_000, 30_000, 60_000, 120_000, 300_000],
   });
+  engineForAlertRecheck = engine;
+  // No working alarm on live: nothing new may be bought until one send succeeds.
+  if (alertBlind) engine.holdBuys("alert-channel", "Telegram unreachable: no alarm channel, so no new risk");
   // Before reconcile's missed fills can re-arm anything, and before start().
   // Hard-halt mode pauses too, so start() arms nothing before the halt below.
   if (startupRange.kind === "outside") engine.pauseBuysOutOfRangeAtStartup(startupRange.reason);

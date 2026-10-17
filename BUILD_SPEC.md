@@ -2187,6 +2187,26 @@ touched: no order type, no level, no size changes.
    writer all enforce it. With real money a halt, quarantine or refusal reaches
    the operator through Telegram and nothing else. Testnet and the shadow paper
    instance are exempt. The wizard defaults Telegram to yes on live.
+9. **Round-3 review (the last before live).**
+   - The live-requires-Telegram rule is judged on the EFFECTIVE mode: the image
+     pins `SISYPHUS_FORCE_SHADOW` / `SISYPHUS_FORCE_TESTNET` make the paper and
+     canary services safe after the file is read, so a volume file that says
+     otherwise must not stop them (`buildConfig` skips the rule under a pin).
+   - Its own refusal is alerted: the top-level refusal path treated
+     `telegramEnabled: false` as "do not alert", which is exactly the config the
+     rule refuses, so a supervised restart would have looped in silence.
+   - The setup wizard does not ask about Telegram on live; it is not optional.
+   - On live, a Telegram that cannot be reached at startup HOLDS new buys until
+     a send succeeds (protective sells and pairings keep working): the bot may
+     keep what it has, but never adds risk while nobody can be told. The 5-minute
+     recheck cannot overlap itself.
+   - A SELL refused for insufficient balance while the account does hold the
+     base is retried, but five refusals in a row quarantine: an unexplained
+     ledger/exchange disagreement must not sit with an unprotected lot.
+   - A throw from the regime gate on a book update halts THROUGH the engine
+     queue, so a placement already in flight finishes before the cancel-all.
+   - The local order-rate guard is a typed error (`LocalOrderRateGuard`), not a
+     message matched by regex, and gives its pairing a short retry gate.
 
 Build order: 73. Refused orders, bounded pairing retries, reprice direction. 74.
-Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard. 77. Review refinements (item 7). 78. Live requires Telegram (item 8).
+Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard. 77. Review refinements (item 7). 78. Live requires Telegram (item 8). 79. Round-3 review fixes (item 9).

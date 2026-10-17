@@ -142,16 +142,22 @@ test("wizard accepts live trading only with the exact confirmation", async () =>
   assert.equal(config["telegramEnabled"], true, "live defaults Telegram on");
 });
 
-test("wizard: live with Telegram declined is refused, writing nothing", async () => {
+test("wizard: live does not ask about Telegram, it is required", async () => {
+  const asked: string[] = [];
   const io = scriptedIO({
-    answers: { "Use the Binance Spot TESTNET": "n", 'Type "LIVE"': "LIVE", "Enable Telegram alerts": "n" },
-    secrets: ["k", "s"],
+    answers: { "Use the Binance Spot TESTNET": "n", 'Type "LIVE"': "LIVE", "Telegram chat id": "42" },
+    secrets: ["123:telegram-token", "k", "s"],
     mid: 64265,
   });
+  const ask = io.ask.bind(io);
+  io.ask = async (q: string, d?: string) => {
+    asked.push(q);
+    return ask(q, d);
+  };
   const result = await runSetup(io);
-  assert.equal(result.status, "refused");
-  assert.ok(result.status === "refused" && result.errors.some((e) => e.includes("telegramEnabled cannot be false on live")));
-  assert.equal(io.written.size, 0);
+  assert.equal(result.status, "written");
+  assert.ok(!asked.some((q) => q.includes("Enable Telegram alerts")), "no question that offers a refused answer");
+  assert.equal((JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>)["telegramEnabled"], true);
 });
 
 test("wizard refuses a config the bot would refuse, writing nothing", async () => {

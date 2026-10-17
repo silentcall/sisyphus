@@ -3062,3 +3062,43 @@ test("a gate that throws on a book update halts the engine instead of escaping i
   assert.equal(gateway.cancelAllCalls, 1);
   store.close();
 });
+
+
+test("a SELL refused for balance while the account HOLDS the base quarantines after five in a row", async () => {
+  let clock = 15_000_000;
+  const { engine, store, gateway } = build({}, undefined, () => clock);
+  (gateway as unknown as { accountBaseQty: (a: string) => Promise<string> }).accountBaseQty = async () => "1";
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  gateway.refuse = (p) => (p.side === "SELL" ? NO_BALANCE() : null);
+  await engine.onExecutionReport(
+    report({ clientOrderId: buy.clientOrderId, status: "FILLED", executedQty: "0.00018", cummulativeQuoteQty: "9.90", lastExecutedPrice: "55000.00" }),
+  );
+  for (let i = 0; i < 3; i++) {
+    assert.equal(engine.quarantined, false, `refusal ${i + 1}: the account holds the base, so still a retry`);
+    clock += 61_000;
+    await engine.onBookTicker(55499, 55501);
+  }
+  assert.equal(engine.quarantined, false, "four so far");
+  clock += 61_000;
+  await engine.onBookTicker(55499, 55501);
+  assert.equal(engine.quarantined, true, "the fifth in a row is an unexplained disagreement");
+  assert.match(engine.quarantineReason ?? "", /5 times in a row although the account holds the base/);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+  await engine.quarantineNow("test: drain");
+  store.close();
+});
+
+test("the host can hold new buys and release them; sells and pairings are untouched", async () => {
+  const { engine, store, gateway, events } = build();
+  engine.holdBuys("alert-channel", "Telegram unreachable");
+  await engine.start(55499, 55501);
+  assert.equal(gateway.placed.length, 0, "nothing was armed while held");
+  assert.match(engine.buysPaused ?? "", /Telegram unreachable/);
+  engine.releaseBuys("alert-channel");
+  await engine.onBookTicker(55499, 55501); // drains the queue the release enqueued
+  assert.equal(engine.buysPaused, null);
+  assert.ok(gateway.placed.some((p) => p.side === "BUY"), "armed once released");
+  assert.ok(events.some((e) => e.includes("buys held")) && events.some((e) => e.includes("buys released")));
+  store.close();
+});

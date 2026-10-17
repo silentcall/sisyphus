@@ -6,7 +6,8 @@ import { ConfigError } from "./config.js";
 import { GridStore } from "./state.js";
 import { RiskMonitor, type RiskConfig } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { alertStartupRefusalFromEnv } from "./startupAlert.js";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -312,4 +313,42 @@ test("2026-10-17: nothing async can run between a skipped start() and the startu
     .join("\n");
   assert.equal((code.match(/\bawait\b/g) ?? []).length, 1, "the only await is engine.start() in the not-halted branch");
   assert.match(code, /await engine\.start\(lastBid, lastAsk\)/);
+});
+
+
+test("2026-10-17: the refusal of 'live without Telegram' is itself alerted, not swallowed by the same flag", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gridbot-refusal-"));
+  const cwd = process.cwd();
+  const realFetch = globalThis.fetch;
+  const savedEnv = { ...process.env };
+  const sent: string[] = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    sent.push(String(init?.body));
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  try {
+    process.chdir(dir);
+    process.env["TELEGRAM_BOT_TOKEN"] = "123:abc";
+    process.env["TELEGRAM_CHAT_ID"] = "42";
+    delete process.env["SISYPHUS_FORCE_SHADOW"];
+    delete process.env["SISYPHUS_FORCE_TESTNET"];
+    // Live by the file, Telegram off: exactly what the new rule refuses.
+    writeFileSync("gridbot.config.json", JSON.stringify({ useTestnet: false, shadowMode: false, telegramEnabled: false }));
+    await alertStartupRefusalFromEnv("telegramEnabled cannot be false on live", "LIVE BTCUSDT");
+    assert.equal(sent.length, 1, "the refusal reaches the operator");
+    assert.match(sent[0]!, /telegramEnabled cannot be false on live/);
+
+    // A testnet file that silenced Telegram stays silent: that is allowed.
+    sent.length = 0;
+    rmSync("gridbot.config.json");
+    writeFileSync("gridbot.config.json", JSON.stringify({ useTestnet: true, shadowMode: false, telegramEnabled: false }));
+    rmSync(STARTUP_REFUSAL_ALERT_FILE, { force: true });
+    await alertStartupRefusalFromEnv("some other refusal", "TESTNET BTCUSDT");
+    assert.equal(sent.length, 0);
+  } finally {
+    process.chdir(cwd);
+    globalThis.fetch = realFetch;
+    for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+    Object.assign(process.env, savedEnv);
+  }
 });
