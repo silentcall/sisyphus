@@ -43,7 +43,7 @@ Failing test written first for each, confirmed red, then green.
 
 `engine.ts:396` uses `applyOrderStateWithPendingPair` only for `side === "BUY"`.
 Terminal SELLs fall through to plain `applyOrderState`, and `reconcile.ts:210`
-only examines locally *open* rows, so the terminal SELL is never revisited.
+only examines locally _open_ rows, so the terminal SELL is never revisited.
 
 **Correction from v1:** a SQLite transaction cannot include placing an order on
 Binance. v1's "cycle record, and the replacement SELL or PENDING_PAIR" was
@@ -82,7 +82,7 @@ cloned volume, config mistake or collision makes grammar-match mean
 authorization again.
 
 The real defect is that **grammar recognition is treated as proof of
-ownership**. `engine.ts:719` calls `store.recordPendingNew(...)` *before*
+ownership**. `engine.ts:719` calls `store.recordPendingNew(...)` _before_
 `gateway.placeLimitMaker(...)`, so every legitimately placed order has a
 write-ahead local row before it ever reaches Binance.
 
@@ -116,7 +116,7 @@ exchange order absent from the restored DB → only then allow placement.
 Live-only: testnet charges no commission.
 
 **Correction from v1:** adding a floor at the cited line closes the symptom but
-leaves two copies of a money-path calculation that have *already diverged once*.
+leaves two copies of a money-path calculation that have _already diverged once_.
 Extract one shared pure operation covering cumulative executed base, accumulated
 base commission, floor-to-step, dust recognition, and remainder representation.
 Test that the normal path and reconciliation produce identical obligations from
@@ -128,17 +128,19 @@ identical order/trade data.
 ignored.
 
 **Correction from v1:** this is not merely a report-flag decision. The gate must
-apply *before* durable consequences are created, and it must also govern the
+apply _before_ durable consequences are created, and it must also govern the
 runtime path — `engine.ts` currently warns and continues when a TRADE report
 lacks a valid trade ID, so the same hole exists at runtime, not only at startup.
 
 Fatal — owned base quantity is unknown:
+
 - missing trade records for an executed BUY;
 - unknown or inconsistent base-asset commission;
 - any missing fee data that would let a realized-loss brake read as definitively
   below threshold.
 
 Non-fatal, but must be durably recorded as unvalued:
+
 - base quantity known exactly, fee in a third asset, only quote valuation
   unavailable. PnL is explicitly incomplete and may not weaken a brake or
   contaminate banking figures.
@@ -146,10 +148,12 @@ Non-fatal, but must be durably recorded as unvalued:
 ## Phase 2 — the guards
 
 ### 2.1 — Refuse autopilot on live
+
 11.14 defers Stage B on live micro. Nothing enforces it. Startup refuses
 `autopilotEnabled: true` with `useTestnet: false`, naming 11.14.
 
 ### 2.2 — Token rotation invalidates sessions
+
 Persist a domain-separated hash of the active token in `meta`. Specify
 explicitly: first start with no stored hash stores it without implying rotation;
 changed hash revokes all sessions and updates the hash **in one transaction**;
@@ -172,6 +176,7 @@ lost-volume and migration incidents it exists for.
 ## Phase 3 — lift-and-shift
 
 ### 3.1 — Volume backup and restore
+
 Documented procedure plus script, exercised end to end. Acceptance test:
 old host stopped after placing orders → consistent export → new host restore →
 legitimate open orders retained and reconciled → an injected unknown same-symbol
@@ -201,15 +206,18 @@ requires updating it.
 ## Phase 4 — the control plane
 
 ### 4.1 — Navigation shell
+
 Profile menu, hash routing, today's cards into an Overview panel unchanged. No
 new endpoints. Keyboard reachable, focus-visible, `textContent` only.
 
 ### 4.2 — Config panel
+
 Full read of running config, the seven `CONFIG_EDITABLE_KEYS` editable in place,
 the four `CONFIG_REFUSED_KEYS` shown with reasons inline, persistent banner when
 staged differs from running.
 
 ### 4.3 — Logs panel — REDESIGNED
+
 v1 proposed seeking the end of `gridbot.log` per request. **That violates the
 standing snapshot rule** — it is request-time filesystem work inside the live
 trading process. Serve the already-persisted `events` table, or a bounded log
@@ -218,6 +226,7 @@ that bounded snapshot. Follow mode polls the snapshot on the existing
 single-flight timer.
 
 ### 4.4 — Credentials panel — BLOCKED PENDING APPROVAL
+
 Verification only: never displays, accepts or writes a key. Shows env file,
 testnet/live, last successful auth, and from `/sapi/v1/account/apiRestrictions`
 whether withdrawals are disabled, trading is spot-only, and the key is
@@ -232,6 +241,7 @@ distinguishes verified / failed / stale / unsupported and never turns absence
 into "safe".
 
 ### 4.5 — Keyless paper mode — SPLIT OUT
+
 Not a control-plane feature. It changes startup, credential loading, user-stream
 wiring, gateway selection, mode identity and database selection — the boundary
 that prevents real order placement. Its own reviewed batch with its own threat
@@ -350,7 +360,7 @@ insufficient under corruption or import. Check symbol, side, original quantity,
 price, exchange order ID and status against the durable row.
 
 **Mid-session parity is not what the first draft claimed.** Reconcile only runs
-after a stream gap, and `engine.ts:363-368` *ignores* execution reports for
+after a stream gap, and `engine.ts:363-368` _ignores_ execution reports for
 unknown orders. An unexplained order placed and filled during a healthy stream
 is silently discarded and never appears in a later `openOrders` snapshot.
 Therefore:
@@ -450,7 +460,7 @@ quarantine exists to avoid.
 
 ### M2 — quarantine survives restart
 
-Persisting the raw report is not enough. An unknown *terminal* execution never
+Persisting the raw report is not enough. An unknown _terminal_ execution never
 appears in a later `openOrders()` snapshot, so a clean snapshot proves nothing.
 
 - A durable active-quarantine record; `lastHalt`/`lastStartAt` are liveness
@@ -566,7 +576,7 @@ happen on paper before any code moves. Nothing below has been implemented.
 **Shadow mode is not keyless, and was never meant to be.** `loadCredentials`
 (config.ts:575) requires `BINANCE_API_KEY` and `BINANCE_API_SECRET`
 unconditionally — mode is not one of its inputs — and `BinanceRest` is built
-with them at index.ts:604, *before* any mode branch. Startup steps 3-5
+with them at index.ts:604, _before_ any mode branch. Startup steps 3-5
 (exchangeInfo, bookTicker, klines) then run through that authenticated client
 in every mode. The comment at index.ts:676 is exact: the gateway "is the ONLY
 difference between shadow and real mode". Shadow mode withholds order
@@ -574,7 +584,7 @@ placement; it does not withhold credentials.
 
 Consequences that shape this batch:
 
-- The signing boundary lives *inside* `BinanceRest`, not at its call sites:
+- The signing boundary lives _inside_ `BinanceRest`, not at its call sites:
   `publicGet` (binanceRest.ts:112) requests auth `"none"`, and the
   `X-MBX-APIKEY` header is attached whenever auth is not `"none"`
   (binanceRest.ts:160). Key material is per-client. So a keyless client is
@@ -602,10 +612,10 @@ Consequences that shape this batch:
    existing config files and the 62fe7a4 tighten-only rule keep working.
 2. **Absence, not refusal, at the type boundary.** Split the client: a
    `PublicRest` with no credential fields at all, and a signed client that
-   *requires* credentials in its constructor. Paper mode receives `PublicRest`.
+   _requires_ credentials in its constructor. Paper mode receives `PublicRest`.
    A signed method that throws is the wrong shape — the acceptance PLAN 4.5 asks
    for is that no signed REST client, authenticated user stream, flatten, rotate
-   or live gateway can be *constructed*, so `PublicRest.signed` must not exist
+   or live gateway can be _constructed_, so `PublicRest.signed` must not exist
    and all 29 call sites must fail `tsc` when handed one.
 3. **A runtime assertion as well as the type one**, because `tsc` is not the
    deployed artifact: in paper mode `creds` is `null`, and the API-key env vars
@@ -635,7 +645,7 @@ Consequences that shape this batch:
 - **T2 — paper rows contaminate the real ledger.** Closed by req 6, using
   machinery that already exists.
 - **T3 — an operator runs `flatten`/`rotate` on a paper box.** The keys are
-  present regardless of mode, so nothing in the *bot's* mode protects them. This
+  present regardless of mode, so nothing in the _bot's_ mode protects them. This
   is the highest-severity threat in the batch and the one a flag cannot close;
   see req 5, and [[one-api-key-one-bot]]: flatten cancels every order on the
   symbol for that key.
@@ -914,7 +924,6 @@ The original questions, as asked:
    backtest-only? Live requires storing the entry price at generation start;
    the backtest path has the klines in hand already.
 
-
 ---
 
 # Interface and decision data — re-review, market survey, DRAFT amendment (2026-09-15)
@@ -955,22 +964,22 @@ Sources: Altrady's 2026 grid-bot comparison, 3Commas' grid monitoring help
 page, Binance's Spot Grid "Trailing Up" announcement, Bybit/Bitunix P&L
 definitions, Hummingbot dashboard docs, Neutralis market-making research.
 
-| Capability | Pionex | 3Commas | Bitsgap | Binance | OKX | Altrady | Hummingbot / Gainium | **Sisyphus** |
-|---|---|---|---|---|---|---|---|---|
-| Trailing range (up) | no | yes | paid tier | yes (spot) | yes | yes | n/a | **no** — RERANGE (13.3) is manual, operator-triggered |
-| Geometric spacing | yes | yes | yes | yes | yes | yes | yes | **no** — Section 2 says evenly spaced |
-| AI / auto parameters | recommender | yes | yes | AI modes | yes | wizard | no | scanner + `optimalStep` + `deriveRange` + `advise` (deterministic, not "AI") |
-| Backtest | none | yes | 365d | none | AI only | yes | yes (HB) | yes, + walk-forward (22) — **ahead** |
-| Stop-loss / take-profit | yes | yes | paid | yes | yes | yes | yes | loss brakes + daily-loss halt; no take-profit (bank sweep instead) |
-| Maker-only, fee-aware spacing | no | no | no | no | no | no | partial | **yes** — unique |
-| Regime gate that pauses buys | no | no | COMBO/DCA | no | no | no | no | **yes** (Section 3) — unique |
-| Headline metric | grid profit + APR | Profit = realized + unrealized − fees, ROI, avg daily | same | grid profit, APR | same | same | PnL | **net today / net all time (realized) + unrealized, separately** |
-| Equity / PnL chart | yes | yes (TradingView) | yes | yes | yes | yes | yes | **none** — ladder only |
-| Fees paid, run duration, ROI on investment | yes | yes | yes | yes | yes | yes | yes | **none** in UI (fees in `npm run report` only) |
-| Buy-and-hold comparison | no | no | no | no | no | no | HB backtest | yes (22, CLI only) — **ahead**, not surfaced |
-| Drawdown / risk-adjusted | no | no | no | no | no | no | HB backtest | yes (22, CLI only) — **ahead**, not surfaced |
-| Remote control | app | app | app | app | app | app | dashboard | web, tightening-only config — **unique** |
-| Shadow mode, chaos drills, reconcile strictness | no | no | no | no | no | no | paper mode | **yes** |
+| Capability                                      | Pionex            | 3Commas                                               | Bitsgap   | Binance          | OKX     | Altrady | Hummingbot / Gainium | **Sisyphus**                                                                 |
+| ----------------------------------------------- | ----------------- | ----------------------------------------------------- | --------- | ---------------- | ------- | ------- | -------------------- | ---------------------------------------------------------------------------- |
+| Trailing range (up)                             | no                | yes                                                   | paid tier | yes (spot)       | yes     | yes     | n/a                  | **no** — RERANGE (13.3) is manual, operator-triggered                        |
+| Geometric spacing                               | yes               | yes                                                   | yes       | yes              | yes     | yes     | yes                  | **no** — Section 2 says evenly spaced                                        |
+| AI / auto parameters                            | recommender       | yes                                                   | yes       | AI modes         | yes     | wizard  | no                   | scanner + `optimalStep` + `deriveRange` + `advise` (deterministic, not "AI") |
+| Backtest                                        | none              | yes                                                   | 365d      | none             | AI only | yes     | yes (HB)             | yes, + walk-forward (22) — **ahead**                                         |
+| Stop-loss / take-profit                         | yes               | yes                                                   | paid      | yes              | yes     | yes     | yes                  | loss brakes + daily-loss halt; no take-profit (bank sweep instead)           |
+| Maker-only, fee-aware spacing                   | no                | no                                                    | no        | no               | no      | no      | partial              | **yes** — unique                                                             |
+| Regime gate that pauses buys                    | no                | no                                                    | COMBO/DCA | no               | no      | no      | no                   | **yes** (Section 3) — unique                                                 |
+| Headline metric                                 | grid profit + APR | Profit = realized + unrealized − fees, ROI, avg daily | same      | grid profit, APR | same    | same    | PnL                  | **net today / net all time (realized) + unrealized, separately**             |
+| Equity / PnL chart                              | yes               | yes (TradingView)                                     | yes       | yes              | yes     | yes     | yes                  | **none** — ladder only                                                       |
+| Fees paid, run duration, ROI on investment      | yes               | yes                                                   | yes       | yes              | yes     | yes     | yes                  | **none** in UI (fees in `npm run report` only)                               |
+| Buy-and-hold comparison                         | no                | no                                                    | no        | no               | no      | no      | HB backtest          | yes (22, CLI only) — **ahead**, not surfaced                                 |
+| Drawdown / risk-adjusted                        | no                | no                                                    | no        | no               | no      | no      | HB backtest          | yes (22, CLI only) — **ahead**, not surfaced                                 |
+| Remote control                                  | app               | app                                                   | app       | app              | app     | app     | dashboard            | web, tightening-only config — **unique**                                     |
+| Shadow mode, chaos drills, reconcile strictness | no                | no                                                    | no        | no               | no      | no      | paper mode           | **yes**                                                                      |
 
 Two things the survey settles:
 
@@ -1077,7 +1086,7 @@ not lost, in the order of evidence for them:
 
 1. **Automated trailing re-range (up).** The one feature every competitor
    has that we lack. RERANGE (13.3) already exists as the sanctioned
-   mechanism; Section 16 forbids only grids that move orders *without* the
+   mechanism; Section 16 forbids only grids that move orders _without_ the
    full stop-flatten-reconcile cycle. An automated trigger (out-of-range-up
    persistence beyond a threshold) that runs the existing full cycle is
    inside the rules. Cost: realizes inventory at the top on every trail;
@@ -1137,7 +1146,7 @@ strategy amendment with something to argue, and it is not argued here.
 4. **First snapshot built before any book tick** marked inventory at price 0
    (the whole cost basis as a loss) for up to 30 s after every restart. The
    build is skipped without a mid; the route serves 503 or the last good one.
-   *Not covered by a unit test — the wiring lives in `index.ts`.*
+   _Not covered by a unit test — the wiring lives in `index.ts`._
 5. **Source tag parity was claimed, not true**: the CLI report always wrote
    `live`. One rule (`dailyStatsSourceFor` in report.ts) now serves the CLI,
    the in-process ledger and `npm run validate` (closes A.2 above).

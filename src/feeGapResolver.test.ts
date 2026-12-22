@@ -59,12 +59,21 @@ test("manual fee-gap resolution refuses before confirmation while the engine may
   });
   let prompted = false;
 
-  await assert.rejects(runManualFeeGapResolution({
-    store,
-    engineMayBeRunning: () => true,
-    confirm: async () => { prompted = true; return "manual-running"; },
-    out: () => {},
-  }, { dedupeKey: "manual-running", feeQuote: 0.01, feeBase: 0 }), /engine may be running/i);
+  await assert.rejects(
+    runManualFeeGapResolution(
+      {
+        store,
+        engineMayBeRunning: () => true,
+        confirm: async () => {
+          prompted = true;
+          return "manual-running";
+        },
+        out: () => {},
+      },
+      { dedupeKey: "manual-running", feeQuote: 0.01, feeBase: 0 },
+    ),
+    /engine may be running/i,
+  );
 
   assert.equal(prompted, false);
   assert.equal(store.feeGaps()[0]!.status, "OPEN");
@@ -87,12 +96,15 @@ test("manual fee-gap resolution requires the exact named-gap confirmation", asyn
     rawPayload: "{}",
   });
 
-  const applied = await runManualFeeGapResolution({
-    store,
-    engineMayBeRunning: () => false,
-    confirm: async () => "wrong-gap",
-    out: () => {},
-  }, { dedupeKey: "manual-confirm", feeQuote: 0.01, feeBase: 0 });
+  const applied = await runManualFeeGapResolution(
+    {
+      store,
+      engineMayBeRunning: () => false,
+      confirm: async () => "wrong-gap",
+      out: () => {},
+    },
+    { dedupeKey: "manual-confirm", feeQuote: 0.01, feeBase: 0 },
+  );
 
   assert.equal(applied, false);
   assert.equal(store.feeGaps()[0]!.status, "OPEN");
@@ -126,12 +138,18 @@ test("manual fee-gap resolution values an unvalued trade and resolves a fatal ga
     rawPayload: "{}",
   });
 
-  assert.equal(await runManualFeeGapResolution({
-    store,
-    engineMayBeRunning: () => false,
-    confirm: async () => "manual-unvalued",
-    out: () => {},
-  }, { dedupeKey: "manual-unvalued", feeQuote: 0.006, feeBase: 0 }), true);
+  assert.equal(
+    await runManualFeeGapResolution(
+      {
+        store,
+        engineMayBeRunning: () => false,
+        confirm: async () => "manual-unvalued",
+        out: () => {},
+      },
+      { dedupeKey: "manual-unvalued", feeQuote: 0.006, feeBase: 0 },
+    ),
+    true,
+  );
   assert.equal(store.feeGaps()[0]!.status, "RESOLVED");
   assert.equal(store.fillsForOrder("g1_B_L3_unvalued_manual")[0]!.feeQuote, 0.006);
   assert.equal(store.getOrder("g1_B_L3_unvalued_manual")!.feeUnvalued, 0);
@@ -148,12 +166,18 @@ test("manual fee-gap resolution values an unvalued trade and resolves a fatal ga
     message: "missing fee",
     rawPayload: "{}",
   });
-  assert.equal(await runManualFeeGapResolution({
-    store,
-    engineMayBeRunning: () => false,
-    confirm: async () => "manual-fatal",
-    out: () => {},
-  }, { dedupeKey: "manual-fatal", feeQuote: 0.004, feeBase: 0 }), true);
+  assert.equal(
+    await runManualFeeGapResolution(
+      {
+        store,
+        engineMayBeRunning: () => false,
+        confirm: async () => "manual-fatal",
+        out: () => {},
+      },
+      { dedupeKey: "manual-fatal", feeQuote: 0.004, feeBase: 0 },
+    ),
+    true,
+  );
   assert.equal(store.feeGaps("OPEN").length, 0);
   assert.equal(store.getOrder("g1_B_L3_unvalued_manual")!.feeQuote, 0.01);
   store.close();
@@ -220,12 +244,15 @@ test("manual deferred SELL resolution uses an imported origin's declared cost ba
     }),
   });
 
-  await runManualFeeGapResolution({
-    store,
-    engineMayBeRunning: () => false,
-    confirm: async () => gap.dedupeKey,
-    out: () => {},
-  }, { dedupeKey: gap.dedupeKey, feeQuote: 0.01, feeBase: 0 });
+  await runManualFeeGapResolution(
+    {
+      store,
+      engineMayBeRunning: () => false,
+      confirm: async () => gap.dedupeKey,
+      out: () => {},
+    },
+    { dedupeKey: gap.dedupeKey, feeQuote: 0.01, feeBase: 0 },
+  );
 
   const cycle = store.allCycles()[0]!;
   assert.equal(cycle.buyQuote, 8);
@@ -283,12 +310,15 @@ test("manual deferred BUY resolution tests notional at the clamped SELL level", 
     }),
   });
 
-  await runManualFeeGapResolution({
-    store,
-    engineMayBeRunning: () => false,
-    confirm: async () => gap.dedupeKey,
-    out: () => {},
-  }, { dedupeKey: gap.dedupeKey, feeQuote: 0, feeBase: 0 });
+  await runManualFeeGapResolution(
+    {
+      store,
+      engineMayBeRunning: () => false,
+      confirm: async () => gap.dedupeKey,
+      out: () => {},
+    },
+    { dedupeKey: gap.dedupeKey, feeQuote: 0, feeBase: 0 },
+  );
 
   const pending = store.pendingPairs("BTCUSDT")[0]!;
   assert.equal(pending.level, 1);

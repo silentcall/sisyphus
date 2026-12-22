@@ -134,7 +134,10 @@ test("the list is capped so one panel cannot render the whole universe", () => {
 
 test("24.2: the incumbent's own row is always served, even when it ranks below the capped lists", () => {
   const rows = [
-    row("BTCUSDT", 13.9, { role: "incumbent", range: { lowerBound: 73765.36, upperBound: 79274.82, stepPctAtTop: 0.87 } }),
+    row("BTCUSDT", 13.9, {
+      role: "incumbent",
+      range: { lowerBound: 73765.36, upperBound: 79274.82, stepPctAtTop: 0.87 },
+    }),
     ...Array.from({ length: 15 }, (_, i) => row(`HOT${i}USDT`, 100 + i)),
   ];
   const p = candidatesPayload(rows, NOW, 6 * HOUR, 10);

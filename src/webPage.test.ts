@@ -214,7 +214,10 @@ test("Amendment 2026-09-27d: the key check lives in Settings; its snapshot is re
   assert.match(settingsPage, /<h2 id="credentials-title" class="section-title">Exchange key safety<\/h2>/);
   assert.equal((jsCode.match(/api\("\/api\/credentials"\)/g) ?? []).length, 1, "one fetch site");
   const refresh = jsCode.slice(jsCode.indexOf("async function refreshCredentials"));
-  assert.match(refresh.slice(0, refresh.indexOf("\n}")), /if \(Date\.now\(\) - credentialsFetchedAt < CREDENTIALS_REFRESH_MS\) return;/);
+  assert.match(
+    refresh.slice(0, refresh.indexOf("\n}")),
+    /if \(Date\.now\(\) - credentialsFetchedAt < CREDENTIALS_REFRESH_MS\) return;/,
+  );
   assert.match(jsCode, /const CREDENTIALS_REFRESH_MS = 60_000;/);
 });
 
@@ -222,20 +225,42 @@ test("Amendment 2026-09-27d: only a key VERIFIED unsafe raises the health alarm,
   const raw = browserLogic() as unknown as {
     credentialAlarms: (p: unknown, mode?: string) => string[];
     credentialFix: (k: string, p: unknown) => string | null;
-    healthItems: (s: unknown, a: number, p: number, k?: string[]) => { label: string; value: string; tone: string }[];
+    healthItems: (
+      s: unknown,
+      a: number,
+      p: number,
+      k?: string[],
+    ) => { label: string; value: string; tone: string }[];
   };
   const bad = { state: "verified", compliant: false };
-  const payload = { properties: { withdrawalsDisabled: bad, spotOnly: { state: "unsupported", compliant: null }, ipRestricted: bad } };
+  const payload = {
+    properties: {
+      withdrawalsDisabled: bad,
+      spotOnly: { state: "unsupported", compliant: null },
+      ipRestricted: bad,
+    },
+  };
   assert.deepEqual([...raw.credentialAlarms(payload)], ["withdrawals ON", "no IP limit"]);
   for (const state of ["unsupported", "unknown", "stale", "failed"]) {
-    assert.deepEqual([...raw.credentialAlarms({ properties: { withdrawalsDisabled: { state, compliant: null } } })], [], `${state} raises nothing`);
+    assert.deepEqual(
+      [...raw.credentialAlarms({ properties: { withdrawalsDisabled: { state, compliant: null } } })],
+      [],
+      `${state} raises nothing`,
+    );
   }
   assert.match(raw.credentialFix("withdrawalsDisabled", bad)!, /untick Enable Withdrawals/);
   assert.equal(raw.credentialFix("withdrawalsDisabled", { state: "verified", compliant: true }), null);
   const first = raw.healthItems({ gate: { green: true } }, 1000, 5000, ["withdrawals ON"])[0]!;
   assert.deepEqual({ ...first }, { label: "Exchange key", value: "withdrawals ON", tone: "alarm" });
-  assert.equal(raw.healthItems({ gate: { green: true } }, 1000, 5000, [])[0]!.label, "Data", "nothing added when all is well");
-  assert.match(jsCode, /healthItems\(lastStatus, age, POLL_MS, credentialAlarms\(lastCredentials, lastStatus\.mode\)\)/);
+  assert.equal(
+    raw.healthItems({ gate: { green: true } }, 1000, 5000, [])[0]!.label,
+    "Data",
+    "nothing added when all is well",
+  );
+  assert.match(
+    jsCode,
+    /healthItems\(\s*lastStatus,\s*age,\s*POLL_MS,\s*credentialAlarms\(lastCredentials, lastStatus\.mode\),?\s*\)/,
+  );
   // Paper runs on a read-only key by design: spot-only is not its alarm; withdrawals still is.
   const both = { properties: { withdrawalsDisabled: bad, spotOnly: bad } };
   assert.deepEqual([...raw.credentialAlarms(both, "SHADOW")], ["withdrawals ON"]);
@@ -642,7 +667,9 @@ test("the staged banner starts hidden before the first config snapshot", () => {
 
 test("a successful config action releases the Config panel from stale typed values", () => {
   const success =
-    jsCode.match(/if \(action === "config" \|\| action === "apply" \|\| action === "restart" \|\| action === "rotate"\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+    jsCode.match(
+      /if \(action === "config" \|\| action === "apply" \|\| action === "restart" \|\| action === "rotate"\) \{([\s\S]*?)\n {2}\}/,
+    )?.[1] ?? "";
   assert.match(success, /configFullTouched\.clear\(\)/);
 });
 
@@ -666,7 +693,16 @@ test("Amendment 2026-09-27c: the Bot page holds the market, the grid and the eng
     assert.ok(!bot.includes(`id="${id}"`), `${id} is a research tool and stays off the Bot page`);
     assert.ok(tools.includes(`id="${id}"`), `${id} belongs in Settings`);
   }
-  for (const id of ["market-chart", "conditions", "ladder", "restart", "stop", "figures-title", "fills-title", "events-title"]) {
+  for (const id of [
+    "market-chart",
+    "conditions",
+    "ladder",
+    "restart",
+    "stop",
+    "figures-title",
+    "fills-title",
+    "events-title",
+  ]) {
     assert.ok(bot.includes(`id="${id}"`), `${id} is on the Bot page`);
   }
   assert.ok(tools.includes('id="config-full-form"'), "grid settings are in Settings");
@@ -683,7 +719,15 @@ test("2026-09-17: the settings preview uses the engine's own geometry and a fee 
   };
   const p = JSON.parse(
     JSON.stringify(
-      raw.gridPreview({ lower: 100, upper: 110, grids: 10, perOrder: 12, budget: 100, price: 105, feeFraction: 0.00075 }),
+      raw.gridPreview({
+        lower: 100,
+        upper: 110,
+        grids: 10,
+        perOrder: 12,
+        budget: 100,
+        price: 105,
+        feeFraction: 0.00075,
+      }),
     ),
   ) as Record<string, number | boolean | string>;
   assert.equal(p["ok"], true);
@@ -691,7 +735,7 @@ test("2026-09-17: the settings preview uses the engine's own geometry and a fee 
   // Best cycle buys at the floor: 1/100 = 1%, less 2 x 0.075% = 0.85%.
   assert.ok(Math.abs((p["netBestPct"] as number) - 0.85) < 1e-9);
   // Worst buys one step under the ceiling: 1/109, less fees.
-  assert.ok(Math.abs((p["netWorstPct"] as number) - ((1 / 109 - 0.0015) * 100)) < 1e-9);
+  assert.ok(Math.abs((p["netWorstPct"] as number) - (1 / 109 - 0.0015) * 100) < 1e-9);
   assert.equal(p["maxCapital"], 120);
   assert.equal(p["overBudget"], true);
   assert.equal(p["priceState"], "inside");
@@ -792,7 +836,7 @@ test("23.1: the headline is Total PnL and nothing on the page is annualized or p
   ] as const) {
     assert.doesNotMatch(
       source,
-      /\bAPR\b|annuali[sz]ed|projected|expected (daily|monthly)|per year/i,
+      /\bAPR\b|annuali[sz]ed|projected|expected\s+(daily|monthly)|per\s+year/i,
       `${name} projects`,
     );
   }
@@ -911,9 +955,16 @@ test("23.4: charts are built with the SVG namespace constructor and no markup si
   assert.match(html, /id="equity-chart"[^>]*role="img"[^>]*aria-labelledby="equity-summary"/);
   assert.match(html, /id="price-chart"[^>]*role="img"[^>]*aria-labelledby="price-summary"/);
   // Amendment 2026-09-27: the charts and the day table live in Activity tabs.
-  for (const [panel, id] of [["performance", "equity-chart"], ["performance", "price-chart"], ["days", "days-body"]]) {
+  for (const [panel, id] of [
+    ["performance", "equity-chart"],
+    ["performance", "price-chart"],
+    ["days", "days-body"],
+  ]) {
     const body = html.slice(html.indexOf(`id="panel-${panel}"`));
-    assert.ok(body.indexOf(`id="${id}"`) > 0 && body.indexOf(`id="${id}"`) < body.indexOf('id="panel-log"'), `${id} in ${panel}`);
+    assert.ok(
+      body.indexOf(`id="${id}"`) > 0 && body.indexOf(`id="${id}"`) < body.indexOf('id="panel-log"'),
+      `${id} in ${panel}`,
+    );
   }
   assert.match(html, /id="days-body"/);
   assert.match(jsCode, /setAttribute\("scope", "row"\)/, "day cells are row headers");
@@ -991,7 +1042,10 @@ test("2026-09-17: a risk figure's gain, loss or warning tone is never overridden
   // The old `.figure-risk .figure-value` outranked `.figure-up/.figure-down/
   // .figure-warn`: a loss-budget warning could never appear.
   assert.doesNotMatch(css, /\.figure-risk \.figure-value \{/);
-  assert.match(css, /\.figure-risk \.figure-value:not\(\.figure-up\):not\(\.figure-down\):not\(\.figure-warn\)/);
+  assert.match(
+    css,
+    /\.figure-risk \.figure-value:not\(\.figure-up\):not\(\.figure-down\):not\(\.figure-warn\)/,
+  );
 });
 
 test("2026-09-17: a lone chart value is drawn as a point instead of an invisible stroke", () => {
@@ -1011,24 +1065,51 @@ test("2026-09-17: a lone chart value is drawn as a point instead of an invisible
 });
 
 test("2026-09-17 review: the preview applies config.ts's fee-aware spacing rule, so it never says 'can start' on a grid Save refuses", () => {
-  const raw = browserLogic() as unknown as { gridPreview: (i: Record<string, number>) => Record<string, unknown> };
+  const raw = browserLogic() as unknown as {
+    gridPreview: (i: Record<string, number>) => Record<string, unknown>;
+  };
   const plainData = (v: unknown) => JSON.parse(JSON.stringify(v)) as Record<string, number | boolean | null>;
   // The reviewer's case: 100-101 in 3 grids at 0.075% per side. The gap is
   // 0.33% of the upper bound; the rule needs max(4 x 0.15%, 0.15%) = 0.6%.
   const tight = plainData(
-    raw.gridPreview({ lower: 100, upper: 101, grids: 3, price: 100.5, feeFraction: 0.00075, minSpacingFeeMultiple: 4, minStepAbsPct: 0.15 }),
+    raw.gridPreview({
+      lower: 100,
+      upper: 101,
+      grids: 3,
+      price: 100.5,
+      feeFraction: 0.00075,
+      minSpacingFeeMultiple: 4,
+      minStepAbsPct: 0.15,
+    }),
   );
   assert.equal(tight["tooTight"], true);
   assert.ok(Math.abs((tight["requiredStepPct"] as number) - 0.6) < 1e-9);
-  assert.ok(Math.abs((tight["stepPctAtTop"] as number) - (1 / 3 / 101) * 100) < 1e-9, "measured against the UPPER bound, as config.ts does");
+  assert.ok(
+    Math.abs((tight["stepPctAtTop"] as number) - (1 / 3 / 101) * 100) < 1e-9,
+    "measured against the UPPER bound, as config.ts does",
+  );
   // The canary's live grid clears it.
   const live = plainData(
-    raw.gridPreview({ lower: 73196.52, upper: 78663.48, grids: 8, feeFraction: 0.00075, minSpacingFeeMultiple: 4, minStepAbsPct: 0.15 }),
+    raw.gridPreview({
+      lower: 73196.52,
+      upper: 78663.48,
+      grids: 8,
+      feeFraction: 0.00075,
+      minSpacingFeeMultiple: 4,
+      minStepAbsPct: 0.15,
+    }),
   );
   assert.equal(live["tooTight"], false);
   // At zero fees the absolute floor takes over, exactly as in config.ts.
   const zeroFee = plainData(
-    raw.gridPreview({ lower: 100, upper: 101, grids: 10, feeFraction: 0, minSpacingFeeMultiple: 4, minStepAbsPct: 0.15 }),
+    raw.gridPreview({
+      lower: 100,
+      upper: 101,
+      grids: 10,
+      feeFraction: 0,
+      minSpacingFeeMultiple: 4,
+      minStepAbsPct: 0.15,
+    }),
   );
   assert.equal(zeroFee["requiredStepPct"], 0.15);
   assert.equal(zeroFee["tooTight"], true);
@@ -1039,28 +1120,56 @@ test("2026-09-17 review: Restart is blocked while the settings boxes hold unsave
   const raw = browserLogic() as unknown as {
     hasUnsavedEdits: (current: Record<string, string>, loaded: Record<string, string>) => boolean;
   };
-  assert.equal(raw.hasUnsavedEdits({ lowerBound: "100", numGrids: "8" }, { lowerBound: "100", numGrids: "8" }), false);
-  assert.equal(raw.hasUnsavedEdits({ lowerBound: "99", numGrids: "8" }, { lowerBound: "100", numGrids: "8" }), true);
-  assert.equal(raw.hasUnsavedEdits({ lowerBound: " 100 " }, { lowerBound: "100" }), false, "whitespace is not an edit");
-  assert.equal(raw.hasUnsavedEdits({ lowerBound: "" }, {}), false, "an empty box before config loads is not an edit");
+  assert.equal(
+    raw.hasUnsavedEdits({ lowerBound: "100", numGrids: "8" }, { lowerBound: "100", numGrids: "8" }),
+    false,
+  );
+  assert.equal(
+    raw.hasUnsavedEdits({ lowerBound: "99", numGrids: "8" }, { lowerBound: "100", numGrids: "8" }),
+    true,
+  );
+  assert.equal(
+    raw.hasUnsavedEdits({ lowerBound: " 100 " }, { lowerBound: "100" }),
+    false,
+    "whitespace is not an edit",
+  );
+  assert.equal(
+    raw.hasUnsavedEdits({ lowerBound: "" }, {}),
+    false,
+    "an empty box before config loads is not an edit",
+  );
   assert.equal(raw.hasUnsavedEdits({ lowerBound: "5" }, {}), true);
 
   // Restart applies only what is saved. The phase gate and the unsaved gate
   // decide it together, every poll, so neither can re-enable it over the other.
   assert.match(jsCode, /restart\.disabled = !lastSettled \|\| unsaved/);
-  assert.doesNotMatch(jsCode, /\["restart", "stop", "config-full-submit"\]/, "the phase gate no longer sets restart on its own");
+  assert.doesNotMatch(
+    jsCode,
+    /\[\s*"restart",\s*"stop",\s*"config-full-submit",?\s*\]/,
+    "the phase gate no longer sets restart on its own",
+  );
   assert.match(jsCode, /configFullLoaded\[entry\.key\] = input\.value/);
   // After a restart the boxes reload from the server instead of keeping typed values.
-  assert.match(jsCode, /action === "config" \|\| action === "apply" \|\| action === "restart" \|\| action === "rotate"\) \{[\s\S]*?configFullTouched\.clear\(\)/);
+  assert.match(
+    jsCode,
+    /action === "config" \|\| action === "apply" \|\| action === "restart" \|\| action === "rotate"\) \{[\s\S]*?configFullTouched\.clear\(\)/,
+  );
   assert.match(html, /id="restart-note"[^>]*hidden/);
 });
 
 // ---- Section 24 stage 1 ---------------------------------------------------------
 
 interface Section24Logic {
-  describeEvent: (e: { kind: string; message: string }, symbol?: string) => { text: string; tone: string; raw: string };
+  describeEvent: (
+    e: { kind: string; message: string },
+    symbol?: string,
+  ) => { text: string; tone: string; raw: string };
   orderView: (o: Record<string, unknown>, mid: number, now: number) => Record<string, unknown>;
-  healthItems: (s: Record<string, unknown>, beatAgeMs: number, pollMs: number) => { label: string; value: string; tone: string }[];
+  healthItems: (
+    s: Record<string, unknown>,
+    beatAgeMs: number,
+    pollMs: number,
+  ) => { label: string; value: string; tone: string }[];
 }
 function section24(): Section24Logic {
   const raw = browserLogic() as unknown as Section24Logic;
@@ -1075,14 +1184,34 @@ function section24(): Section24Logic {
 test("24.1: engine events read as plain sentences with a tone, and unknown text is never hidden", () => {
   const { describeEvent } = section24();
   const cases: [string, string, RegExp, string][] = [
-    ["gate", "gate RED: spike cooldown: 12 min remaining", /Buying paused: a sharp price spike, 12 min/, "warn"],
+    [
+      "gate",
+      "gate RED: spike cooldown: 12 min remaining",
+      /Buying paused: a sharp price spike, 12 min/,
+      "warn",
+    ],
     ["gate", "gate GREEN: trading enabled", /buying is allowed/, "ok"],
-    ["halt", "market data stale for 41s (> 30s) — never trade blind", /Bot halted: no market data for 41s/, "alarm"],
+    [
+      "halt",
+      "market data stale for 41s (> 30s) — never trade blind",
+      /Bot halted: no market data for 41s/,
+      "alarm",
+    ],
     ["halt", "daily loss limit reached", /Bot halted: daily loss limit reached/, "alarm"],
-    ["cycle", "cycle closed at L3: PnL 0.2051 (fees 0.0180)", /Grid 3 completed a buy and sell: \+0\.2051 after 0\.018/, "ok"],
+    [
+      "cycle",
+      "cycle closed at L3: PnL 0.2051 (fees 0.0180)",
+      /Grid 3 completed a buy and sell: \+0\.2051 after 0\.018/,
+      "ok",
+    ],
     ["cycle", "cycle closed at L3: PnL -0.0100 (fees 0.0180)", /−0\.01/, "warn"],
     ["stream", "user-data stream gap epoch 2: pausing new orders — closed", /new orders paused/, "alarm"],
-    ["warn", "feePctPerSide 0.00075 assumes the BNB discount but fees are paid in USDT — discount NOT active", /BNB discount.*not active/, "warn"],
+    [
+      "warn",
+      "feePctPerSide 0.00075 assumes the BNB discount but fees are paid in USDT — discount NOT active",
+      /BNB discount.*not active/,
+      "warn",
+    ],
     ["pair", "repricing SELL: level L4 -> L5 (price moved)", /from grid 4 to grid 5/, "neutral"],
   ];
   for (const [kind, message, expected, tone] of cases) {
@@ -1140,32 +1269,80 @@ test("24.1: a shutdown event says what happened, never 'stopped' for a request t
 test("24.1: an order row shows side, grid, distance from price and age", () => {
   const { orderView } = section24();
   const now = 10 * 3_600_000;
-  const sell = orderView({ side: "SELL", level: 7, price: "102.00", origQty: "0.5", executedQty: "0", createdAt: now - 3 * 3_600_000 }, 100, now);
+  const sell = orderView(
+    {
+      side: "SELL",
+      level: 7,
+      price: "102.00",
+      origQty: "0.5",
+      executedQty: "0",
+      createdAt: now - 3 * 3_600_000,
+    },
+    100,
+    now,
+  );
   assert.equal(sell["side"], "SELL");
   assert.equal(sell["level"], "grid 7");
   assert.equal(sell["distance"], "+2.00%");
   assert.equal(sell["age"], "3h ago");
   assert.equal(sell["partial"], false);
-  const buy = orderView({ side: "BUY", level: 1, price: "97.00", origQty: "0.5", executedQty: "0.1", createdAt: now }, 100, now);
+  const buy = orderView(
+    { side: "BUY", level: 1, price: "97.00", origQty: "0.5", executedQty: "0.1", createdAt: now },
+    100,
+    now,
+  );
   assert.equal(buy["distance"], "−3.00%");
   assert.equal(buy["partial"], true);
-  assert.equal(orderView({ side: "BUY", level: 1, price: "97", origQty: "1", executedQty: "0" }, 0, now)["distance"], "—");
+  assert.equal(
+    orderView({ side: "BUY", level: 1, price: "97", origQty: "1", executedQty: "0" }, 0, now)["distance"],
+    "—",
+  );
   // A previous generation's order is not labelled with a current grid level.
   const raw = browserLogic() as unknown as {
-    orderView: (o: Record<string, unknown>, mid: number, now: number, gen: number | null) => Record<string, unknown>;
+    orderView: (
+      o: Record<string, unknown>,
+      mid: number,
+      now: number,
+      gen: number | null,
+    ) => Record<string, unknown>;
   };
-  const old = { side: "SELL", level: 5, generation: 1, price: "102", origQty: "1", executedQty: "0", createdAt: now };
+  const old = {
+    side: "SELL",
+    level: 5,
+    generation: 1,
+    price: "102",
+    origQty: "1",
+    executedQty: "0",
+    createdAt: now,
+  };
   assert.equal(raw.orderView(old, 100, now, 2)["level"], "left from the previous grid");
   assert.equal(raw.orderView({ ...old, generation: 2 }, 100, now, 2)["level"], "grid 5");
-  assert.equal(raw.orderView(old, 100, now, null)["level"], "grid 5", "unknown generation falls back to the level");
+  assert.equal(
+    raw.orderView(old, 100, now, null)["level"],
+    "grid 5",
+    "unknown generation falls back to the level",
+  );
 });
 
 test("24.1: the health strip judges freshness, engine state, stream, gate and loss budget, and never judges API weight", () => {
   const { healthItems } = section24();
-  const ok = healthItems({ gate: { green: true }, perf: { unrealized: 0, unrealizedLimit: 30 }, apiWeight: 7 }, 1000, 5000);
-  assert.deepEqual(ok.map((i) => i.tone), ["ok", "ok", "ok", "ok", "ok", "neutral"]);
+  const ok = healthItems(
+    { gate: { green: true }, perf: { unrealized: 0, unrealizedLimit: 30 }, apiWeight: 7 },
+    1000,
+    5000,
+  );
+  assert.deepEqual(
+    ok.map((i) => i.tone),
+    ["ok", "ok", "ok", "ok", "ok", "neutral"],
+  );
   const bad = healthItems(
-    { halted: true, userStreamGap: true, gate: { green: false }, perf: { unrealized: -27, unrealizedLimit: 30 }, apiWeight: 5000 },
+    {
+      halted: true,
+      userStreamGap: true,
+      gate: { green: false },
+      perf: { unrealized: -27, unrealizedLimit: 30 },
+      apiWeight: 5000,
+    },
     60_000,
     5000,
   );
@@ -1180,8 +1357,14 @@ test("24.1: the health strip judges freshness, engine state, stream, gate and lo
   assert.equal(healthItems({}, NaN, 5000)[0]!.value, "waiting");
   // Paper has no order stream: never "live", never an alarm.
   for (const mode of ["SHADOW", "SHADOW-LIVE"]) {
-    const paper = Object.fromEntries(healthItems({ mode, gate: { green: true } }, 1000, 5000).map((i) => [i.label, i]));
-    assert.deepEqual(paper["Order updates"], { label: "Order updates", value: "none (paper)", tone: "neutral" });
+    const paper = Object.fromEntries(
+      healthItems({ mode, gate: { green: true } }, 1000, 5000).map((i) => [i.label, i]),
+    );
+    assert.deepEqual(paper["Order updates"], {
+      label: "Order updates",
+      value: "none (paper)",
+      tone: "neutral",
+    });
   }
   const testnet = Object.fromEntries(healthItems({ mode: "TESTNET" }, 1000, 5000).map((i) => [i.label, i]));
   assert.equal(testnet["Order updates"]!.value, "live");
@@ -1195,12 +1378,22 @@ test("24.1: the Bot page has one tabbed Activity card, fetches orders and cycles
   }
   assert.match(bot, /id="panel-orders"[^>]*role="tabpanel"(?![^>]*hidden)/, "Orders opens first");
   for (const tab of ["cycles", "fills", "log"]) assert.match(bot, new RegExp(`id="panel-${tab}"[^>]*hidden`));
-  assert.match(jsCode, /e\.key === "ArrowRight" \? 1 : e\.key === "ArrowLeft" \? -1/, "arrow keys move between tabs");
-  assert.match(jsCode, /route === "overview"\) \{[\s\S]*?api\("\/api\/orders"\)[\s\S]*?api\("\/api\/cycles\?limit=50"\)/);
+  assert.match(
+    jsCode,
+    /e\.key === "ArrowRight" \? 1 : e\.key === "ArrowLeft" \? -1/,
+    "arrow keys move between tabs",
+  );
+  assert.match(
+    jsCode,
+    /route === "overview"\) \{[\s\S]*?api\("\/api\/orders"\)[\s\S]*?api\("\/api\/cycles\?limit=50"\)/,
+  );
   assert.match(jsCode, /const said = describeEvent\(event, lastStatus\?\.symbol\)/);
   assert.match(jsCode, /body\.setAttribute\("title", said\.raw\)/, "the raw engine text stays reachable");
   // The Logs route still renders raw kind and message, unmapped.
-  const eventRow = jsCode.slice(jsCode.indexOf("function eventRow"), jsCode.indexOf("function updateLogMeta"));
+  const eventRow = jsCode.slice(
+    jsCode.indexOf("function eventRow"),
+    jsCode.indexOf("function updateLogMeta"),
+  );
   assert.ok(!eventRow.includes("describeEvent"), "Logs is the raw record");
   assert.match(html, /<ul id="health" class="health-strip"/);
   const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
@@ -1212,29 +1405,67 @@ test("24.2: suggested range comes only from a fresh saved scan's row for the run
     suggestedRange: (p: unknown, symbol: string) => Record<string, unknown>;
   };
   const plain = (v: unknown) => JSON.parse(JSON.stringify(v)) as Record<string, unknown>;
-  const row = { symbol: "BTCUSDT", role: "incumbent", eligible: true, lowerBound: 73765.36, upperBound: 79274.82, stepPctAtTop: 0.87 };
-  const fresh = { scanTs: 1, ageMs: 20 * 60_000, stale: false, incumbent: "BTCUSDT", candidates: [row], rejected: [] };
+  const row = {
+    symbol: "BTCUSDT",
+    role: "incumbent",
+    eligible: true,
+    lowerBound: 73765.36,
+    upperBound: 79274.82,
+    stepPctAtTop: 0.87,
+  };
+  const fresh = {
+    scanTs: 1,
+    ageMs: 20 * 60_000,
+    stale: false,
+    incumbent: "BTCUSDT",
+    candidates: [row],
+    rejected: [],
+  };
   const ok = plain(raw.suggestedRange(fresh, "BTCUSDT"));
   assert.equal(ok["ok"], true);
   assert.equal(ok["lower"], 73765.36);
   assert.equal(ok["upper"], 79274.82);
   assert.equal(ok["age"], "20m ago");
   // The capped lists can omit a low-scoring incumbent; its own row is still used.
-  const outranked = { ...fresh, candidates: [{ ...row, symbol: "HOTUSDT", role: "candidate" }], incumbentRow: row };
+  const outranked = {
+    ...fresh,
+    candidates: [{ ...row, symbol: "HOTUSDT", role: "candidate" }],
+    incumbentRow: row,
+  };
   assert.equal(plain(raw.suggestedRange(outranked, "BTCUSDT"))["ok"], true);
   // An unhealthy incumbent lands in `rejected`; its derived range is still its own.
-  assert.equal(plain(raw.suggestedRange({ ...fresh, candidates: [], rejected: [row] }, "BTCUSDT"))["ok"], true);
+  assert.equal(
+    plain(raw.suggestedRange({ ...fresh, candidates: [], rejected: [row] }, "BTCUSDT"))["ok"],
+    true,
+  );
   assert.match(String(plain(raw.suggestedRange({ ...fresh, stale: true }, "BTCUSDT"))["problem"]), /too old/);
   assert.match(String(plain(raw.suggestedRange({ scanTs: null }, "BTCUSDT"))["problem"]), /No scan/);
   assert.match(String(plain(raw.suggestedRange(fresh, "ETHUSDT"))["problem"]), /no row for ETHUSDT/);
   // A candidate row for the same symbol is not the incumbent's derived range.
-  assert.equal(plain(raw.suggestedRange({ ...fresh, candidates: [{ ...row, role: "candidate" }] }, "BTCUSDT"))["ok"], false);
-  assert.match(String(plain(raw.suggestedRange({ ...fresh, candidates: [{ ...row, lowerBound: null }] }, "BTCUSDT"))["problem"]), /could not derive/);
+  assert.equal(
+    plain(raw.suggestedRange({ ...fresh, candidates: [{ ...row, role: "candidate" }] }, "BTCUSDT"))["ok"],
+    false,
+  );
+  assert.match(
+    String(
+      plain(raw.suggestedRange({ ...fresh, candidates: [{ ...row, lowerBound: null }] }, "BTCUSDT"))[
+        "problem"
+      ],
+    ),
+    /could not derive/,
+  );
 
-  const handler = jsCode.slice(jsCode.indexOf('$("suggest-range").addEventListener'), jsCode.indexOf('$("config-full-form").addEventListener("submit"'));
+  const handler = jsCode.slice(
+    jsCode.indexOf('$("suggest-range").addEventListener'),
+    jsCode.indexOf('$("config-full-form").addEventListener("submit"'),
+  );
   assert.match(handler, /api\("\/api\/candidates"\)/, "reads the saved scan");
   assert.ok(!/control\(|\/api\/control\//.test(handler), "never scans and never saves");
-  assert.match(handler, /configFullTouched\.add\(name\)/, "filled values count as edits, so Restart stays blocked until Save");
+  assert.match(
+    handler,
+    /configFullTouched\.add\(name\)/,
+    "filled values count as edits, so Restart stays blocked until Save",
+  );
 });
 
 test("24.2: the backtest result reads as a past window with its caveat, never a projection", () => {
@@ -1243,7 +1474,9 @@ test("24.2: the backtest result reads as a past window with its caveat, never a 
   };
   const plain = (v: unknown) => JSON.parse(JSON.stringify(v)) as Record<string, unknown>;
   assert.equal(plain(raw.backtestPresentation({ state: "idle" }, 0))["status"], "");
-  const running = plain(raw.backtestPresentation({ state: "running", startedAtMs: 0, days: 7, overrides: {} }, 12_000));
+  const running = plain(
+    raw.backtestPresentation({ state: "running", startedAtMs: 0, days: 7, overrides: {} }, 12_000),
+  );
   assert.equal(running["running"], true);
   assert.match(String(running["status"]), /last 7 days.*12s/);
   const done = plain(
@@ -1254,27 +1487,79 @@ test("24.2: the backtest result reads as a past window with its caveat, never a 
         finishedAtMs: 3000,
         days: 7,
         overrides: { numGrids: 8 },
-        summary: { days: 7, cycles: 12, netQuote: 1.17, feeQuote: 0.2, worstDrawdownQuote: -6.6, outOfRangePct: 0, gateRedPct: 6, halted: false, haltReason: null },
+        summary: {
+          days: 7,
+          cycles: 12,
+          netQuote: 1.17,
+          feeQuote: 0.2,
+          worstDrawdownQuote: -6.6,
+          outOfRangePct: 0,
+          gateRedPct: 6,
+          halted: false,
+          haltReason: null,
+        },
       },
       3000,
     ),
   );
   assert.equal(done["showCaveat"], true, "the optimistic-fills caveat always accompanies a result");
-  assert.match(String(done["status"]), /Over the last 7 days with grids 8\./, "the form's words, not key names");
+  assert.match(
+    String(done["status"]),
+    /Over the last 7 days with grids 8\./,
+    "the form's words, not key names",
+  );
   const crossesMidnight = plain(
     raw.backtestPresentation(
-      { state: "done", startedAtMs: 0, finishedAtMs: 1, days: 1, overrides: {}, summary: { days: 2, cycles: 1, netQuote: 0, feeQuote: 0, worstDrawdownQuote: 0, outOfRangePct: 0, gateRedPct: 0, halted: false, haltReason: null } },
+      {
+        state: "done",
+        startedAtMs: 0,
+        finishedAtMs: 1,
+        days: 1,
+        overrides: {},
+        summary: {
+          days: 2,
+          cycles: 1,
+          netQuote: 0,
+          feeQuote: 0,
+          worstDrawdownQuote: 0,
+          outOfRangePct: 0,
+          gateRedPct: 0,
+          halted: false,
+          haltReason: null,
+        },
+      },
       1,
     ),
   );
-  assert.match(String(crossesMidnight["status"]), /Over the last 1 days/, "the requested window, not calendar days touched");
+  assert.match(
+    String(crossesMidnight["status"]),
+    /Over the last 1 days/,
+    "the requested window, not calendar days touched",
+  );
   const text = JSON.stringify(done).toLowerCase();
   for (const forbidden of ["apr", "annual", "per year", "projected", "expected"]) {
     assert.ok(!text.includes(forbidden), `no ${forbidden} (23.8)`);
   }
   const halted = plain(
     raw.backtestPresentation(
-      { state: "done", startedAtMs: 0, finishedAtMs: 1, days: 7, overrides: {}, summary: { days: 7, cycles: 0, netQuote: -3, feeQuote: 0, worstDrawdownQuote: -30, outOfRangePct: 0, gateRedPct: 0, halted: true, haltReason: "unrealized loss limit" } },
+      {
+        state: "done",
+        startedAtMs: 0,
+        finishedAtMs: 1,
+        days: 7,
+        overrides: {},
+        summary: {
+          days: 7,
+          cycles: 0,
+          netQuote: -3,
+          feeQuote: 0,
+          worstDrawdownQuote: -30,
+          outOfRangePct: 0,
+          gateRedPct: 0,
+          halted: true,
+          haltReason: "unrealized loss limit",
+        },
+      },
       1,
     ),
   );
@@ -1286,12 +1571,19 @@ test("24.2: the backtest result reads as a past window with its caveat, never a 
 
 test("24.2: the engine runs the backtest on a worker with no inherited flags and the effective testnet flag", () => {
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const wiring = index.slice(index.indexOf("const startBacktest = ("), index.indexOf("controlServer = createControlServer({"));
+  const wiring = index.slice(
+    index.indexOf("const startBacktest = ("),
+    index.indexOf("controlServer = createControlServer({"),
+  );
   assert.match(wiring, /new Worker\(new URL\("\.\/backtestWorker\.js", import\.meta\.url\)/);
   assert.match(wiring, /execArgv: \[\]/, "npm run bot's --env-file flag must not reach the worker");
   assert.match(wiring, /worker\.unref\(\)/, "a replay never holds the engine process open at shutdown");
-  assert.match(wiring, /baseRaw: \{ \.\.\.readRawConfig\(\), useTestnet: config\.useTestnet \}/, "deployment pins live in the env");
-  assert.match(wiring, /state === "running"\) return \{ started: false/, "one at a time");
+  assert.match(
+    wiring,
+    /baseRaw: \{ \.\.\.readRawConfig\(\), useTestnet: config\.useTestnet \}/,
+    "deployment pins live in the env",
+  );
+  assert.match(wiring, /state === "running"\)\s*return \{ started: false/, "one at a time");
   // Process scope, not session scope: a rotation starts a new session in the
   // same process while an old worker may still be replaying.
   assert.match(index, /const backtestSnapshot = backtestJob;/);
@@ -1300,10 +1592,10 @@ test("24.2: the engine runs the backtest on a worker with no inherited flags and
   assert.match(wiring, /return \{ started: false, reason: `the backtest could not start:/);
   // Logging from a worker that outlived its session can never throw.
   assert.match(wiring, /const note = \(message: string\): void => \{\s*try \{\s*onEvent\("web", message\);/);
-  assert.ok(!/\bonEvent\("web", `backtest/.test(wiring), "all backtest logging goes through note()");
+  assert.ok(!/\bonEvent\(\s*"web",\s*`backtest/.test(wiring), "all backtest logging goes through note()");
   assert.ok(!/await\s+new Promise|await worker/.test(wiring), "never awaited on the request path");
   const worker = readFileSync(join(import.meta.dirname, "..", "src", "backtestWorker.ts"), "utf8");
-  assert.match(worker, /apiKey: "", apiSecret: ""/, "public market data only");
+  assert.match(worker, /apiKey: "",\s*apiSecret: ""/, "public market data only");
   assert.match(worker, /keepDbs: false/, "the artifact database is removed");
   assert.ok(!/alert|telegram/i.test(worker.replace(/\/\*[\s\S]*?\*\//g, "")), "a backtest never alerts");
 });
@@ -1313,15 +1605,20 @@ test("24.1 review: the log mapping matches the engine's real halt and partial-cy
     describeEvent: (e: { kind: string; message: string }, symbol?: string) => { text: string; tone: string };
   };
   const d = (kind: string, message: string, symbol = "BTCUSDT") =>
-    JSON.parse(JSON.stringify(raw.describeEvent({ kind, message }, symbol))) as { text: string; tone: string };
+    JSON.parse(JSON.stringify(raw.describeEvent({ kind, message }, symbol))) as {
+      text: string;
+      tone: string;
+    };
   // index.ts formats the stale-data halt with one decimal.
-  assert.match(d("halt", "market data stale for 12.5s (> 30s) — never trade blind").text, /no market data for 12\.5s/);
+  assert.match(
+    d("halt", "market data stale for 12.5s (> 30s) — never trade blind").text,
+    /no market data for 12\.5s/,
+  );
   // engine.ts can close part of a cycle.
   const partial = d("cycle", "cycle partially closed at L4: PnL 0.1200 (fees 0.0100)");
   assert.match(partial.text, /Grid 4 partly completed a buy and sell: \+\$0\.1200 after \$0\.0100/);
   assert.equal(partial.tone, "ok");
 });
-
 
 test("24.3a: Re-range sits in the Engine card, is gated by the lifecycle, and goes through the server's plan confirmation", () => {
   const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
@@ -1330,19 +1627,29 @@ test("24.3a: Re-range sits in the Engine card, is gated by the lifecycle, and go
   assert.match(jsCode, /control\("rotate", \{ kind: "rerange" \}\)/);
   assert.match(jsCode, /Re-range not started: \$\{result\.message\}/, "a pre-confirmation refusal is shown");
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const preview = index.slice(index.indexOf("previewRerange: (bounds) => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
+  const preview = index.slice(
+    index.indexOf("previewRerange: (bounds) => {"),
+    index.indexOf("requestRotation: (req): RotationRequestResult"),
+  );
   assert.match(preview, /transitions\.phase !== "running"/);
   assert.match(preview, /rotationInventoryRefusal\(cost, cap\)/, "the same cap check the request runs");
   assert.match(preview, /prepareManualRotation\(\s*\{ kind: "rerange"/, "the same plan the request builds");
-  assert.match(preview, /chosenRangeErrors\(raw, bounds, \(lastBid \+ lastAsk\) \/ 2\)/, "24.3b: a chosen range is validated at preview");
+  assert.match(
+    preview,
+    /chosenRangeErrors\(raw, bounds, \(lastBid \+ lastAsk\) \/ 2\)/,
+    "24.3b: a chosen range is validated at preview",
+  );
   const request = index.slice(index.indexOf("requestRotation: (req): RotationRequestResult"));
-  assert.match(request.slice(0, 1500), /chosenRangeErrors\(/, "24.3b: and again when the confirmed request executes");
+  assert.match(
+    request.slice(0, 1500),
+    /chosenRangeErrors\(/,
+    "24.3b: and again when the confirmed request executes",
+  );
   // A scan plan is bound to its scan; a chosen range to its bounds.
   assert.match(preview, /`\$\{plan\.lowerBound\}\|\$\{plan\.upperBound\}\|\$\{plan\.scanTs\}`/);
   assert.match(preview, /`\$\{plan\.lowerBound\}\|\$\{plan\.upperBound\}\|chosen`/);
   assert.match(preview, /is not sold/, "the summary says held coin is kept");
 });
-
 
 test("review: prices keep their precision below $1, in the Orders tab and the grid gap", () => {
   const raw = browserLogic() as unknown as {
@@ -1350,7 +1657,17 @@ test("review: prices keep their precision below $1, in the Orders tab and the gr
     orderView: (o: Record<string, unknown>, mid: number, now: number) => Record<string, unknown>;
   };
   const view = (price: string) =>
-    (JSON.parse(JSON.stringify(raw.orderView({ side: "BUY", level: 1, price, origQty: "100", executedQty: "0", createdAt: 0 }, 0.125, 0))) as Record<string, unknown>)["price"];
+    (
+      JSON.parse(
+        JSON.stringify(
+          raw.orderView(
+            { side: "BUY", level: 1, price, origQty: "100", executedQty: "0", createdAt: 0 },
+            0.125,
+            0,
+          ),
+        ),
+      ) as Record<string, unknown>
+    )["price"];
   assert.notEqual(view("0.12340"), view("0.12410"), "neighbouring levels on a sub-dollar pair stay distinct");
   assert.equal(view("0.12340"), "0.12340", "the exchange's tick precision is kept");
   assert.equal(raw.priceText(683.37), "683.37");
@@ -1360,13 +1677,23 @@ test("review: prices keep their precision below $1, in the Orders tab and the gr
   assert.match(jsCode, /kv\(list, "Gap between grids", priceText\(p\.step\)\)/);
 });
 
-
 test("24.3b: Apply this range now sends the typed range through the plan confirmation, gated like the lifecycle actions", () => {
   const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
-  assert.match(settingsPage, /<button id="apply-range"[^>]*type="button"[^>]*disabled/, "starts disabled until the typed range differs");
+  assert.match(
+    settingsPage,
+    /<button id="apply-range"[^>]*type="button"[^>]*disabled/,
+    "starts disabled until the typed range differs",
+  );
   assert.match(jsCode, /control\("rotate", \{ kind: "rerange", lowerBound, upperBound \}\)/);
-  assert.match(jsCode, /button\.disabled = !lastSettled \|\| !differs/, "no range change during a transition or with nothing to change");
-  assert.match(jsCode, /moves only the range\. Grids, amount per order and budget still need Save and Restart/);
+  assert.match(
+    jsCode,
+    /button\.disabled = !lastSettled \|\| !differs/,
+    "no range change during a transition or with nothing to change",
+  );
+  assert.match(
+    jsCode,
+    /moves only the range\. Grids, amount per order and budget still need Save and Restart/,
+  );
   // A confirmed re-range releases the typed boxes so they reload from the new running config.
   assert.match(jsCode, /action === "rotate"\) \{[\s\S]{0,200}?configFullTouched\.clear\(\)/);
 });
@@ -1376,33 +1703,61 @@ test("24.3c: Save and restart is the primary settings action; Restart itself liv
   const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
   const settings = settingsPage.slice(settingsPage.indexOf('class="card controls config-settings-card"'));
   const engine = bot.slice(bot.indexOf('class="card controls overview-controls"'));
-  assert.match(settings, /<button id="apply-settings" class="button button-primary"[^>]*>Save and restart</);
-  assert.match(settings, /id="config-full-submit"[^>]*>Save only</);
-  assert.ok(!settings.includes('id="restart"'), "Restart is not beside the form it could be mistaken to apply");
+  assert.match(
+    settings,
+    /<button id="apply-settings" class="button button-primary"[^>]*>\s*Save and restart\s*</,
+  );
+  assert.match(settings, /id="config-full-submit"[^>]*>\s*Save only\s*</);
+  assert.ok(
+    !settings.includes('id="restart"'),
+    "Restart is not beside the form it could be mistaken to apply",
+  );
   assert.match(engine.slice(0, engine.indexOf("</section>")), /<button id="restart"/);
-  const handler = jsCode.slice(jsCode.indexOf('$("apply-settings").addEventListener'), jsCode.indexOf('$("screen").addEventListener'));
-  assert.match(handler, /configPayload\(\$\("config-full-form"\), configFullBaseline\)/, "only changed boxes are sent");
+  const handler = jsCode.slice(
+    jsCode.indexOf('$("apply-settings").addEventListener'),
+    jsCode.indexOf('$("screen").addEventListener'),
+  );
+  assert.match(
+    handler,
+    /configPayload\(\$\("config-full-form"\), configFullBaseline\)/,
+    "only changed boxes are sent",
+  );
   assert.match(handler, /control\("apply", payload\)/);
 });
 
 test("24.3d: stopping offers keep-orders or cancel-and-halt; the cancel choice is the ungated kill switch", () => {
   const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
   const choice = bot.slice(bot.indexOf('<fieldset class="stop-choice">'), bot.indexOf("</fieldset>"));
-  assert.match(choice, /id="stop"[^>]*>Stop, leave orders resting</);
-  assert.match(choice, /id="stop-cancel"[^>]*>Cancel all orders and halt</);
-  assert.match(choice, /Selling held coin at stop is not offered yet/, "the missing third choice is stated, not implied");
-  assert.match(jsCode, /\$\("stop-cancel"\)\.addEventListener\("click", \(\) => \{\s*void control\("kill"\);/);
+  assert.match(choice, /id="stop"[^>]*>\s*Stop, leave orders resting\s*</);
+  assert.match(choice, /id="stop-cancel"[^>]*>\s*Cancel all orders and halt\s*</);
+  assert.match(
+    choice,
+    /Selling held coin at stop is not offered yet/,
+    "the missing third choice is stated, not implied",
+  );
+  assert.match(
+    jsCode,
+    /\$\("stop-cancel"\)\.addEventListener\("click", \(\) => \{\s*void control\("kill"\);/,
+  );
   const gate = jsCode.slice(jsCode.indexOf("function gateControls"));
-  assert.ok(!/"stop-cancel"/.test(gate.slice(0, gate.indexOf("\n}"))), "a way to cancel everything is never disabled");
+  assert.ok(
+    !/"stop-cancel"/.test(gate.slice(0, gate.indexOf("\n}"))),
+    "a way to cancel everything is never disabled",
+  );
   const globalArea = html.slice(0, html.indexOf('id="overview-panel"'));
   assert.ok(globalArea.includes('id="kill"'), "the masthead Halt stays");
 });
 
-
 test("review: a re-range plan states a halted resume and pending saved settings; the page note names them", () => {
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const preview = index.slice(index.indexOf("previewRerange: (bounds) => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
-  assert.match(preview, /if \(engine\.halted\) lines\.push\("the bot is HALTED now, and this re-range restarts it trading"\)/);
+  const preview = index.slice(
+    index.indexOf("previewRerange: (bounds) => {"),
+    index.indexOf("requestRotation: (req): RotationRequestResult"),
+  );
+  assert.match(
+    preview,
+    /if \(engine\.halted\) lines\.push\("the bot is HALTED now, and this re-range restarts it trading"\)/,
+  );
   assert.match(preview, /pendingSavedChanges\(config, saved, \["lowerBound", "upperBound"\]\)/);
   // Review 2026-09-22: from the file the restart loads, not the heartbeat snapshot.
   assert.match(preview, /config: buildConfig\(raw\)/);
@@ -1414,51 +1769,91 @@ test("review: a re-range plan states a halted resume and pending saved settings;
   );
   assert.match(preview, /also takes effect, because it is saved but not running yet/);
   assert.match(preview, /\.\.\.consequences,/, "the lines reach the summary");
-  assert.match(preview, /\+ `\|\$\{consequences\.join\("\|"\)\}`/, "and bind the token, so a save or halt before confirm invalidates it");
+  assert.match(
+    preview,
+    /\+ `\|\$\{consequences\.join\("\|"\)\}`/,
+    "and bind the token, so a save or halt before confirm invalidates it",
+  );
   assert.match(jsCode, /Saved changes that are not running yet also take effect when this range is applied/);
-  assert.match(jsCode, /pendingOtherSaved = \(Array\.isArray\(payload\.staged\?\.differentKeys\)/);
+  assert.match(jsCode, /pendingOtherSaved = \(\s*Array\.isArray\(payload\.staged\?\.differentKeys\)/);
 });
-
 
 // ---- batch review 2026-09-22 --------------------------------------------------
 
 test("review: a scan's re-range range gets the typed range's checks, at preview and at execution", () => {
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const preview = index.slice(index.indexOf("previewRerange: (bounds) => {"), index.indexOf("requestRotation: (req): RotationRequestResult"));
-  assert.match(preview, /if \(bounds === undefined\) \{[\s\S]*?chosenRangeErrors\(raw, plan, \(lastBid \+ lastAsk\) \/ 2\)/);
+  const preview = index.slice(
+    index.indexOf("previewRerange: (bounds) => {"),
+    index.indexOf("requestRotation: (req): RotationRequestResult"),
+  );
+  assert.match(
+    preview,
+    /if \(bounds === undefined\) \{[\s\S]*?chosenRangeErrors\(raw, plan, \(lastBid \+ lastAsk\) \/ 2\)/,
+  );
   assert.match(preview, /the latest scan's range would not start now: /);
-  assert.match(preview, /catch \{\s*return \{ ok: false, reason: "the saved config could not be read/, "an unreadable file refuses, never throws");
+  assert.match(
+    preview,
+    /catch \{\s*return \{\s*ok: false,\s*reason: "the saved config could not be read/,
+    "an unreadable file refuses, never throws",
+  );
   const request = index.slice(index.indexOf("requestRotation: (req): RotationRequestResult"));
   const body = request.slice(0, request.indexOf("handoff: () =>"));
-  assert.match(body, /req\.kind === "rerange" && req\.lowerBound === undefined[\s\S]*?chosenRangeErrors\(readRawConfig\(\), prepared\.plan/);
+  assert.match(
+    body,
+    /req\.kind === "rerange" && req\.lowerBound === undefined[\s\S]*?chosenRangeErrors\(readRawConfig\(\), prepared\.plan/,
+  );
   assert.match(body, /reason: "the latest scan's range would not start now"/);
 });
 
 test("review: an Apply this range now refusal survives the poll while the same range is typed", () => {
   const gate = jsCode.slice(jsCode.indexOf("function applyRangeGate()"), jsCode.indexOf("let lastSettled"));
   assert.match(gate, /refusal\.lower === lower &&\s*refusal\.upper === upper/);
-  assert.match(gate, /Date\.now\(\) - refusal\.atMs < APPLY_RANGE_REFUSAL_MS/, "a passing reason does not stick forever");
+  assert.match(
+    gate,
+    /Date\.now\(\) - refusal\.atMs < APPLY_RANGE_REFUSAL_MS/,
+    "a passing reason does not stick forever",
+  );
   assert.match(gate, /refusal\.runningLower === runningRange\.lower/);
-  assert.match(gate, /notice\(note, `Range not applied: \$\{refusal\.message\}`\);\s*note\.className = "control-note grid-preview-problem";\s*return;/);
-  assert.match(gate, /applyRangeRefusal = null;\s*note\.className = "control-note";/, "a different range clears it");
+  assert.match(
+    gate,
+    /notice\(note, `Range not applied: \$\{refusal\.message\}`\);\s*note\.className = "control-note grid-preview-problem";\s*return;/,
+  );
+  assert.match(
+    gate,
+    /applyRangeRefusal = null;\s*note\.className = "control-note";/,
+    "a different range clears it",
+  );
   assert.match(jsCode, /applyRangeRefusal =\s*result && !result\.ok && runningRange !== null/);
 });
 
 test("review: a Stage B re-range gets the manual re-range's range checks before stopping anything", () => {
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
   const stageB = index.slice(index.indexOf("autopilot = new AutopilotScheduler({"));
-  const cb = stageB.slice(stageB.indexOf("requestRotation: (req) => {"), stageB.indexOf("const plan: RotationPlan"));
+  const cb = stageB.slice(
+    stageB.indexOf("requestRotation: (req) => {"),
+    stageB.indexOf("const plan: RotationPlan"),
+  );
   assert.match(cb, /if \(req\.kind === "rerange"\)/);
   assert.match(cb, /chosenRangeErrors\(readRawConfig\(\), req, \(lastBid \+ lastAsk\) \/ 2\)/);
-  assert.match(cb, /if \(errors\.length > 0\) return errors\.join\("; "\);/, "refused before the transition is requested");
+  assert.match(
+    cb,
+    /if \(errors\.length > 0\) return errors\.join\("; "\);/,
+    "refused before the transition is requested",
+  );
 });
 
 test("24.3a: the re-range plan warns that the flatten cancels every order on the symbol, not only the bot's", () => {
   // runFlatten cancels by symbol on the exchange (one API key, one bot); the
   // count above it is only this ledger's orders.
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const plan = index.slice(index.indexOf("previewRerange: (bounds) =>"), index.indexOf("requestRotation: (req): RotationRequestResult"));
-  assert.match(plan, /cancels EVERY other open \$\{config\.symbol\} order on this account, including any this bot did not place/);
+  const plan = index.slice(
+    index.indexOf("previewRerange: (bounds) =>"),
+    index.indexOf("requestRotation: (req): RotationRequestResult"),
+  );
+  assert.match(
+    plan,
+    /cancels EVERY other open \$\{config\.symbol\} order on this account, including any this bot did not place/,
+  );
 });
 
 test("24.2 review: a backtest running before a reload is picked up again, and polling stops at sign-out", () => {
@@ -1468,14 +1863,20 @@ test("24.2 review: a backtest running before a reload is picked up again, and po
     return jsCode.slice(start, jsCode.indexOf("\n}\n", start));
   };
   assert.match(fn("toPanel"), /void pollBacktest\(\);/, "the panel asks once for the job's state");
-  assert.match(fn("renderBacktest"), /if \(view\.running\) startBacktestPolling\(\);\s*else stopBacktestPolling\(\);/);
+  assert.match(
+    fn("renderBacktest"),
+    /if \(view\.running\) startBacktestPolling\(\);\s*else stopBacktestPolling\(\);/,
+  );
   assert.match(fn("toGate"), /stopBacktestPolling\(\);/);
   assert.match(fn("pollBacktest"), /res\.status === 401\) stopBacktestPolling\(\)/);
 });
 
 test("Amendment 2026-09-27: Bot page tidy: tabs hold the history, notes sit behind an info toggle", () => {
   const bot = html.slice(html.indexOf('id="overview-panel"'), html.indexOf('id="config-panel"'));
-  assert.match(jsCode, /const ACTIVITY_TABS = \["orders", "cycles", "fills", "days", "performance", "log"\];/);
+  assert.match(
+    jsCode,
+    /const ACTIVITY_TABS = \["orders", "cycles", "fills", "days", "performance", "log"\];/,
+  );
   for (const tab of ["orders", "cycles", "fills", "days", "performance", "log"]) {
     assert.match(bot, new RegExp(`id="tab-${tab}"[^>]*aria-controls="panel-${tab}"`));
     assert.match(bot, new RegExp(`id="panel-${tab}"[^>]*role="tabpanel"`));
@@ -1485,17 +1886,31 @@ test("Amendment 2026-09-27: Bot page tidy: tabs hold the history, notes sit behi
   // The notes an operator must be able to read are one tap away, closed.
   const infos = bot.match(/<details class="info">[\s\S]*?<\/details>/g) ?? [];
   assert.ok(infos.length >= 2, "Re-range and Stop each carry one");
-  for (const info of infos) assert.match(info, /<summary aria-label="[^"]+">ⓘ<\/summary>/, "each toggle is labelled");
-  assert.ok(infos.some((i) => /Re-range cancels the resting\s+orders/.test(i)));
-  assert.match(html, /<details class="info">\s*<summary[^>]*>ⓘ<\/summary>\s*<p id="geometry-restart-summary"><\/p>/);
+  for (const info of infos)
+    assert.match(info, /<summary aria-label="[^"]+">\s*ⓘ\s*<\/summary>/, "each toggle is labelled");
+  assert.ok(infos.some((i) => /Re-range\s+cancels\s+the\s+resting\s+orders/.test(i)));
+  assert.match(
+    html,
+    /<details class="info">\s*<summary[^>]*>\s*ⓘ\s*<\/summary>\s*<p id="geometry-restart-summary"><\/p>/,
+  );
   // The desktop grid (Amendment 2026-09-27c): market across the top, the
   // grid over the engine on the left, the activity tabs beside them.
-  assert.match(css, /"market[^"]*"\s*"ladder ladder ladder ladder ladder streams[^"]*"\s*"controls controls controls controls controls streams[^"]*"/);
+  assert.match(
+    css,
+    /"market[^"]*"\s*"ladder ladder ladder ladder ladder streams[^"]*"\s*"controls controls controls controls controls streams[^"]*"/,
+  );
   // The geometry refusal is shown only while a geometry box differs.
   const gate = jsCode.slice(jsCode.indexOf("function applyGeometryRefusal"));
   const suggest = jsCode.slice(jsCode.indexOf('$("suggest-range").addEventListener'));
-  assert.match(suggest.slice(0, suggest.indexOf("\n});")), /applyGeometryRefusal\(\);/, "a filled range is an edit too");
-  assert.match(gate.slice(0, gate.indexOf("\n}")), /\["lowerBound", "upperBound", "numGrids"\]\.some\([\s\S]*?notice\(\$\("geometry-refusal"\), editing \? geometryRefusal : null\)/);
+  assert.match(
+    suggest.slice(0, suggest.indexOf("\n});")),
+    /applyGeometryRefusal\(\);/,
+    "a filled range is an edit too",
+  );
+  assert.match(
+    gate.slice(0, gate.indexOf("\n}")),
+    /\["lowerBound", "upperBound", "numGrids"\]\.some\([\s\S]*?notice\(\$\("geometry-refusal"\), editing \? geometryRefusal : null\)/,
+  );
 });
 
 // ---- Amendment 2026-09-27b: light theme ----------------------------------------
@@ -1510,21 +1925,51 @@ function lightToken(name: string): string {
 
 test("Amendment 2026-09-27b: the light palette meets the same contrast and hue rules as the dark one", () => {
   const text = [
-    ["text", "void"], ["text", "slab"], ["text", "slab-hi"], ["text", "slab-hover"],
-    ["text-dim", "void"], ["text-dim", "slab"], ["text-dim", "slab-hi"],
-    ["text-faint", "void"], ["text-faint", "slab"], ["text-faint", "slab-hi"],
-    ["buy", "slab"], ["sell", "slab"], ["alarm", "void"], ["alarm", "slab"], ["alarm", "slab-hi"],
-    ["ok", "void"], ["ok", "slab"], ["gain", "void"], ["gain", "slab"], ["gain", "slab-hi"],
-    ["loss", "void"], ["loss", "slab"], ["loss", "slab-hi"], ["warn", "void"], ["warn", "slab"], ["warn", "slab-hi"],
+    ["text", "void"],
+    ["text", "slab"],
+    ["text", "slab-hi"],
+    ["text", "slab-hover"],
+    ["text-dim", "void"],
+    ["text-dim", "slab"],
+    ["text-dim", "slab-hi"],
+    ["text-faint", "void"],
+    ["text-faint", "slab"],
+    ["text-faint", "slab-hi"],
+    ["buy", "slab"],
+    ["sell", "slab"],
+    ["alarm", "void"],
+    ["alarm", "slab"],
+    ["alarm", "slab-hi"],
+    ["ok", "void"],
+    ["ok", "slab"],
+    ["gain", "void"],
+    ["gain", "slab"],
+    ["gain", "slab-hi"],
+    ["loss", "void"],
+    ["loss", "slab"],
+    ["loss", "slab-hi"],
+    ["warn", "void"],
+    ["warn", "slab"],
+    ["warn", "slab-hi"],
     ["live", "void"],
-    ["on-primary", "primary"], ["on-primary", "primary-hover"], ["on-warn", "warn"], ["on-alarm", "alarm"],
-    ["on-text", "text"], ["on-live", "live"],
+    ["on-primary", "primary"],
+    ["on-primary", "primary-hover"],
+    ["on-warn", "warn"],
+    ["on-alarm", "alarm"],
+    ["on-text", "text"],
+    ["on-live", "live"],
   ] as const;
   for (const [fg, bg] of text) {
     const ratio = contrast(lightToken(fg), lightToken(bg));
     assert.ok(ratio >= 4.5, `light: --${fg} on --${bg} is only ${ratio.toFixed(2)}:1`);
   }
-  for (const [fg, bg] of [["line", "void"], ["line", "slab"], ["line", "slab-hi"], ["line-soft", "void"], ["line-soft", "slab"]] as const) {
+  for (const [fg, bg] of [
+    ["line", "void"],
+    ["line", "slab"],
+    ["line", "slab-hi"],
+    ["line-soft", "void"],
+    ["line-soft", "slab"],
+  ] as const) {
     const ratio = contrast(lightToken(fg), lightToken(bg));
     assert.ok(ratio >= 3, `light: --${fg} on --${bg} is only ${ratio.toFixed(2)}:1`);
   }
@@ -1542,17 +1987,35 @@ test("Amendment 2026-09-27b: the light palette meets the same contrast and hue r
   // Every colour token the dark theme defines, the light theme redefines.
   const dark = css.slice(css.indexOf(":root {"), css.indexOf("}", css.indexOf(":root {")));
   for (const [, name] of dark.matchAll(/--([a-z-]+):\s*(?:#|rgba)/g)) {
-    assert.match(css.slice(css.indexOf(':root[data-theme="light"] {')), new RegExp(`--${name}:`), `light --${name}`);
+    assert.match(
+      css.slice(css.indexOf(':root[data-theme="light"] {')),
+      new RegExp(`--${name}:`),
+      `light --${name}`,
+    );
   }
 });
 
 test("Amendment 2026-09-27b: text on a filled chip uses its own token in both themes", () => {
-  for (const [fg, bg] of [["on-primary", "primary"], ["on-warn", "warn"], ["on-alarm", "alarm"], ["on-text", "text"], ["on-live", "live"]] as const) {
+  for (const [fg, bg] of [
+    ["on-primary", "primary"],
+    ["on-warn", "warn"],
+    ["on-alarm", "alarm"],
+    ["on-text", "text"],
+    ["on-live", "live"],
+  ] as const) {
     const ratio = contrast(token(fg), token(bg));
     assert.ok(ratio >= 4.5, `dark: --${fg} on --${bg} is only ${ratio.toFixed(2)}:1`);
   }
-  assert.doesNotMatch(css, /color: var\(--void\)/, "no text is drawn in the page colour, which the light theme makes light");
-  assert.doesNotMatch(css.slice(css.indexOf("* {")), /rgba\(8, 10, 14/, "the scrim is a token, not a dark-only literal");
+  assert.doesNotMatch(
+    css,
+    /color: var\(--void\)/,
+    "no text is drawn in the page colour, which the light theme makes light",
+  );
+  assert.doesNotMatch(
+    css.slice(css.indexOf("* {")),
+    /rgba\(8, 10, 14/,
+    "the scrim is a token, not a dark-only literal",
+  );
 });
 
 test("Amendment 2026-09-27b: the theme is applied before paint, follows the system, and is only a local convenience", () => {
@@ -1573,38 +2036,98 @@ test("Amendment 2026-09-27b: the theme is applied before paint, follows the syst
 // ---- Amendment 2026-09-27c: the Market card and Bot setup ----------------------
 
 test("Amendment 2026-09-27c: market readings are the gate's own numbers against its limits, in words", () => {
-  const raw = browserLogic() as unknown as { marketConditions: (s: unknown) => { label: string; value: string; limit: string; tone: string }[] };
-  const read = (status: unknown) => JSON.parse(JSON.stringify(raw.marketConditions(status))) as { label: string; value: string; limit: string; tone: string }[];
-  const metrics = { volRatio: 1.1, volRatioMax: 3, trendPctPerHour: 0.04, trendMaxPctPerHour: 0.8, spreadRatio: 3.4, spreadMaxRatio: 3, spikeCooldownMin: 7.2, warmup: null };
-  const items = read({ gate: { metrics }, bid: 84900, ask: 84910, lowerBound: 81927, upperBound: 86163, autopilot: "next scan 19:33Z \u00b7 last: stay on BTCUSDT" });
+  const raw = browserLogic() as unknown as {
+    marketConditions: (s: unknown) => { label: string; value: string; limit: string; tone: string }[];
+  };
+  const read = (status: unknown) =>
+    JSON.parse(JSON.stringify(raw.marketConditions(status))) as {
+      label: string;
+      value: string;
+      limit: string;
+      tone: string;
+    }[];
+  const metrics = {
+    volRatio: 1.1,
+    volRatioMax: 3,
+    trendPctPerHour: 0.04,
+    trendMaxPctPerHour: 0.8,
+    spreadRatio: 3.4,
+    spreadMaxRatio: 3,
+    spikeCooldownMin: 7.2,
+    warmup: null,
+  };
+  const items = read({
+    gate: { metrics },
+    bid: 84900,
+    ask: 84910,
+    lowerBound: 81927,
+    upperBound: 86163,
+    autopilot: "next scan 19:33Z \u00b7 last: stay on BTCUSDT",
+  });
   const by = Object.fromEntries(items.map((i) => [i.label, i]));
-  assert.deepEqual(by["Choppiness"], { label: "Choppiness", value: "1.1\u00d7 its usual", limit: "buying pauses above 3\u00d7", tone: "ok" });
+  assert.deepEqual(by["Choppiness"], {
+    label: "Choppiness",
+    value: "1.1\u00d7 its usual",
+    limit: "buying pauses above 3\u00d7",
+    tone: "ok",
+  });
   assert.equal(by["Trend"]!.value, "flat, +0.04% an hour");
   assert.equal(by["Spread"]!.tone, "alarm", "over the limit reads as the red it caused");
   assert.equal(by["Big candle"]!.value, "cooling down, 8 min left");
   assert.equal(by["Price in range"]!.value, "70% of the way up");
   assert.equal(by["Auto-recenter"]!.value, "next scan 19:33Z");
   assert.equal(by["Auto-recenter"]!.limit, "stay on BTCUSDT");
-  const above = read({ gate: { metrics }, bid: 87000, ask: 87010, lowerBound: 81927, upperBound: 86163, autopilot: null });
+  const above = read({
+    gate: { metrics },
+    bid: 87000,
+    ask: 87010,
+    lowerBound: 81927,
+    upperBound: 86163,
+    autopilot: null,
+  });
   const outside = above.find((i) => i.label === "Price in range")!;
   assert.match(outside.value, /^above the range by /);
   assert.equal(outside.tone, "alarm");
   assert.equal(above.find((i) => i.label === "Auto-recenter")!.value, "off");
-  const warming = read({ gate: { metrics: { ...metrics, volRatio: null, trendPctPerHour: null, warmup: { have: 12, need: 361 } } } });
+  const warming = read({
+    gate: { metrics: { ...metrics, volRatio: null, trendPctPerHour: null, warmup: { have: 12, need: 361 } } },
+  });
   assert.equal(warming[0]!.value, "warming up, 12 of 361 minutes seen");
   assert.ok(!warming.some((i) => i.label === "Choppiness"), "no reading is invented while warming up");
 });
 
 test("Amendment 2026-09-27c: the market chart keeps the whole grid in view and colours each line by what rests there", () => {
-  const raw = browserLogic() as unknown as { marketChartGeometry: (...a: unknown[]) => Record<string, any> | null };
-  const geo = JSON.parse(JSON.stringify(raw.marketChartGeometry(
-    [[0, 100], [60_000, 101], [120_000, 102]],
-    [{ price: "95", side: "BUY" }, { price: "100", side: null }, { price: "110", side: "SELL" }],
-    95, 110, 102, 640, 220, 14,
-  )));
+  const raw = browserLogic() as unknown as {
+    marketChartGeometry: (...a: unknown[]) => Record<string, any> | null;
+  };
+  const geo = JSON.parse(
+    JSON.stringify(
+      raw.marketChartGeometry(
+        [
+          [0, 100],
+          [60_000, 101],
+          [120_000, 102],
+        ],
+        [
+          { price: "95", side: "BUY" },
+          { price: "100", side: null },
+          { price: "110", side: "SELL" },
+        ],
+        95,
+        110,
+        102,
+        640,
+        220,
+        14,
+      ),
+    ),
+  );
   assert.equal(geo.lo, 95, "the grid bottom is in view though no close reached it");
   assert.equal(geo.hi, 110);
-  assert.deepEqual(geo.levels.map((l: { side: string | null }) => l.side), ["BUY", null, "SELL"]);
+  assert.deepEqual(
+    geo.levels.map((l: { side: string | null }) => l.side),
+    ["BUY", null, "SELL"],
+  );
   assert.ok(Number(geo.levels[0].y) > Number(geo.levels[2].y), "buys draw below sells");
   assert.equal(geo.toMs, 180_000, "the chart ends where the last candle closed");
   assert.equal(raw.marketChartGeometry([], [], 95, 110, 102, 640, 220), null, "no history, no chart");
@@ -1615,15 +2138,21 @@ test("Amendment 2026-09-27c: the market chart keeps the whole grid in view and c
 });
 
 test("Amendment 2026-09-27c: Bot setup says each setting in words, and the fee fraction as a percent", () => {
-  const raw = browserLogic() as unknown as { setupRows: (k: unknown) => { key: string; label: string; value: string }[] };
-  const rows = JSON.parse(JSON.stringify(raw.setupRows([
-    { key: "useTestnet", running: true, staged: true },
-    { key: "shadowMode", running: false, staged: false },
-    { key: "feePctPerSide", running: 0.00075, staged: 0.00075 },
-    { key: "maxRotationsPer30d", running: 0, staged: 0 },
-    { key: "autopilotEnabled", running: false, staged: true },
-    { key: "someInternalKnob", running: 7 },
-  ]))) as { key: string; label: string; value: string }[];
+  const raw = browserLogic() as unknown as {
+    setupRows: (k: unknown) => { key: string; label: string; value: string }[];
+  };
+  const rows = JSON.parse(
+    JSON.stringify(
+      raw.setupRows([
+        { key: "useTestnet", running: true, staged: true },
+        { key: "shadowMode", running: false, staged: false },
+        { key: "feePctPerSide", running: 0.00075, staged: 0.00075 },
+        { key: "maxRotationsPer30d", running: 0, staged: 0 },
+        { key: "autopilotEnabled", running: false, staged: true },
+        { key: "someInternalKnob", running: 7 },
+      ]),
+    ),
+  ) as { key: string; label: string; value: string }[];
   const by = Object.fromEntries(rows.map((r) => [r.key, r]));
   assert.equal(by["useTestnet"]!.value, "Binance testnet (practice money)");
   assert.equal(by["shadowMode"]!.value, "off: places real orders");
@@ -1632,7 +2161,10 @@ test("Amendment 2026-09-27c: Bot setup says each setting in words, and the fee f
   assert.equal(by["autopilotEnabled"]!.value, "off (saved as on, applies at the next restart)");
   assert.ok(!("someInternalKnob" in by), "only operator-facing settings; the rest stay in All settings");
   const settingsPage = html.slice(html.indexOf('id="config-panel"'), html.indexOf('id="logs-panel"'));
-  assert.match(settingsPage, /<details class="all-settings">[\s\S]*?id="refused-config"[\s\S]*?id="readonly-config"[\s\S]*?<\/details>/);
+  assert.match(
+    settingsPage,
+    /<details class="all-settings">[\s\S]*?id="refused-config"[\s\S]*?id="readonly-config"[\s\S]*?<\/details>/,
+  );
   assert.match(settingsPage, /<h1 id="config-title" class="section-title">Settings<\/h1>/);
   assert.ok(!settingsPage.includes("card-eyebrow"), "no caption lines in Settings");
 });
@@ -1657,14 +2189,27 @@ test("2026-09-29: coin amounts carry their money value; $ only for a dollar-stab
   assert.equal(raw.amountText("—", "1", "BTCUSDT"), "—");
   assert.equal(raw.moneyText(11.8364, "BTCUSDT"), "$11.84");
   assert.equal(raw.moneyText(0.25, "DOGEUSDC"), "$0.2500", "small sums keep their cents' worth");
-  assert.deepEqual({ ...raw.pairAssets("ETHFDUSD") }, { base: "ETH", quote: "FDUSD", usd: true }, "FDUSD, not USD");
+  assert.deepEqual(
+    { ...raw.pairAssets("ETHFDUSD") },
+    { base: "ETH", quote: "FDUSD", usd: true },
+    "FDUSD, not USD",
+  );
   assert.equal(raw.moneyText(2, "ETHBTC"), "2 BTC", "a non-dollar quote shows its code, never $");
   assert.equal(raw.amountText("0.5", "0.036", "ETHBTC"), "0.5 ETH (0.018 BTC)");
-  assert.equal(raw.moneyText(0.0000312, "ETHBTC"), "0.0000312 BTC", "a small coin profit is not rounded to zero");
+  assert.equal(
+    raw.moneyText(0.0000312, "ETHBTC"),
+    "0.0000312 BTC",
+    "a small coin profit is not rounded to zero",
+  );
   assert.equal(raw.moneyText(0.000123456, "ETHBTC"), "0.0001235 BTC");
   assert.deepEqual({ ...raw.pairAssets("BTCFDUSD") }, { base: "BTC", quote: "FDUSD", usd: true });
-  const setup = JSON.parse(JSON.stringify(raw.setupRows([{ key: "symbol", running: "BTCUSDT", staged: "BTCUSDT" }])));
-  assert.deepEqual(setup.map((r: { label: string }) => r.label), ["Pair", "Money is kept in"]);
+  const setup = JSON.parse(
+    JSON.stringify(raw.setupRows([{ key: "symbol", running: "BTCUSDT", staged: "BTCUSDT" }])),
+  );
+  assert.deepEqual(
+    setup.map((r: { label: string }) => r.label),
+    ["Pair", "Money is kept in"],
+  );
   assert.match(setup[1].value, /USDT, which tracks the US dollar: every \$ on this page is USDT/);
   assert.match(html, /<span class="field-label">Amount per order \(\$\)<\/span>/);
   // Wiring: ladder, orders and fills all show the pair's amount with its value.

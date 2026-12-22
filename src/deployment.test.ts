@@ -276,7 +276,10 @@ test("the operator scripts refuse paper, require --live, and name exactly one se
   assert.match(recenter, /if \[ "\$svc" = paper \]; then\n\s*echo "refusing/);
   // Neither script may reach the live trader without the explicit flag.
   for (const script of [recenter, start]) {
-    assert.match(script, /"\$svc" = live \] && \[ "\$allow_live" -ne 1 \]|refusing to start 'live' without --live/);
+    assert.match(
+      script,
+      /"\$svc" = live \] && \[ "\$allow_live" -ne 1 \]|refusing to start 'live' without --live/,
+    );
   }
   // --live with no service name must not silently fall through to the canary.
   assert.match(recenter, /--live needs an explicit service name/);
@@ -395,13 +398,21 @@ test("start and recenter share one held per-service lock that ignores the caller
   const recenter = read("scripts/recenter.sh");
   const start = read("scripts/start.sh");
   const guard = read("scripts/compose-guard.sh");
-  assert.ok(!/TMPDIR:-/.test(guard.split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n")));
+  assert.ok(
+    !/TMPDIR:-/.test(
+      guard
+        .split("\n")
+        .filter((l) => !l.trimStart().startsWith("#"))
+        .join("\n"),
+    ),
+  );
   assert.ok(
     recenter.indexOf('acquire_service_lock "$svc" recenter') < recenter.indexOf('docker compose stop "$svc"'),
     "recenter locks before it stops anything",
   );
   assert.ok(
-    start.indexOf('acquire_service_lock "$svc" start') < start.indexOf('docker compose up -d --no-deps "${services[@]}"'),
+    start.indexOf('acquire_service_lock "$svc" start') <
+      start.indexOf('docker compose up -d --no-deps "${services[@]}"'),
     "start locks before, and holds across, docker compose up",
   );
 
@@ -446,7 +457,10 @@ test("the build stamp records a dirty tree, and recenter refuses such an image f
   // A clean tree at recenter time proves nothing if the build saw edits since stashed.
   assert.match(build, /sha="\$sha-dirty"/);
   assert.match(recenter, /build_sha=\$\{build%-dirty\}/);
-  assert.match(recenter, /\[ "\$build_dirty" -eq 1 \] && \[ "\$svc" = live \]; then\n\s*#[^\n]*\n\s*echo "refusing: this image was built from a dirty tree/);
+  assert.match(
+    recenter,
+    /\[ "\$build_dirty" -eq 1 \] && \[ "\$svc" = live \]; then\n\s*#[^\n]*\n\s*echo "refusing: this image was built from a dirty tree/,
+  );
   assert.match(recenter, /\[ "\$build_sha" != "\$head_sha" \]/, "the commit part is still compared to HEAD");
 });
 
@@ -461,7 +475,6 @@ test("recenter's exit report distinguishes a rotation that had started from one 
   assert.match(recenter, /rotate\.js never ran, so no orders were cancelled/);
   assert.doesNotMatch(recenter, /Nothing was written unless rotate printed/);
 });
-
 
 test("review: recenter checks the image revision BEFORE stopping, so a stamp refusal never takes live down", () => {
   const recenter = read("scripts/recenter.sh");

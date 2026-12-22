@@ -58,7 +58,12 @@ export async function alertStartupRefusal(message: string, deps: StartupRefusalA
   return sent;
 }
 
-const SECRET_ENV_NAMES = ["BINANCE_API_KEY", "BINANCE_API_SECRET", "TELEGRAM_BOT_TOKEN", "WEB_CONTROL_TOKEN"] as const;
+const SECRET_ENV_NAMES = [
+  "BINANCE_API_KEY",
+  "BINANCE_API_SECRET",
+  "TELEGRAM_BOT_TOKEN",
+  "WEB_CONTROL_TOKEN",
+] as const;
 
 /** The refusal text leaves the machine: strip every secret this process holds,
  *  whatever error produced it. */

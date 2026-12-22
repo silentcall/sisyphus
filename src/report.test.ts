@@ -188,12 +188,14 @@ test("regression: the live web report snapshot reads only a capped tail of cycle
   const store = new GridStore(join(mkdtempSync(join(tmpdir(), "gridbot-web-report-")), "report.db"));
   const config = buildConfig({ symbol: "AVAXUSDT", lowerBound: 5, upperBound: 7 });
   for (let id = 1; id <= 4; id++) {
-    store.recordCycle(cycle({
-      id,
-      sellClientOrderId: `s${id}`,
-      pnlQuote: id,
-      closedAt: Date.UTC(2026, 6, 12, id),
-    }));
+    store.recordCycle(
+      cycle({
+        id,
+        sellClientOrderId: `s${id}`,
+        pnlQuote: id,
+        closedAt: Date.UTC(2026, 6, 12, id),
+      }),
+    );
   }
 
   const text = buildWebReportText(store, config, Date.UTC(2026, 6, 13), 2);

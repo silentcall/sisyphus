@@ -592,7 +592,10 @@ test("a legacy ledger whose cycles predate the environment column can still be s
 test("a ledger that already mixes environments is refused outright, not stamped", async () => {
   const dbPath = unstampedLedger();
   const store = new GridStore(dbPath);
-  for (const [environment, id] of [["testnet", "mix_t"], ["live", "mix_l"]] as const) {
+  for (const [environment, id] of [
+    ["testnet", "mix_t"],
+    ["live", "mix_l"],
+  ] as const) {
     store.recordCycle({
       symbol: "BTCUSDT",
       environment,

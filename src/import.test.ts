@@ -45,17 +45,19 @@ function order(over: Partial<ExchangeOrder> & { clientOrderId: string }): Exchan
 function exchange(orders: ExchangeOrder[], accountBaseQty = "0.00016"): ImportExchange {
   return {
     allOrders: async () => orders,
-    tradesForOrder: async (symbol, orderId) => [{
-      symbol,
-      orderId,
-      tradeId: 9001,
-      price: "50000.00",
-      qty: "0.00016",
-      quoteQty: "8.00",
-      commission: 0,
-      commissionAsset: "USDT",
-      time: 1234,
-    }],
+    tradesForOrder: async (symbol, orderId) => [
+      {
+        symbol,
+        orderId,
+        tradeId: 9001,
+        price: "50000.00",
+        qty: "0.00016",
+        quoteQty: "8.00",
+        commission: 0,
+        commissionAsset: "USDT",
+        time: 1234,
+      },
+    ],
     accountBaseQty: async () => accountBaseQty,
   };
 }
@@ -103,7 +105,10 @@ test("import lists but never adopts an unnamed exchange order", async () => {
     clearQuarantine: false,
     sellOrigins: new Map(),
   });
-  assert.deepEqual(result.unexplained.map((row) => row.clientOrderId), ["manual-unnamed"]);
+  assert.deepEqual(
+    result.unexplained.map((row) => row.clientOrderId),
+    ["manual-unnamed"],
+  );
   assert.deepEqual(result.imported, []);
   assert.equal(store.getAuthorizedOrder("manual-unnamed"), undefined);
   store.close();
@@ -174,7 +179,13 @@ test("import refuses a running engine, missing confirmation, and duplicate ids",
 });
 
 test("imported SELL requires explicit origin and cost basis", async () => {
-  const sell = order({ clientOrderId: "manual-sell", side: "SELL", status: "NEW", executedQty: "0", cummulativeQuoteQty: "0" });
+  const sell = order({
+    clientOrderId: "manual-sell",
+    side: "SELL",
+    status: "NEW",
+    executedQty: "0",
+    cummulativeQuoteQty: "0",
+  });
   const store = freshStore();
   await assert.rejects(
     runImport({
@@ -271,22 +282,28 @@ test("an imported open partially-filled BUY remains representable and can later 
   });
   assert.equal(store.pendingPairs("BTCUSDT").length, 0, "an open BUY has no terminal successor yet");
   assert.equal(store.representedBaseQty("BTCUSDT", "testnet"), 0.00008);
-  assert.equal(store.applyOrderStateWithPendingPair({
-    clientOrderId: partial.clientOrderId,
-    status: "FILLED",
-    executedQty: "0.00016",
-    cummulativeQuoteQty: "8.00",
-    exchangeOrderId: partial.orderId,
-  }, {
-    sourceClientOrderId: partial.clientOrderId,
-    originClientOrderId: partial.clientOrderId,
-    symbol: "BTCUSDT",
-    side: "SELL",
-    level: 1,
-    generation: 0,
-    qty: "0.00016",
-    costBasisQuote: 8,
-    createdAt: 2,
-  }), true);
+  assert.equal(
+    store.applyOrderStateWithPendingPair(
+      {
+        clientOrderId: partial.clientOrderId,
+        status: "FILLED",
+        executedQty: "0.00016",
+        cummulativeQuoteQty: "8.00",
+        exchangeOrderId: partial.orderId,
+      },
+      {
+        sourceClientOrderId: partial.clientOrderId,
+        originClientOrderId: partial.clientOrderId,
+        symbol: "BTCUSDT",
+        side: "SELL",
+        level: 1,
+        generation: 0,
+        qty: "0.00016",
+        costBasisQuote: 8,
+        createdAt: 2,
+      },
+    ),
+    true,
+  );
   store.close();
 });

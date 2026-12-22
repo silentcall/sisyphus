@@ -61,7 +61,11 @@ function consequenceFor(
   deferred: DeferredConsequenceRow,
   input: ManualFeeGapInput,
   now: number,
-): { state: Parameters<GridStore["applyOrderState"]>[0]; pending?: PendingPairInput; cycle?: Omit<CycleRow, "id"> } {
+): {
+  state: Parameters<GridStore["applyOrderState"]>[0];
+  pending?: PendingPairInput;
+  cycle?: Omit<CycleRow, "id">;
+} {
   const payload = JSON.parse(deferred.consequencePayload) as ConsequencePayload;
   const state = JSON.parse(deferred.terminalState) as Parameters<GridStore["applyOrderState"]>[0];
   const row = store.getOrder(deferred.clientOrderId) ?? payload.order;
@@ -73,12 +77,7 @@ function consequenceFor(
     const pairLevel = Math.min(row.level + 1, payload.gridLevels.length - 1);
     const sellPrice = payload.gridLevels[pairLevel];
     if (sellPrice === undefined) throw new Error("deferred BUY consequence has no grid levels");
-    const obligation = sellableBuyObligation(
-      state.executedQty,
-      effectiveFeeBase,
-      sellPrice,
-      payload.filters,
-    );
+    const obligation = sellableBuyObligation(state.executedQty, effectiveFeeBase, sellPrice, payload.filters);
     return {
       state,
       pending: {
@@ -114,9 +113,8 @@ function consequenceFor(
   const remainder = subtractBaseQuantities(row.origQty, state.executedQty);
   const sellableRemainder = floorToStep(remainder, payload.filters.stepSize);
   const stepDust = subtractBaseQuantities(remainder, sellableRemainder);
-  const violations = Number(sellableRemainder) > 0
-    ? validateOrder(payload.filters, row.price, sellableRemainder)
-    : [];
+  const violations =
+    Number(sellableRemainder) > 0 ? validateOrder(payload.filters, row.price, sellableRemainder) : [];
   return {
     state,
     cycle: {
@@ -125,7 +123,8 @@ function consequenceFor(
       generation: row.generation,
       level: row.level,
       qty: state.executedQty,
-      buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
+      buyClientOrderId:
+        row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
       sellClientOrderId: row.clientOrderId,
       buyQuote,
       sellQuote,
@@ -134,18 +133,21 @@ function consequenceFor(
       unvalued: input.unvalued || row.feeUnvalued || buy?.feeUnvalued ? 1 : 0,
       closedAt: state.now ?? now,
     },
-    pending: Number(remainder) > 0 ? {
-      sourceClientOrderId: row.clientOrderId,
-      originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
-      symbol: row.symbol,
-      side: "SELL",
-      level: row.level,
-      generation: row.generation,
-      qty: violations.length === 0 ? sellableRemainder : "0",
-      dustQty: violations.length === 0 ? stepDust : remainder,
-      costBasisQuote: (unitNotional + unitFee) * Number(remainder),
-      createdAt: now,
-    } : undefined,
+    pending:
+      Number(remainder) > 0
+        ? {
+            sourceClientOrderId: row.clientOrderId,
+            originClientOrderId: row.pairClientOrderId ?? row.clientOrderId,
+            symbol: row.symbol,
+            side: "SELL",
+            level: row.level,
+            generation: row.generation,
+            qty: violations.length === 0 ? sellableRemainder : "0",
+            dustQty: violations.length === 0 ? stepDust : remainder,
+            costBasisQuote: (unitNotional + unitFee) * Number(remainder),
+            createdAt: now,
+          }
+        : undefined,
   };
 }
 
@@ -158,15 +160,21 @@ export async function runManualFeeGapResolution(
   if (deps.engineMayBeRunning()) {
     throw new Error("the engine may be running — stop it before resolving fee evidence");
   }
-  if (!Number.isFinite(input.feeQuote) || input.feeQuote < 0 ||
-      !Number.isFinite(input.feeBase) || input.feeBase < 0) {
+  if (
+    !Number.isFinite(input.feeQuote) ||
+    input.feeQuote < 0 ||
+    !Number.isFinite(input.feeBase) ||
+    input.feeBase < 0
+  ) {
     throw new Error("feeQuote and feeBase must be finite non-negative numbers");
   }
   const gap = deps.store.feeGaps().find((candidate) => candidate.dedupeKey === input.dedupeKey);
   if (!gap) throw new Error(`fee gap ${input.dedupeKey} does not exist`);
   if (gap.status === "RESOLVED") throw new Error(`fee gap ${input.dedupeKey} is already resolved`);
   deps.out(`${gap.severity.toUpperCase()} ${gap.kind}: ${gap.message}`);
-  deps.out(`resolution: feeQuote=${input.feeQuote}, feeBase=${input.feeBase}, unvalued=${input.unvalued ? 1 : 0}`);
+  deps.out(
+    `resolution: feeQuote=${input.feeQuote}, feeBase=${input.feeBase}, unvalued=${input.unvalued ? 1 : 0}`,
+  );
   const answer = (await deps.confirm(`type the exact gap key (${input.dedupeKey}) to confirm: `)).trim();
   if (answer !== input.dedupeKey) {
     deps.out("aborted — nothing was changed");
@@ -180,17 +188,20 @@ export async function runManualFeeGapResolution(
     unvalued: input.unvalued,
   };
   const payload = JSON.stringify(resolution);
-  const deferred = deps.store.deferredConsequences("PENDING").find((candidate) =>
-    (JSON.parse(candidate.gapKeys) as string[]).includes(input.dedupeKey));
+  const deferred = deps.store
+    .deferredConsequences("PENDING")
+    .find((candidate) => (JSON.parse(candidate.gapKeys) as string[]).includes(input.dedupeKey));
   if (!deferred) {
     deps.store.resolveFeeGap(input.dedupeKey, payload, now);
     deps.out(`resolved ${input.dedupeKey}`);
     return true;
   }
 
-  const otherOpen = (JSON.parse(deferred.gapKeys) as string[]).some((key) =>
-    key !== input.dedupeKey && deps.store.feeGaps().some((candidate) =>
-      candidate.dedupeKey === key && candidate.status === "OPEN"));
+  const otherOpen = (JSON.parse(deferred.gapKeys) as string[]).some(
+    (key) =>
+      key !== input.dedupeKey &&
+      deps.store.feeGaps().some((candidate) => candidate.dedupeKey === key && candidate.status === "OPEN"),
+  );
   if (otherOpen) {
     deps.store.resolveFeeGap(input.dedupeKey, payload, now);
     deps.out(`resolved ${input.dedupeKey}; deferred consequence ${deferred.id} still waits on other gaps`);
@@ -233,17 +244,20 @@ async function main(): Promise<void> {
     store = new GridStore(lock.databasePath);
     const prompt = createInterface({ input: process.stdin, output: process.stdout });
     rl = prompt;
-    await runManualFeeGapResolution({
-      store,
-      engineMayBeRunning: () => false,
-      confirm: (question) => prompt.question(question),
-      out: (line) => console.log(line),
-    }, {
-      dedupeKey,
-      feeQuote: numberArg(args, "--fee-quote"),
-      feeBase: numberArg(args, "--fee-base"),
-      unvalued: args.includes("--unvalued"),
-    });
+    await runManualFeeGapResolution(
+      {
+        store,
+        engineMayBeRunning: () => false,
+        confirm: (question) => prompt.question(question),
+        out: (line) => console.log(line),
+      },
+      {
+        dedupeKey,
+        feeQuote: numberArg(args, "--fee-quote"),
+        feeBase: numberArg(args, "--fee-base"),
+        unvalued: args.includes("--unvalued"),
+      },
+    );
   } finally {
     rl?.close();
     store?.close();

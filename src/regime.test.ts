@@ -73,7 +73,10 @@ test("Amendment 2026-09-27c: the readings agree with the decision they explain",
   const wild = Array.from({ length: 30 }, (_, i) => 60000 * (1 + (i % 2 === 0 ? 1 : -1) * 0.006));
   gate.seed(candlesFrom(wild, lastTime, 60000));
   const red = gate.evaluate(lastTime + 30 * MIN);
-  assert.ok(red.metrics!.volRatio! > red.metrics!.volRatioMax, "the ratio shown is the one that turned it red");
+  assert.ok(
+    red.metrics!.volRatio! > red.metrics!.volRatioMax,
+    "the ratio shown is the one that turned it red",
+  );
   assert.ok(red.reasons.some((r) => r.startsWith(`volatility ratio ${red.metrics!.volRatio!.toFixed(2)}`)));
 
   const fresh = new RegimeGate(CFG);

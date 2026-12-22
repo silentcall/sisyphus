@@ -541,7 +541,8 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
   if (path === "/api/market") {
     if (method !== "GET") return errorResponse(405, "method not allowed");
     if (deps.market === undefined || deps.config === undefined) return errorResponse(404, "not found");
-    const candles = deps.market()
+    const candles = deps
+      .market()
       .candles.slice(-MARKET_CANDLES)
       .map((c) => [c.openTime, c.close]);
     return json(200, { symbol: deps.config.symbol, candles });

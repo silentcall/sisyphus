@@ -273,7 +273,9 @@ test("capital preservation: the unrealized-loss brake values ledger-held base wi
   const snap = risk.unrealized(39000);
   assert.equal(snap.inventoryBase, 0.002);
   assert.equal(snap.unrepresentedBase, 0.002);
-  assert.ok(risk.evaluate({ nowMs: NOW, currentPrice: 39000 }).halts.some((halt) => /unrealized loss/.test(halt)));
+  assert.ok(
+    risk.evaluate({ nowMs: NOW, currentPrice: 39000 }).halts.some((halt) => /unrealized loss/.test(halt)),
+  );
   store.close();
 });
 

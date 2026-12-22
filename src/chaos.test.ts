@@ -59,22 +59,23 @@ function viewOf(data: ExchangeFile): ExchangeView {
       const order = Object.values(data.orders).find((candidate) => candidate.orderId === orderId);
       if (!order || !(Number(order.executedQty) > 0)) return [];
       const fee = Number(order.cummulativeQuoteQty) * 0.00075;
-      return [{
-        symbol: order.symbol,
-        orderId,
-        tradeId: orderId,
-        price: order.price,
-        qty: order.executedQty,
-        quoteQty: order.cummulativeQuoteQty,
-        commission: fee,
-        commissionAsset: "USDT",
-        time: 1,
-      }];
+      return [
+        {
+          symbol: order.symbol,
+          orderId,
+          tradeId: orderId,
+          price: order.price,
+          qty: order.executedQty,
+          quoteQty: order.cummulativeQuoteQty,
+          commission: fee,
+          commissionAsset: "USDT",
+          time: 1,
+        },
+      ];
     },
     accountBaseQty: async () => {
       const net = Object.values(data.orders).reduce(
-        (sum, order) =>
-          sum + (order.side === "BUY" ? 1 : -1) * Number(order.executedQty),
+        (sum, order) => sum + (order.side === "BUY" ? 1 : -1) * Number(order.executedQty),
         0,
       );
       return String(Math.max(0, net));

@@ -24,7 +24,11 @@ export interface BacktestWorkerInput {
 
 async function run(input: BacktestWorkerInput): Promise<void> {
   const symbol = String(input.baseRaw["symbol"]);
-  const rest = new BinanceRest({ apiKey: "", apiSecret: "", useTestnet: input.baseRaw["useTestnet"] === true });
+  const rest = new BinanceRest({
+    apiKey: "",
+    apiSecret: "",
+    useTestnet: input.baseRaw["useTestnet"] === true,
+  });
   const info = (await rest.exchangeInfo(symbol)) as { symbols?: unknown[] };
   const filters = parseSymbolFilters(info.symbols?.[0]);
   const runs = await runBacktest({

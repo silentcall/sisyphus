@@ -198,7 +198,10 @@ function isFiniteNumber(v: unknown): v is number {
  * Merge raw input over defaults, validate everything, and return a frozen config.
  * Throws ConfigError listing ALL problems at once (refuse to start on any).
  */
-export function buildConfig(raw: unknown, env: Record<string, string | undefined> = process.env): GridBotConfig {
+export function buildConfig(
+  raw: unknown,
+  env: Record<string, string | undefined> = process.env,
+): GridBotConfig {
   const errors: string[] = [];
 
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {

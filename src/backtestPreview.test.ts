@@ -22,7 +22,10 @@ test("24.2: a backtest request takes only grid fields and a bounded window", () 
   const bad = parseBacktestRequest({ symbol: "ETHUSDT", lowerBound: "1", days: BACKTEST_MAX_DAYS + 1 });
   assert.equal(bad.ok, false);
   if (!bad.ok) {
-    assert.ok(bad.errors.some((e) => /symbol cannot be backtested/.test(e)), "symbol is fixed");
+    assert.ok(
+      bad.errors.some((e) => /symbol cannot be backtested/.test(e)),
+      "symbol is fixed",
+    );
     assert.ok(bad.errors.some((e) => /lowerBound must be a number/.test(e)));
     assert.ok(bad.errors.some((e) => /days must be/.test(e)));
   }

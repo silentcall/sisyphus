@@ -30,7 +30,10 @@ function freshStore(): GridStore {
   return new GridStore(join(mkdtempSync(join(tmpdir(), "rotate-")), "t.db"));
 }
 
-function persistOrder(store: GridStore, row: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt" | "feeUnvalued">): void {
+function persistOrder(
+  store: GridStore,
+  row: Omit<OrderRow, "feeQuote" | "feeBase" | "createdAt" | "updatedAt" | "feeUnvalued">,
+): void {
   store.recordPendingNew({
     clientOrderId: row.clientOrderId,
     symbol: row.symbol,
@@ -209,9 +212,7 @@ test("rotation refuses a foreign open order before cancel-all", async () => {
 
   await assert.rejects(
     executeRotation(d, plan()),
-    (e: unknown) =>
-      e instanceof RotationStop &&
-      /unexplained.*g99_B_L2_looks-owned/i.test(e.message),
+    (e: unknown) => e instanceof RotationStop && /unexplained.*g99_B_L2_looks-owned/i.test(e.message),
   );
   assert.deepEqual(d.calls, [], "foreign orders are detected before any cancel or reconcile mutation");
   assert.equal(readRotation(store)?.state, "ENGINE_STOPPED");
@@ -228,10 +229,12 @@ test("an authorized live rotation disposal does not trip the foreign-order refus
     price: "35",
   });
   const d = fakeDeps(store, {
-    openOrdersForOwnership: async () => [ownershipOrder({
-      clientOrderId: "arbitrary-live-disposal-id",
-      side: "SELL",
-    })],
+    openOrdersForOwnership: async () => [
+      ownershipOrder({
+        clientOrderId: "arbitrary-live-disposal-id",
+        side: "SELL",
+      }),
+    ],
   });
 
   await executeRotation(d, plan());
@@ -257,10 +260,12 @@ test("regression: a reused clientOrderId from a settled local order is unexplain
     pairClientOrderId: "g1_S_L3_settled",
   });
   const d = fakeDeps(store, {
-    openOrdersForOwnership: async () => [ownershipOrder({
-      clientOrderId: "g1_B_L2_reusable",
-      orderId: 99,
-    })],
+    openOrdersForOwnership: async () => [
+      ownershipOrder({
+        clientOrderId: "g1_B_L2_reusable",
+        orderId: 99,
+      }),
+    ],
   });
 
   await assert.rejects(
@@ -800,7 +805,7 @@ test("maker disposal converts an unsellable sub-step remainder into tracked DUST
   store.close();
 });
 
-test("sub-step dust below 1e-6 is persisted as a parseable decimal, not \"1e-7\"", async () => {
+test('sub-step dust below 1e-6 is persisted as a parseable decimal, not "1e-7"', async () => {
   // A step this fine makes the sub-step remainder small enough that
   // String(number) switches to exponential notation — which toUnits rejects,
   // so the row would throw on every later read.

@@ -267,32 +267,36 @@ function claimStoppedExport(
 ): MigrationTransfer {
   const db = new Database(path, { fileMustExist: true });
   try {
-    return db.transaction(() => {
-      const meta = db
-        .prepare("SELECT key, value FROM meta WHERE key IN (?, ?)")
-        .all(TRANSFER_META, "enginePid") as { key: string; value: string }[];
-      const enginePid = meta.find((row) => row.key === "enginePid")?.value;
-      if (enginePid !== undefined) {
-        throw new Error(
-          `restore refused a live database copy carrying enginePid ${enginePid}; a stale heartbeat is not proof the old engine stopped`,
-        );
-      }
-      const current = parseTransfer(meta.find((row) => row.key === TRANSFER_META)?.value);
-      if (current?.state === "claimed" || current?.state === "restored") {
-        throw claimedSnapshotRefusal(current);
-      }
-      if (current === null || current.state !== "exported" || current.symbol !== symbol) {
-        throw new Error("restore requires a matching stopped export seal created by npm run migrate -- export");
-      }
-      const claimed: MigrationTransfer = {
-        ...current,
-        state: "claimed",
-        claimedBy,
-        claimedAt,
-      };
-      db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(JSON.stringify(claimed), TRANSFER_META);
-      return claimed;
-    }).immediate();
+    return db
+      .transaction(() => {
+        const meta = db
+          .prepare("SELECT key, value FROM meta WHERE key IN (?, ?)")
+          .all(TRANSFER_META, "enginePid") as { key: string; value: string }[];
+        const enginePid = meta.find((row) => row.key === "enginePid")?.value;
+        if (enginePid !== undefined) {
+          throw new Error(
+            `restore refused a live database copy carrying enginePid ${enginePid}; a stale heartbeat is not proof the old engine stopped`,
+          );
+        }
+        const current = parseTransfer(meta.find((row) => row.key === TRANSFER_META)?.value);
+        if (current?.state === "claimed" || current?.state === "restored") {
+          throw claimedSnapshotRefusal(current);
+        }
+        if (current === null || current.state !== "exported" || current.symbol !== symbol) {
+          throw new Error(
+            "restore requires a matching stopped export seal created by npm run migrate -- export",
+          );
+        }
+        const claimed: MigrationTransfer = {
+          ...current,
+          state: "claimed",
+          claimedBy,
+          claimedAt,
+        };
+        db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(JSON.stringify(claimed), TRANSFER_META);
+        return claimed;
+      })
+      .immediate();
   } finally {
     db.close();
   }
@@ -366,12 +370,7 @@ export async function runMigrationRestore(opts: MigrationRestoreOptions): Promis
       );
     }
     const claimTime = (opts.now ?? Date.now)();
-    const transfer = claimStoppedExport(
-      snapshotPath,
-      opts.symbol,
-      opts.claimantId ?? hostname(),
-      claimTime,
-    );
+    const transfer = claimStoppedExport(snapshotPath, opts.symbol, opts.claimantId ?? hostname(), claimTime);
     const assertNoLaterPlacement = async (): Promise<void> => {
       const later = (await opts.exchange.placementActivitySince(opts.symbol, transfer.exportedAt))
         .filter((activity) => activity.time > transfer.exportedAt)

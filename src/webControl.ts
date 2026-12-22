@@ -79,7 +79,9 @@ function savedButNotRunning(
   payload: Record<string, unknown>,
 ): string[] {
   if (!CONFIG_EDITABLE_KEYS.every((key) => running[key] !== undefined)) {
-    return ["the running settings could not be compared with the saved file, and the restart loads all of it"];
+    return [
+      "the running settings could not be compared with the saved file, and the restart loads all of it",
+    ];
   }
   const patched = CONFIG_EDITABLE_KEYS.filter((key) => Object.hasOwn(payload, key));
   const pending = pendingSavedChanges(
@@ -226,9 +228,17 @@ export function webConfigPayload(
 }
 
 /** Actions that require the server-side second confirmation (21.3a). */
-export type ControlAction = "config" | "apply" | "kill" | "stop" | "restart" | "rotate" | "screen" | "backtest";
+export type ControlAction =
+  "config" | "apply" | "kill" | "stop" | "restart" | "rotate" | "screen" | "backtest";
 
-export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = ["config", "apply", "kill", "stop", "restart", "rotate"];
+export const DESTRUCTIVE_ACTIONS: readonly ControlAction[] = [
+  "config",
+  "apply",
+  "kill",
+  "stop",
+  "restart",
+  "rotate",
+];
 
 /**
  * Screening is read-only against the market: it ranks the universe and records
@@ -254,7 +264,12 @@ export function chosenBounds(
   const lower = payload["lowerBound"];
   const upper = payload["upperBound"];
   if (lower === undefined && upper === undefined) return null;
-  if (typeof lower !== "number" || typeof upper !== "number" || !Number.isFinite(lower) || !Number.isFinite(upper)) {
+  if (
+    typeof lower !== "number" ||
+    typeof upper !== "number" ||
+    !Number.isFinite(lower) ||
+    !Number.isFinite(upper)
+  ) {
     return "invalid";
   }
   return { lowerBound: lower, upperBound: upper };
@@ -565,9 +580,10 @@ export interface ControlDeps {
    * the confirmation token. Absent = the old one-line summary. Pure read: it
    * never starts anything.
    */
-  previewRerange?: (bounds?: { lowerBound: number; upperBound: number }) =>
-    | { ok: true; summary: string[]; fingerprint: string }
-    | { ok: false; reason: string };
+  previewRerange?: (bounds?: {
+    lowerBound: number;
+    upperBound: number;
+  }) => { ok: true; summary: string[]; fingerprint: string } | { ok: false; reason: string };
   /**
    * 24.2: start a backtest of these grid settings in the BACKGROUND, on a
    * worker thread, and return immediately. Never awaited by the handler.
@@ -738,7 +754,8 @@ export async function runControlAction(
           autopilotEnabled: false,
         });
       } catch (e) {
-        if (e instanceof ConfigError) return { status: 400, body: { error: "invalid backtest", errors: [...e.errors] } };
+        if (e instanceof ConfigError)
+          return { status: 400, body: { error: "invalid backtest", errors: [...e.errors] } };
         throw e;
       }
       summary = ["backtest these grid settings on recent history (reads the market; places no orders)"];
@@ -755,7 +772,10 @@ export async function runControlAction(
         return { status: 400, body: { error: "give both the lowest and the highest price, as numbers" } };
       }
       if (chosen !== null && kind !== "rerange") {
-        return { status: 400, body: { error: "a rotation to another symbol takes the scan's range, not a chosen one" } };
+        return {
+          status: 400,
+          body: { error: "a rotation to another symbol takes the scan's range, not a chosen one" },
+        };
       }
       if (chosen !== null && deps.previewRerange === undefined) {
         // A chosen range is only ever validated through the preview.
@@ -791,7 +811,10 @@ export async function runControlAction(
     if (consumed === "config-changed") {
       if (action === "rotate") {
         deps.store.addEvent("web-control", "rerange confirmation refused: the plan changed", now);
-        return { status: 409, body: { error: "the plan changed since you were shown this; review it again" } };
+        return {
+          status: 409,
+          body: { error: "the plan changed since you were shown this; review it again" },
+        };
       }
       deps.store.addEvent("web-control", "config confirmation refused: on-disk config changed", now);
       return { status: 409, body: { error: "the config changed since you were shown this" } };
@@ -891,7 +914,8 @@ export async function runControlAction(
         return {
           status: 429,
           body: {
-            error: `screening ran ${Math.round(since / 60_000)} min ago; it walks the whole universe, ` +
+            error:
+              `screening ran ${Math.round(since / 60_000)} min ago; it walks the whole universe, ` +
               "so it is limited to once every 10 minutes",
             retryAfterSec,
           },
@@ -915,7 +939,8 @@ export async function runControlAction(
         return {
           status: 429,
           body: {
-            error: "a backtest ran moments ago; it fetches history from the exchange, so it is limited to once every 2 minutes",
+            error:
+              "a backtest ran moments ago; it fetches history from the exchange, so it is limited to once every 2 minutes",
             retryAfterSec: Math.ceil((BACKTEST_COOLDOWN_MS - since) / 1000),
           },
         };
@@ -933,7 +958,9 @@ export async function runControlAction(
       const to = kind === "rerange" ? deps.config.symbol : String(payload["toSymbol"]);
       const chosen = chosenBounds(payload);
       const result = deps.requestRotation(
-        chosen !== null && chosen !== "invalid" && kind === "rerange" ? { kind, toSymbol: to, ...chosen } : { kind, toSymbol: to },
+        chosen !== null && chosen !== "invalid" && kind === "rerange"
+          ? { kind, toSymbol: to, ...chosen }
+          : { kind, toSymbol: to },
       );
       if (!result.ok) {
         deps.store.addEvent("web-control", `${kind} refused: ${result.reason}`, now);

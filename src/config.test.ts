@@ -88,7 +88,10 @@ test("BUILD_SPEC 11.14 refuses Stage B autopilot on live and accumulates the err
       pauseBuysOnRangeExit: false,
     }),
   );
-  assert.ok(errs.some((e) => e.includes("11.14") && e.includes("live")), errs.join(" | "));
+  assert.ok(
+    errs.some((e) => e.includes("11.14") && e.includes("live")),
+    errs.join(" | "),
+  );
   assert.ok(
     errs.some((e) => e.includes("autopilotEnabled requires pauseBuysOnRangeExit")),
     "the live guard must accumulate alongside sibling config errors",
@@ -294,24 +297,39 @@ test("crash recovery: a config killed mid-rewrite is always complete and parseab
   }
 });
 
-
 test("2026-10-17: live requires Telegram; testnet and the shadow paper instance do not", () => {
   const base = { lowerBound: 50000, upperBound: 60000, telegramEnabled: false };
   assert.throws(
     () => buildConfig({ ...base, useTestnet: false }),
-    (e: unknown) => e instanceof ConfigError && e.errors.some((m) => m.includes("telegramEnabled cannot be false on live")),
+    (e: unknown) =>
+      e instanceof ConfigError && e.errors.some((m) => m.includes("telegramEnabled cannot be false on live")),
   );
   assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: true }), "testnet");
-  assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: false, shadowMode: true }), "shadow-live paper instance places no orders");
-  assert.doesNotThrow(() => buildConfig({ ...base, useTestnet: false, telegramEnabled: true }), "live with Telegram");
+  assert.doesNotThrow(
+    () => buildConfig({ ...base, useTestnet: false, shadowMode: true }),
+    "shadow-live paper instance places no orders",
+  );
+  assert.doesNotThrow(
+    () => buildConfig({ ...base, useTestnet: false, telegramEnabled: true }),
+    "live with Telegram",
+  );
 });
 
-
 test("2026-10-17: the live-Telegram rule is judged on the EFFECTIVE mode (paper and canary pins)", () => {
-  const raw = { lowerBound: 50000, upperBound: 60000, telegramEnabled: false, useTestnet: false, shadowMode: false };
+  const raw = {
+    lowerBound: 50000,
+    upperBound: 60000,
+    telegramEnabled: false,
+    useTestnet: false,
+    shadowMode: false,
+  };
   // The paper service's volume file may say live + no Telegram: the image pins it to shadow.
   assert.doesNotThrow(() => buildConfig(raw, { SISYPHUS_FORCE_SHADOW: "true" }));
   assert.doesNotThrow(() => buildConfig(raw, { SISYPHUS_FORCE_TESTNET: "true" }));
   assert.throws(() => buildConfig(raw, {}), ConfigError, "no pin: it really is live");
-  assert.throws(() => buildConfig(raw, { SISYPHUS_FORCE_SHADOW: "yes" }), ConfigError, "only the exact value pins");
+  assert.throws(
+    () => buildConfig(raw, { SISYPHUS_FORCE_SHADOW: "yes" }),
+    ConfigError,
+    "only the exact value pins",
+  );
 });

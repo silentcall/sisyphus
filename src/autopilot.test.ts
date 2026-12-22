@@ -349,7 +349,9 @@ test("review: a RERANGE the host refuses (range would not start) is logged and s
   await s.tick();
   assert.equal(rotations.length, 1, "asked once; the next scan decides afresh");
   assert.ok(
-    events.some((e) => e.includes("RERANGE refused before stopping anything: price 121 is outside the range")),
+    events.some((e) =>
+      e.includes("RERANGE refused before stopping anything: price 121 is outside the range"),
+    ),
     events.join("|"),
   );
   assert.match(s.statusLine() ?? "", /last: RERANGE refused/);

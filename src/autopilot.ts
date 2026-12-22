@@ -382,7 +382,9 @@ export class AutopilotScheduler {
         this.#d.onEvent("autopilot", `RERANGE refused before stopping anything: ${refused} (${snapshot})`);
         // A saved setting that cannot start will also block the next restart;
         // the operator should hear it, at most once per scan.
-        this.#d.alert(`AUTOPILOT: re-range of ${this.#d.config.symbol} refused, nothing was cancelled — ${refused}`);
+        this.#d.alert(
+          `AUTOPILOT: re-range of ${this.#d.config.symbol} refused, nothing was cancelled — ${refused}`,
+        );
       }
       return;
     }

@@ -717,7 +717,6 @@ test("the screening route does not exist on a server that cannot scan", async ()
   h.store.close();
 });
 
-
 // ---- 24.2: backtest from the Bot page ---------------------------------------
 
 test("24.2: a backtest starts in the background with the typed settings, and needs no confirmation", async () => {
@@ -750,14 +749,30 @@ test("24.2: a backtest request is validated by config.ts before any worker start
     },
   });
   // 60 grids in this range break the fee-aware spacing rule startup enforces.
-  const tight = await runControlAction(h.deps, { action: "backtest", payload: { numGrids: 60 }, sessionId: SESSION });
+  const tight = await runControlAction(h.deps, {
+    action: "backtest",
+    payload: { numGrids: 60 },
+    sessionId: SESSION,
+  });
   assert.equal(tight.status, 400);
   assert.match(JSON.stringify(tight.body["errors"]), /fee-aware spacing/);
-  const unknown = await runControlAction(h.deps, { action: "backtest", payload: { maxDailyLossQuote: 1e9 }, sessionId: SESSION });
+  const unknown = await runControlAction(h.deps, {
+    action: "backtest",
+    payload: { maxDailyLossQuote: 1e9 },
+    sessionId: SESSION,
+  });
   assert.equal(unknown.status, 400, "risk limits are not a backtest input");
-  const days = await runControlAction(h.deps, { action: "backtest", payload: { days: 365 }, sessionId: SESSION });
+  const days = await runControlAction(h.deps, {
+    action: "backtest",
+    payload: { days: 365 },
+    sessionId: SESSION,
+  });
   assert.equal(days.status, 400, "the replay window is capped");
-  const text = await runControlAction(h.deps, { action: "backtest", payload: { lowerBound: "8" }, sessionId: SESSION });
+  const text = await runControlAction(h.deps, {
+    action: "backtest",
+    payload: { lowerBound: "8" },
+    sessionId: SESSION,
+  });
   assert.equal(text.status, 400);
   assert.equal(started, 0, "no invalid request reached the worker");
   h.store.close();
@@ -773,7 +788,10 @@ test("24.2: backtests are cooled down, never stacked, and absent without a runne
       return { started: true };
     },
   });
-  assert.equal((await runControlAction(h.deps, { action: "backtest", payload: {}, sessionId: SESSION })).status, 202);
+  assert.equal(
+    (await runControlAction(h.deps, { action: "backtest", payload: {}, sessionId: SESSION })).status,
+    202,
+  );
   const again = await runControlAction(h.deps, { action: "backtest", payload: {}, sessionId: SESSION });
   assert.equal(again.status, 429, "cooldown protects the REST weight budget");
   resetBacktestCooldown();
@@ -783,20 +801,29 @@ test("24.2: backtests are cooled down, never stacked, and absent without a runne
 
   resetBacktestCooldown();
   const none = harness();
-  assert.equal((await runControlAction(none.deps, { action: "backtest", payload: {}, sessionId: SESSION })).status, 404);
+  assert.equal(
+    (await runControlAction(none.deps, { action: "backtest", payload: {}, sessionId: SESSION })).status,
+    404,
+  );
   none.store.close();
 });
-
 
 // ---- 24.3a: re-range with the plan shown first ---------------------------------
 
 test("24.3a: a re-range the engine would refuse is refused before any confirmation token exists", async () => {
   let handedOff = 0;
   const h = harness({
-    previewRerange: () => ({ ok: false, reason: "held coin costs 34.50, more than the 5 a re-range may leave unsold" }),
+    previewRerange: () => ({
+      ok: false,
+      reason: "held coin costs 34.50, more than the 5 a re-range may leave unsold",
+    }),
     requestRotation: () => ({ ok: true, handoff: () => (handedOff += 1) }),
   });
-  const r = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange" }, sessionId: SESSION });
+  const r = await runControlAction(h.deps, {
+    action: "rotate",
+    payload: { kind: "rerange" },
+    sessionId: SESSION,
+  });
   assert.equal(r.status, 400);
   assert.match(String(r.body["error"]), /34\.50/);
   assert.equal(r.body["confirmToken"], undefined, "no token is issued for a plan that cannot run");
@@ -812,11 +839,18 @@ test("24.3a: the confirmation shows the plan and is bound to it; a changed plan 
     previewRerange: () => ({
       ok: true,
       fingerprint,
-      summary: ["re-range LINKUSDT from 8 to 9, onto 8.1 to 9.1", "cancels all 7 resting orders now (5 buys, 2 sells)"],
+      summary: [
+        "re-range LINKUSDT from 8 to 9, onto 8.1 to 9.1",
+        "cancels all 7 resting orders now (5 buys, 2 sells)",
+      ],
     }),
     requestRotation: () => ({ ok: true, handoff: () => (handedOff += 1) }),
   });
-  const first = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange" }, sessionId: SESSION });
+  const first = await runControlAction(h.deps, {
+    action: "rotate",
+    payload: { kind: "rerange" },
+    sessionId: SESSION,
+  });
   assert.equal(first.status, 409);
   assert.deepEqual(first.body["summary"], [
     "re-range LINKUSDT from 8 to 9, onto 8.1 to 9.1",
@@ -836,7 +870,11 @@ test("24.3a: the confirmation shows the plan and is bound to it; a changed plan 
   assert.match(String(changed.body["error"]), /the plan changed since you were shown this/);
   assert.equal(handedOff, 0, "nothing ran on a plan the operator did not see");
 
-  const again = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange" }, sessionId: SESSION });
+  const again = await runControlAction(h.deps, {
+    action: "rotate",
+    payload: { kind: "rerange" },
+    sessionId: SESSION,
+  });
   const ok = await runControlAction(h.deps, {
     action: "rotate",
     payload: { kind: "rerange" },
@@ -849,7 +887,6 @@ test("24.3a: the confirmation shows the plan and is bound to it; a changed plan 
   h.store.close();
 });
 
-
 // ---- 24.3b: a chosen range on a running grid -----------------------------------
 
 test("24.3b: a chosen range must give both bounds as numbers, and only a re-range takes one", async () => {
@@ -860,7 +897,11 @@ test("24.3b: a chosen range must give both bounds as numbers, and only a re-rang
   assert.equal(chosenBounds({ lowerBound: Number.NaN, upperBound: 9 }), "invalid");
 
   const h = harness({ previewRerange: () => ({ ok: true, summary: ["x"], fingerprint: "f" }) });
-  const one = await runControlAction(h.deps, { action: "rotate", payload: { kind: "rerange", lowerBound: 8 }, sessionId: SESSION });
+  const one = await runControlAction(h.deps, {
+    action: "rotate",
+    payload: { kind: "rerange", lowerBound: 8 },
+    sessionId: SESSION,
+  });
   assert.equal(one.status, 400);
   const toOther = await runControlAction(h.deps, {
     action: "rotate",
@@ -887,7 +928,11 @@ test("24.3b: the chosen bounds reach the preview and, once confirmed, the rotati
   const h = harness({
     previewRerange: (bounds) => {
       seen.push(bounds);
-      return { ok: true, summary: ["plan"], fingerprint: `${bounds?.lowerBound}|${bounds?.upperBound}|chosen` };
+      return {
+        ok: true,
+        summary: ["plan"],
+        fingerprint: `${bounds?.lowerBound}|${bounds?.upperBound}|chosen`,
+      };
     },
     requestRotation: (req) => {
       requests.push(req);
@@ -908,16 +953,31 @@ test("24.3b: a chosen range is refused by startup's own rules and by the live-pr
   const inverted = chosenRangeErrors(BASE_RAW, { lowerBound: 9, upperBound: 8 }, 8.3);
   assert.ok(inverted.length > 0, "bound order is startup's rule");
   const tight = chosenRangeErrors(BASE_RAW, { lowerBound: 8.29, upperBound: 8.31 }, 8.3);
-  assert.ok(tight.some((e) => /fee-aware spacing/.test(e)), "spacing is startup's rule");
+  assert.ok(
+    tight.some((e) => /fee-aware spacing/.test(e)),
+    "spacing is startup's rule",
+  );
   const outside = chosenRangeErrors(BASE_RAW, { lowerBound: 8.25, upperBound: 8.9 }, 8.3);
-  assert.ok(outside.some((e) => /not inside/.test(e)), "the price must sit a step inside, or the restart would refuse");
+  assert.ok(
+    outside.some((e) => /not inside/.test(e)),
+    "the price must sit a step inside, or the restart would refuse",
+  );
   const noPrice = chosenRangeErrors(BASE_RAW, { lowerBound: 8.0, upperBound: 8.6 }, 0);
-  assert.deepEqual(noPrice, ["there is no live price yet to check the range against"], "no price is a refusal, not a pass");
+  assert.deepEqual(
+    noPrice,
+    ["there is no live price yet to check the range against"],
+    "no price is a refusal, not a pass",
+  );
 });
 
 test("24.3b: a chosen-range plan uses the operator's bounds and never reads the scan", () => {
   let scanned = 0;
-  const store = { latestScanRows: () => { scanned += 1; return []; } };
+  const store = {
+    latestScanRows: () => {
+      scanned += 1;
+      return [];
+    },
+  };
   const plan = manualRotationPlan(
     { kind: "rerange", toSymbol: "LINKUSDT", lowerBound: 8.1, upperBound: 8.9 },
     store as never,
@@ -936,11 +996,21 @@ test("24.3b: a chosen-range plan uses the operator's bounds and never reads the 
 
 test("24.3c: apply confirms first, states the restart, writes atomically, then restarts after the response", async () => {
   const h = harness();
-  const first = await runControlAction(h.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  const first = await runControlAction(h.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 11 },
+    sessionId: SESSION,
+  });
   assert.equal(first.status, 409, "destructive: a token first, never the action");
   const summary = first.body["summary"] as string[];
-  assert.ok(summary.some((l) => /quotePerOrder: 12 -> 11/.test(l)), "the change is listed");
-  assert.ok(summary.some((l) => /restarts the engine now/.test(l)), "the restart is stated");
+  assert.ok(
+    summary.some((l) => /quotePerOrder: 12 -> 11/.test(l)),
+    "the change is listed",
+  );
+  assert.ok(
+    summary.some((l) => /restarts the engine now/.test(l)),
+    "the restart is stated",
+  );
   assert.equal(h.written.length, 0);
   assert.equal(h.restarted.length, 0);
 
@@ -961,42 +1031,78 @@ test("24.3c: apply confirms first, states the restart, writes atomically, then r
 
 test("24.3c: apply keeps every config guard — invalid, no-op, mid-transition and resting-sell geometry", async () => {
   const bad = harness();
-  const invalid = await runControlAction(bad.deps, { action: "apply", payload: { quotePerOrder: 500 }, sessionId: SESSION });
+  const invalid = await runControlAction(bad.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 500 },
+    sessionId: SESSION,
+  });
   assert.equal(invalid.status, 400);
-  const noop = await runControlAction(bad.deps, { action: "apply", payload: { quotePerOrder: 12 }, sessionId: SESSION });
+  const noop = await runControlAction(bad.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 12 },
+    sessionId: SESSION,
+  });
   assert.equal(noop.status, 400);
   assert.equal(bad.deps.confirms.size, 0);
   bad.store.close();
 
   const busy = harness({ phase: () => "halting" });
-  const r = await runControlAction(busy.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  const r = await runControlAction(busy.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 11 },
+    sessionId: SESSION,
+  });
   assert.equal(r.status, 409);
   assert.equal(busy.restarted.length, 0);
   busy.store.close();
 
   const store = freshStore();
-  store.recordPendingNew({ clientOrderId: "g1_S_L3_x", symbol: "LINKUSDT", side: "SELL", generation: 1, level: 3, price: "8.40", origQty: "1" });
+  store.recordPendingNew({
+    clientOrderId: "g1_S_L3_x",
+    symbol: "LINKUSDT",
+    side: "SELL",
+    generation: 1,
+    level: 3,
+    price: "8.40",
+    origQty: "1",
+  });
   const resting = harness({ store });
-  const geo = await runControlAction(resting.deps, { action: "apply", payload: { upperBound: 8.8 }, sessionId: SESSION });
+  const geo = await runControlAction(resting.deps, {
+    action: "apply",
+    payload: { upperBound: 8.8 },
+    sessionId: SESSION,
+  });
   assert.equal(geo.status, 400);
-  assert.match(JSON.stringify(geo.body["errors"]), /cannot be staged while any sell orders are still resting/);
+  assert.match(
+    JSON.stringify(geo.body["errors"]),
+    /cannot be staged while any sell orders are still resting/,
+  );
   assert.equal(resting.written.length, 0);
   store.close();
 });
-
 
 // ---- batch review 2026-09-17: what a restart ALSO does ------------------------
 
 test("review: Save and restart states that a halted engine resumes trading, as Restart does", async () => {
   const h = harness();
-  const first = await runControlAction(h.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
-  assert.ok((first.body["summary"] as string[]).includes("if the engine is halted, restarting resumes trading"));
+  const first = await runControlAction(h.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 11 },
+    sessionId: SESSION,
+  });
+  assert.ok(
+    (first.body["summary"] as string[]).includes("if the engine is halted, restarting resumes trading"),
+  );
   h.store.close();
 });
 
 test("review: saved-but-not-running settings are listed, the range excluded; an unreadable save says so", () => {
   const running = buildConfig({ ...BASE_RAW });
-  const staged = { state: "known" as const, capturedAtMs: 1, config: buildConfig({ ...BASE_RAW, numGrids: 8, upperBound: 8.7 }) };
+  const staged = {
+    state: "known" as const,
+    capturedAtMs: 1,
+    config: buildConfig({ ...BASE_RAW, numGrids: 8, upperBound: 8.7 }),
+  };
   assert.deepEqual(pendingSavedChanges(running, staged, ["lowerBound", "upperBound"]), ["numGrids 10 -> 8"]);
   assert.deepEqual(pendingSavedChanges(running, staged), ["upperBound 8.673 -> 8.7", "numGrids 10 -> 8"]);
   assert.deepEqual(pendingSavedChanges(running, { state: "known", capturedAtMs: 1, config: running }), []);
@@ -1011,21 +1117,38 @@ test("review: Save and restart lists saved-but-not-running settings the patch do
     config: running,
     readRawConfig: () => ({ ...BASE_RAW, numGrids: 8, upperBound: 8.7, quotePerOrder: 13 }),
   });
-  const first = await runControlAction(h.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  const first = await runControlAction(h.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 11 },
+    sessionId: SESSION,
+  });
   assert.equal(first.status, 409);
   const summary = first.body["summary"] as string[];
-  assert.ok(summary.some((l) => /quotePerOrder: 13 -> 11/.test(l)), "the patch itself is listed");
+  assert.ok(
+    summary.some((l) => /quotePerOrder: 13 -> 11/.test(l)),
+    "the patch itself is listed",
+  );
   const also = summary.filter((l) => l.startsWith("also takes effect"));
-  assert.deepEqual(also, ["also takes effect, because it is saved but not running yet: upperBound 8.673 -> 8.7, numGrids 10 -> 8"]);
+  assert.deepEqual(also, [
+    "also takes effect, because it is saved but not running yet: upperBound 8.673 -> 8.7, numGrids 10 -> 8",
+  ]);
   h.store.close();
 
   const blind = harness();
-  const r = await runControlAction(blind.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  const r = await runControlAction(blind.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 11 },
+    sessionId: SESSION,
+  });
   assert.ok((r.body["summary"] as string[]).some((l) => /could not be compared with the saved file/.test(l)));
   blind.store.close();
 
   const inSync = harness({ config: running });
-  const s = await runControlAction(inSync.deps, { action: "apply", payload: { quotePerOrder: 11 }, sessionId: SESSION });
+  const s = await runControlAction(inSync.deps, {
+    action: "apply",
+    payload: { quotePerOrder: 11 },
+    sessionId: SESSION,
+  });
   assert.ok(!(s.body["summary"] as string[]).some((l) => /also takes effect|could not be compared/.test(l)));
   inSync.store.close();
 });

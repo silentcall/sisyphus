@@ -133,7 +133,10 @@ export function startupRangeDecision(
   gridUnchanged: boolean,
 ): StartupRangeDecision {
   if (!(Number.isFinite(price) && price > 0)) {
-    return { kind: "refuse", message: `no usable price at startup (mid ${price}) — the order book may be empty` };
+    return {
+      kind: "refuse",
+      message: `no usable price at startup (mid ${price}) — the order book may be empty`,
+    };
   }
   const margin = rangeMarginViolation(config, price);
   if (margin === null) return { kind: "start" };
@@ -144,7 +147,10 @@ export function startupRangeDecision(
   // never cancel. Review 2026-09-29: geometry only. A risk limit or order size
   // saved with Save and restart while out of range must not strand the grid.
   if (!gridUnchanged) {
-    return { kind: "refuse", message: `${margin} (the grid's range changed since it was built, so it is judged as a new grid)` };
+    return {
+      kind: "refuse",
+      message: `${margin} (the grid's range changed since it was built, so it is judged as a new grid)`,
+    };
   }
   if (lastClosedClose === null || !(Number.isFinite(lastClosedClose) && lastClosedClose > 0)) {
     return { kind: "refuse", message: `${margin} (and no closed candle to judge the existing grid by)` };
@@ -179,7 +185,11 @@ export function lastClosedCandleClose(candles: readonly Candle[], nowMs: number)
  * The range rule is not evaluated here (no candle is passed): startup step 4
  * owns the range, and judges an existing grid on a closed candle.
  */
-export function startupRiskHalt(risk: Pick<RiskMonitor, "evaluate">, nowMs: number, price: number): string | null {
+export function startupRiskHalt(
+  risk: Pick<RiskMonitor, "evaluate">,
+  nowMs: number,
+  price: number,
+): string | null {
   const { halts } = risk.evaluate({ nowMs, currentPrice: price });
   return halts.length > 0 ? halts.join("; ") : null;
 }
@@ -218,7 +228,9 @@ export async function verifyAlertChannel(
 
 /** Review 2026-09-29: the fields that define the grid itself. */
 export const GRID_GEOMETRY_META = "gridGeometry";
-export function gridGeometryKey(config: Pick<GridBotConfig, "symbol" | "lowerBound" | "upperBound" | "numGrids">): string {
+export function gridGeometryKey(
+  config: Pick<GridBotConfig, "symbol" | "lowerBound" | "upperBound" | "numGrids">,
+): string {
   return JSON.stringify([config.symbol, config.lowerBound, config.upperBound, config.numGrids]);
 }
 
@@ -945,11 +957,17 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   let alertBlind = false;
   let engineForAlertRecheck: Engine | null = null;
   // Before anything can trade: a dead alarm channel is a refusal on live.
-  const alertStatus = await verifyAlertChannel(alerts, `[${mode} ${config.symbol}] starting — alert channel check`, {
-    requireDelivery: !config.useTestnet && !config.shadowMode,
-  });
+  const alertStatus = await verifyAlertChannel(
+    alerts,
+    `[${mode} ${config.symbol}] starting — alert channel check`,
+    {
+      requireDelivery: !config.useTestnet && !config.shadowMode,
+    },
+  );
   if (alertStatus === "rejected") {
-    log("WARNING: Telegram rejected the startup alert (bad token or chat) — halts will not reach you until that is fixed");
+    log(
+      "WARNING: Telegram rejected the startup alert (bad token or chat) — halts will not reach you until that is fixed",
+    );
   } else if (alertStatus === "unreachable") {
     const live = !config.useTestnet && !config.shadowMode;
     log(
@@ -1176,7 +1194,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     staleDataHaltSec: config.staleDataHaltSec,
     onCandleClose: (c) => {
       recentCandles.push(c);
-      if (recentCandles.length > MARKET_CANDLES) recentCandles.splice(0, recentCandles.length - MARKET_CANDLES);
+      if (recentCandles.length > MARKET_CANDLES)
+        recentCandles.splice(0, recentCandles.length - MARKET_CANDLES);
       dailyLedger.onCandle(c); // 23.3: observed candles feed the bot's own daily ledger
       void engine.onCandleClose(c);
     },
@@ -1609,7 +1628,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       overrides: Extract<BacktestState, { state: "running" }>["overrides"],
       days: number,
     ): { started: boolean; reason?: string } => {
-      if (backtestSnapshot.current.state === "running") return { started: false, reason: "a backtest is already running" };
+      if (backtestSnapshot.current.state === "running")
+        return { started: false, reason: "a backtest is already running" };
       const startedAtMs = Date.now();
       backtestSnapshot.current = { state: "running", startedAtMs, days, overrides };
       let settled = false;
@@ -1651,12 +1671,26 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
             finish({ state: "done", startedAtMs, finishedAtMs, days, overrides, summary: m.summary });
             note(`backtest finished: ${m.summary.cycles} cycle(s) over ${m.summary.days}d`);
           } else {
-            finish({ state: "failed", startedAtMs, finishedAtMs, days, overrides, error: m.error ?? "unknown error" });
+            finish({
+              state: "failed",
+              startedAtMs,
+              finishedAtMs,
+              days,
+              overrides,
+              error: m.error ?? "unknown error",
+            });
             note(`backtest failed: ${m.error ?? "unknown error"}`);
           }
         });
         worker.on("error", (e) => {
-          finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: e.message });
+          finish({
+            state: "failed",
+            startedAtMs,
+            finishedAtMs: Date.now(),
+            days,
+            overrides,
+            error: e.message,
+          });
           note(`backtest failed: ${e.message}`);
         });
         worker.on("exit", (code) => {
@@ -1670,13 +1704,27 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
               error: `worker exited with code ${code}`,
             });
           } else {
-            finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: "worker exited without a result" });
+            finish({
+              state: "failed",
+              startedAtMs,
+              finishedAtMs: Date.now(),
+              days,
+              overrides,
+              error: "worker exited without a result",
+            });
           }
         });
       } catch (e) {
         // The worker never started: say so, so the control action answers an
         // error instead of 202 and does not start the retry cooldown.
-        finish({ state: "failed", startedAtMs, finishedAtMs: Date.now(), days, overrides, error: (e as Error).message });
+        finish({
+          state: "failed",
+          startedAtMs,
+          finishedAtMs: Date.now(),
+          days,
+          overrides,
+          error: (e as Error).message,
+        });
         return { started: false, reason: `the backtest could not start: ${(e as Error).message}` };
       }
       return { started: true };
@@ -1762,7 +1810,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
             }
             return lines;
           };
-          if (transitions.phase !== "running") return { ok: false, reason: "a transition is already in flight" };
+          if (transitions.phase !== "running")
+            return { ok: false, reason: "a transition is already in flight" };
           const cost = risk.unrealized(0).costQuote;
           const cap = config.maxRotateInventoryQuote;
           if (rotationInventoryRefusal(cost, cap) !== null) {
@@ -1778,7 +1827,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           try {
             raw = readRawConfig();
           } catch {
-            return { ok: false, reason: "the saved config could not be read, and a re-range restarts from it" };
+            return {
+              ok: false,
+              reason: "the saved config could not be read, and a re-range restarts from it",
+            };
           }
           if (bounds !== undefined) {
             const errors = chosenRangeErrors(raw, bounds, (lastBid + lastAsk) / 2);
@@ -1799,7 +1851,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
             // and leave the supervisor retrying a config that never starts.
             const errors = chosenRangeErrors(raw, plan, (lastBid + lastAsk) / 2);
             if (errors.length > 0) {
-              return { ok: false, reason: `the latest scan's range would not start now: ${errors.join("; ")}` };
+              return {
+                ok: false,
+                reason: `the latest scan's range would not start now: ${errors.join("; ")}`,
+              };
             }
           }
           const open = store.openOrders().filter((o) => o.symbol === config.symbol);

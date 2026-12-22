@@ -262,7 +262,11 @@ test("repeated failures lock the IP out and alert the operator", async () => {
   const r = await a.login(TOKEN, "203.0.113.7");
   assert.equal(r.ok, false);
   assert.equal(r.ok === false && r.reason, "locked");
-  assert.equal(store.eventsByKind("web-auth", 100).length, rowsAtOnset.length, "lockout requests write no rows");
+  assert.equal(
+    store.eventsByKind("web-auth", 100).length,
+    rowsAtOnset.length,
+    "lockout requests write no rows",
+  );
 });
 
 test("a lockout is announced again only after it expires and retriggers", async () => {
@@ -329,7 +333,10 @@ test("a session IP change alerts once, records it, updates the DB, and still aut
   assert.equal(moved?.ip, "198.51.100.9", "the emergency request is allowed through");
   assert.equal(store.webSessions()[0]!.ip, "198.51.100.9");
   assert.match(sent[1]!, /session IP changed from 203\.0\.113\.7 to 198\.51\.100\.9/);
-  assert.match(store.recentEvents(1)[0]!.message, /session IP changed from 203\.0\.113\.7 to 198\.51\.100\.9/);
+  assert.match(
+    store.recentEvents(1)[0]!.message,
+    /session IP changed from 203\.0\.113\.7 to 198\.51\.100\.9/,
+  );
 
   assert.ok(a.authenticate(cookie, "198.51.100.9"));
   assert.equal(sent.length, 2, "the settled address must not flood Telegram");

@@ -1262,7 +1262,6 @@ test("23.7: /api/performance serves only the prebuilt snapshot, behind the gate"
   }
 });
 
-
 // ---- 24.1: orders and cycles -------------------------------------------------
 
 test("24.1: /api/orders and /api/cycles are behind the session gate", async () => {
@@ -1368,7 +1367,11 @@ test("24.1: /api/cycles is scoped like the performance snapshot, newest first, c
     ]);
     assert.equal(body["cap"], MAX_CYCLES_PER_RESPONSE);
     const one = responseJson(await handleRequest(d, directGet("/api/cycles?limit=1", cookie)));
-    assert.deepEqual(one["cycles"].map((c: { closedAt: number }) => c.closedAt), [20], "limit keeps the newest");
+    assert.deepEqual(
+      one["cycles"].map((c: { closedAt: number }) => c.closedAt),
+      [20],
+      "limit keeps the newest",
+    );
     const huge = await handleRequest(d, directGet("/api/cycles?limit=99999", cookie));
     assert.equal(huge.status, 200);
   } finally {
@@ -1387,7 +1390,6 @@ test("24.1: orders and cycles answer 404 when the server has no running config",
   }
 });
 
-
 // ---- 24.2: backtest read endpoint and control body contract -----------------
 
 test("24.2: /api/backtest serves the job state by allow-list and never starts one", async () => {
@@ -1395,7 +1397,9 @@ test("24.2: /api/backtest serves the job state by allow-list and never starts on
   const d = deps({ backtestSnapshot: snapshot });
   try {
     const cookie = await directCookie(d);
-    assert.deepEqual(responseJson(await handleRequest(d, directGet("/api/backtest", cookie))), { state: "idle" });
+    assert.deepEqual(responseJson(await handleRequest(d, directGet("/api/backtest", cookie))), {
+      state: "idle",
+    });
     snapshot.current = {
       state: "done",
       startedAtMs: 1,
@@ -1483,7 +1487,10 @@ test("Amendment 2026-09-27c: /api/market serves the in-memory candle ring, allow
     assert.deepEqual(Object.keys(body).sort(), ["candles", "symbol"]);
     assert.equal(body["symbol"], configFixture().symbol);
     assert.equal(body["candles"].length, MARKET_CANDLES, "six hours at most");
-    assert.deepEqual(body["candles"][MARKET_CANDLES - 1], [(MARKET_CANDLES + 39) * 60_000, 8 + (MARKET_CANDLES + 39) / 1000]);
+    assert.deepEqual(body["candles"][MARKET_CANDLES - 1], [
+      (MARKET_CANDLES + 39) * 60_000,
+      8 + (MARKET_CANDLES + 39) / 1000,
+    ]);
     assert.ok(!String(res.body).includes("never leaves"), "only openTime and close leave");
   } finally {
     d.store.close();

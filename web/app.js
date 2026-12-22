@@ -211,7 +211,8 @@ function renderLadder(status) {
     rung.appendChild(buyside);
     rung.appendChild(sellside);
     // 2026-09-29: the coin amount with its money value, "0.00014 BTC ($11.90)".
-    const size = level.qty === null || level.qty === undefined ? "" : amountText(level.qty, level.price, status.symbol);
+    const size =
+      level.qty === null || level.qty === undefined ? "" : amountText(level.qty, level.price, status.symbol);
     rung.appendChild(el("span", "rung-size", side === null ? "" : pending ? "…" : size));
     rungs.appendChild(rung);
   }
@@ -437,20 +438,36 @@ function renderMarket(status) {
   clear(host);
   const mid = (Number(status?.bid) + Number(status?.ask)) / 2;
   const geo = lastMarket
-    ? marketChartGeometry(lastMarket.candles, status?.levels, status?.lowerBound, status?.upperBound, mid, MARKET_W, MARKET_H, 14)
+    ? marketChartGeometry(
+        lastMarket.candles,
+        status?.levels,
+        status?.lowerBound,
+        status?.upperBound,
+        mid,
+        MARKET_W,
+        MARKET_H,
+        14,
+      )
     : null;
   if (geo === null) {
     $("market-meta").textContent = "";
     $("market-summary").textContent = "Waiting for the first price history.";
   } else {
-    const canvas = svg("svg", { viewBox: `0 0 ${MARKET_W} ${MARKET_H}`, preserveAspectRatio: "none" }, "chart-svg");
+    const canvas = svg(
+      "svg",
+      { viewBox: `0 0 ${MARKET_W} ${MARKET_H}`, preserveAspectRatio: "none" },
+      "chart-svg",
+    );
     if (geo.lowerY !== null && geo.upperY !== null) {
       const top = Math.min(Number(geo.upperY), Number(geo.lowerY));
       const height = Math.abs(Number(geo.lowerY) - Number(geo.upperY));
-      canvas.appendChild(svg("rect", { x: 0, y: top.toFixed(1), width: MARKET_W, height: height.toFixed(1) }, "chart-range"));
+      canvas.appendChild(
+        svg("rect", { x: 0, y: top.toFixed(1), width: MARKET_W, height: height.toFixed(1) }, "chart-range"),
+      );
     }
     for (const level of geo.levels) {
-      const side = level.side === "BUY" ? "chart-level-buy" : level.side === "SELL" ? "chart-level-sell" : "chart-level";
+      const side =
+        level.side === "BUY" ? "chart-level-buy" : level.side === "SELL" ? "chart-level-sell" : "chart-level";
       canvas.appendChild(svg("line", { x1: 0, x2: MARKET_W, y1: level.y, y2: level.y }, side));
     }
     canvas.appendChild(svg("path", { d: geo.path }, "chart-price"));
@@ -467,7 +484,8 @@ function renderMarket(status) {
       tag.style.top = `${((Number(level.y) / MARKET_H) * 100).toFixed(2)}%`;
       host.appendChild(tag);
     }
-    const hours = geo.fromMs !== null && geo.toMs !== null ? Math.round((geo.toMs - geo.fromMs) / 3_600_000) : 0;
+    const hours =
+      geo.fromMs !== null && geo.toMs !== null ? Math.round((geo.toMs - geo.fromMs) / 3_600_000) : 0;
     $("market-meta").textContent = `last ${hours} h, one-minute closes`;
     const buys = geo.levels.filter((l) => l.side === "BUY").length;
     const sells = geo.levels.filter((l) => l.side === "SELL").length;
@@ -565,7 +583,9 @@ function renderFills(status) {
     const row = el("li", `row row-${fill.side === "BUY" ? "buy" : "sell"}`);
     row.appendChild(el("span", "row-time", clock(fill.ts)));
     row.appendChild(el("span", "row-side", fill.side));
-    row.appendChild(el("span", "row-body", `${amountText(fill.qty, fill.avgPrice, status.symbol)} at ${fill.avgPrice}`));
+    row.appendChild(
+      el("span", "row-body", `${amountText(fill.qty, fill.avgPrice, status.symbol)} at ${fill.avgPrice}`),
+    );
     if (fill.partial) row.appendChild(el("span", "row-flag", "partial"));
     list.appendChild(row);
   }
@@ -606,7 +626,9 @@ function renderOrders(payload, status) {
     const v = orderView(order, mid, now, payload?.currentGeneration ?? null);
     const row = el("li", `row row-order row-${v.side === "BUY" ? "buy" : "sell"}`);
     row.appendChild(el("span", "row-side", v.side === "BUY" ? "Buy" : "Sell"));
-    row.appendChild(el("span", "row-body", `${amountText(v.size, v.price, status?.symbol)} at ${v.price}, ${v.level}`));
+    row.appendChild(
+      el("span", "row-body", `${amountText(v.size, v.price, status?.symbol)} at ${v.price}, ${v.level}`),
+    );
     row.appendChild(el("span", "row-meta", `${v.distance} from price, placed ${v.age}`));
     if (v.partial) row.appendChild(el("span", "row-flag", "partly filled"));
     list.appendChild(row);
@@ -627,9 +649,15 @@ function renderCycles(payload) {
     // Review 2026-10-16: the result reads in the same money as the costs beside
     // it. A bare "+0.0741" next to "sold for $11.84" named no currency at all,
     // and on a coin-quoted pair it named the wrong one by implication.
-    const signed = Number.isFinite(net) ? `${net >= 0 ? "+" : "\u2212"}${moneyText(Math.abs(net), sym)}` : "\u2014";
+    const signed = Number.isFinite(net)
+      ? `${net >= 0 ? "+" : "\u2212"}${moneyText(Math.abs(net), sym)}`
+      : "\u2014";
     const coin = amountText(c.qty, null, sym);
-    const body = el("span", "row-body", `${coin} bought for ${moneyText(c.buyQuote, sym)}, sold for ${moneyText(c.sellQuote, sym)}`);
+    const body = el(
+      "span",
+      "row-body",
+      `${coin} bought for ${moneyText(c.buyQuote, sym)}, sold for ${moneyText(c.sellQuote, sym)}`,
+    );
     row.appendChild(body);
     const result = el(
       "span",
@@ -648,7 +676,12 @@ function renderHealth() {
   if (!list || !lastStatus) return;
   clear(list);
   const age = lastBeatAt > 0 ? Date.now() - lastBeatAt : NaN;
-  for (const item of healthItems(lastStatus, age, POLL_MS, credentialAlarms(lastCredentials, lastStatus.mode))) {
+  for (const item of healthItems(
+    lastStatus,
+    age,
+    POLL_MS,
+    credentialAlarms(lastCredentials, lastStatus.mode),
+  )) {
     const chip = el("li", `health-item health-${item.tone}`);
     chip.appendChild(el("span", "health-label", item.label));
     chip.appendChild(el("span", "health-value", item.value));
@@ -1081,7 +1114,8 @@ function applyRangeGate() {
   const lower = Number((form.elements["lowerBound"]?.value ?? "").trim());
   const upper = Number((form.elements["upperBound"]?.value ?? "").trim());
   const typed = Number.isFinite(lower) && Number.isFinite(upper) && lower > 0 && upper > lower;
-  const differs = typed && runningRange !== null && (lower !== runningRange.lower || upper !== runningRange.upper);
+  const differs =
+    typed && runningRange !== null && (lower !== runningRange.lower || upper !== runningRange.upper);
   button.disabled = !lastSettled || !differs;
   // Only the range moves this way; say so when other boxes were changed too.
   const others = ["numGrids", "quotePerOrder", "totalQuoteCapital"].some(
@@ -1109,9 +1143,15 @@ function applyRangeGate() {
       `Saved changes that are not running yet also take effect when this range is applied: ${pendingOtherSaved.join(", ")}.`,
     );
   } else if (differs && others) {
-    notice(note, "Apply this range now moves only the range. Grids, amount per order and budget still need Save and Restart.");
+    notice(
+      note,
+      "Apply this range now moves only the range. Grids, amount per order and budget still need Save and Restart.",
+    );
   } else if (differs) {
-    notice(note, "Apply this range now cancels the resting orders first, so it works even while sells are resting.");
+    notice(
+      note,
+      "Apply this range now cancels the resting orders first, so it works even while sells are resting.",
+    );
   } else {
     notice(note, null);
   }
@@ -1167,7 +1207,8 @@ function renderConfig(payload) {
     if (entry.key === "minSpacingFeeMultiple" && typeof entry.running === "number") {
       previewSpacingMultiple = entry.running;
     }
-    if (entry.key === "minStepAbsPct" && typeof entry.running === "number") previewMinStepAbsPct = entry.running;
+    if (entry.key === "minStepAbsPct" && typeof entry.running === "number")
+      previewMinStepAbsPct = entry.running;
     if (entry.access === "editable" && Object.hasOwn(CONFIG_STATE_IDS, entry.key)) {
       const input = form.elements[entry.key];
       const hasStaged = Object.hasOwn(entry, "staged");
@@ -1197,9 +1238,9 @@ function renderConfig(payload) {
   }
   // The server's reason a grid change cannot be saved right now. It is the
   // most important sentence in the panel when present, so it is a warning.
-  pendingOtherSaved = (Array.isArray(payload.staged?.differentKeys) ? payload.staged.differentKeys : []).filter(
-    (key) => key !== "lowerBound" && key !== "upperBound" && Object.hasOwn(CONFIG_STATE_IDS, key),
-  );
+  pendingOtherSaved = (
+    Array.isArray(payload.staged?.differentKeys) ? payload.staged.differentKeys : []
+  ).filter((key) => key !== "lowerBound" && key !== "upperBound" && Object.hasOwn(CONFIG_STATE_IDS, key));
   geometryRefusal = payload.geometry?.refusal ? payload.geometry.refusal : null;
   applyGeometryRefusal();
   $("geometry-restart-summary").textContent = payload.geometry?.restartSummary ?? "";
@@ -1266,8 +1307,10 @@ function renderGridPreview() {
       `The gap is ${pct(p.stepPctAtTop)} at the top of the range, below the ${pct(p.requiredStepPct)} minimum, so Save will be refused: widen the range or use fewer grids.`,
     );
   }
-  if (p.losesAfterFees) problems.push("A completed grid loses money after fees: widen the range or use fewer grids.");
-  if (p.overBudget) problems.push("The grid can use more than the total budget: lower the amount per order or the grids.");
+  if (p.losesAfterFees)
+    problems.push("A completed grid loses money after fees: widen the range or use fewer grids.");
+  if (p.overBudget)
+    problems.push("The grid can use more than the total budget: lower the amount per order or the grids.");
   if (p.priceState === "outside") {
     problems.push(
       `The price ${priceText(previewPrice)} is not at least one grid inside this range, so the bot will refuse to start.`,
@@ -1725,7 +1768,10 @@ $("suggest-range").addEventListener("click", async () => {
     configFullTouched.add(name);
   }
   const gap = s.stepPctAtTop === null ? "" : ` with a ${s.stepPctAtTop.toFixed(2)}% gap at the top`;
-  notice(note, `Filled from the scan ${s.age}: ${s.lower} to ${s.upper}${gap}. Check the preview, then Save.`);
+  notice(
+    note,
+    `Filled from the scan ${s.age}: ${s.lower} to ${s.upper}${gap}. Check the preview, then Save.`,
+  );
   note.className = "control-note";
   renderGridPreview();
   applyRestartGate();

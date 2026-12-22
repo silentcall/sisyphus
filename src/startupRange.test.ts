@@ -29,7 +29,11 @@ test("Amendment 2026-09-24 B: a fresh grid out of range still refuses, with the 
   const d = startupRangeDecision(PAUSE, 65000, 65000, false, true);
   assert.equal(d.kind, "refuse");
   assert.match((d as { message: string }).message, /not inside \[50000, 60000\]/);
-  assert.equal(startupRangeDecision(PAUSE, 59900, 59900, false, true).kind, "refuse", "the margin band refuses a fresh grid");
+  assert.equal(
+    startupRangeDecision(PAUSE, 59900, 59900, false, true).kind,
+    "refuse",
+    "the margin band refuses a fresh grid",
+  );
   assert.equal(startupRangeDecision(PAUSE, 55000, 55000, false, true).kind, "start");
 });
 
@@ -55,7 +59,11 @@ test("review: an existing grid is judged on the closed candle, as a running bot 
   // would not halt, so a restarted one does not either.
   assert.equal(startupRangeDecision(HALT, 60003, 59990, true, true).kind, "start");
   // And the other way round: a closed candle outside is outside.
-  assert.equal(startupRangeDecision(HALT, 55000, 60500, true, true).kind, "start", "mid inside with margin wins");
+  assert.equal(
+    startupRangeDecision(HALT, 55000, 60500, true, true).kind,
+    "start",
+    "mid inside with margin wins",
+  );
   assert.equal(startupRangeDecision(HALT, 60003, 60500, true, true).kind, "outside");
 });
 
@@ -82,8 +90,10 @@ test("review: the startup candle is the last CLOSED one, not the minute still op
 });
 
 test("Amendment 2026-09-24 A: the refusal key ignores the numbers that change on every retry", () => {
-  const a = "current price 84002.005 is not inside [73196.52, 78663.48] with at least one grid step (683.37) of margin";
-  const b = "current price 83916.005 is not inside [73196.52, 78663.48] with at least one grid step (683.37) of margin";
+  const a =
+    "current price 84002.005 is not inside [73196.52, 78663.48] with at least one grid step (683.37) of margin";
+  const b =
+    "current price 83916.005 is not inside [73196.52, 78663.48] with at least one grid step (683.37) of margin";
   assert.equal(refusalKey(a), refusalKey(b));
   assert.notEqual(refusalKey(a), refusalKey("a rotation is in progress (state FLATTENED)"));
 });
@@ -122,12 +132,21 @@ test("Amendment 2026-09-24 A: a delivered alert is recorded; a failed one is ret
   assert.match(sent[1]!, /REFUSING TO START/);
 
   // An unreadable record never blocks the alert.
-  const broken = { ...deps, readRecord: () => { throw new Error("corrupt"); } };
+  const broken = {
+    ...deps,
+    readRecord: () => {
+      throw new Error("corrupt");
+    },
+  };
   assert.equal(await alertStartupRefusal("x", broken), true);
 });
 
 test("Amendment 2026-09-24 A: secrets from the environment never leave in the alert", () => {
-  const env = { BINANCE_API_SECRET: "s3cr3t-value-123", WEB_CONTROL_TOKEN: "tok-abcdefgh", BINANCE_API_KEY: "" };
+  const env = {
+    BINANCE_API_SECRET: "s3cr3t-value-123",
+    WEB_CONTROL_TOKEN: "tok-abcdefgh",
+    BINANCE_API_KEY: "",
+  };
   assert.equal(
     redactSecrets("failed with s3cr3t-value-123 and tok-abcdefgh", env),
     "failed with [REDACTED] and [REDACTED]",
@@ -174,12 +193,26 @@ test("review 2026-09-29: only the grid's geometry decides 'unchanged'; a risk li
   meta.set(GRID_GEOMETRY_META, gridGeometryKey(running));
   meta.set("configFingerprint", "old-fingerprint");
   // Save and restart tightened a loss limit and resized orders: same grid.
-  const tightened = buildConfig({ lowerBound: 50000, upperBound: 60000, pauseBuysOnRangeExit: true, maxDailyLossQuote: 5, quotePerOrder: 10 });
+  const tightened = buildConfig({
+    lowerBound: 50000,
+    upperBound: 60000,
+    pauseBuysOnRangeExit: true,
+    maxDailyLossQuote: 5,
+    quotePerOrder: 10,
+  });
   assert.equal(gridGeometryUnchanged(store, tightened, "new-fingerprint"), true);
-  assert.equal(startupRangeDecision(tightened, 65000, 65000, true, true).kind, "outside", "starts paused, not refused");
+  assert.equal(
+    startupRangeDecision(tightened, 65000, 65000, true, true).kind,
+    "outside",
+    "starts paused, not refused",
+  );
   // A different range, grid count or pair is a different grid.
   for (const over of [{ upperBound: 61000 }, { numGrids: 9 }, { symbol: "ETHUSDT" }]) {
-    assert.equal(gridGeometryUnchanged(store, { ...running, ...over }, "old-fingerprint"), false, JSON.stringify(over));
+    assert.equal(
+      gridGeometryUnchanged(store, { ...running, ...over }, "old-fingerprint"),
+      false,
+      JSON.stringify(over),
+    );
   }
   // A ledger from before the geometry was recorded: the whole fingerprint, as before.
   meta.delete(GRID_GEOMETRY_META);
@@ -187,11 +220,10 @@ test("review 2026-09-29: only the grid's geometry decides 'unchanged'; a risk li
   assert.equal(gridGeometryUnchanged(store, tightened, "new-fingerprint"), false);
   // Written only after startup passed the range decision.
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const decided = index.indexOf("if (startupRange.kind === \"refuse\") throw new ConfigError");
+  const decided = index.indexOf('if (startupRange.kind === "refuse") throw new ConfigError');
   const written = index.indexOf("store.setMeta(GRID_GEOMETRY_META, gridGeometryKey(config));");
   assert.ok(decided > 0 && written > decided);
 });
-
 
 // ---- Amendment 2026-10-17: Layer 2 before the first order; a proven alert channel ----
 
@@ -248,7 +280,12 @@ test("2026-10-17: an unrealized-loss breach blocks arming, judged at the startup
     price: "55000.00",
     origQty: "0.002",
   });
-  store.applyOrderState({ clientOrderId: "g1_B_L2_x", status: "FILLED", executedQty: "0.002", cummulativeQuoteQty: "110.00" });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L2_x",
+    status: "FILLED",
+    executedQty: "0.002",
+    cummulativeQuoteQty: "110.00",
+  });
   assert.equal(startupRiskHalt(risk, T0, 51000), null, "-8 on 110 is inside the 30 limit");
   assert.match(startupRiskHalt(risk, T0, 39000) ?? "", /unrealized loss/, "-32 is not");
   store.close();
@@ -289,8 +326,16 @@ test("2026-10-17: a rejected alert channel refuses live; an unreachable one only
 
   assert.equal(await verifyAlertChannel(channel(ok), "ping", live), "delivered");
   // A wrong token: Telegram answers 401, which no waiting fixes.
-  assert.equal(await verifyAlertChannel(channel(wrongToken), "ping", paper), "rejected", "testnet keeps running");
-  await assert.rejects(() => verifyAlertChannel(channel(wrongToken), "ping", live), ConfigError, "live refuses");
+  assert.equal(
+    await verifyAlertChannel(channel(wrongToken), "ping", paper),
+    "rejected",
+    "testnet keeps running",
+  );
+  await assert.rejects(
+    () => verifyAlertChannel(channel(wrongToken), "ping", live),
+    ConfigError,
+    "live refuses",
+  );
   // A transient failure proves nothing about the credentials. Refusing would
   // leave a supervised restart looping while live orders rest unmanaged.
   for (const down of [outage, rateLimited, networkDown]) {
@@ -311,10 +356,13 @@ test("2026-10-17: nothing async can run between a skipped start() and the startu
     .split("\n")
     .filter((line) => !line.trim().startsWith("//"))
     .join("\n");
-  assert.equal((code.match(/\bawait\b/g) ?? []).length, 1, "the only await is engine.start() in the not-halted branch");
+  assert.equal(
+    (code.match(/\bawait\b/g) ?? []).length,
+    1,
+    "the only await is engine.start() in the not-halted branch",
+  );
   assert.match(code, /await engine\.start\(lastBid, lastAsk\)/);
 });
-
 
 test("2026-10-17: the refusal of 'live without Telegram' is itself alerted, not swallowed by the same flag", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-refusal-"));
@@ -333,7 +381,10 @@ test("2026-10-17: the refusal of 'live without Telegram' is itself alerted, not 
     delete process.env["SISYPHUS_FORCE_SHADOW"];
     delete process.env["SISYPHUS_FORCE_TESTNET"];
     // Live by the file, Telegram off: exactly what the new rule refuses.
-    writeFileSync("gridbot.config.json", JSON.stringify({ useTestnet: false, shadowMode: false, telegramEnabled: false }));
+    writeFileSync(
+      "gridbot.config.json",
+      JSON.stringify({ useTestnet: false, shadowMode: false, telegramEnabled: false }),
+    );
     await alertStartupRefusalFromEnv("telegramEnabled cannot be false on live", "LIVE BTCUSDT");
     assert.equal(sent.length, 1, "the refusal reaches the operator");
     assert.match(sent[0]!, /telegramEnabled cannot be false on live/);
@@ -341,7 +392,10 @@ test("2026-10-17: the refusal of 'live without Telegram' is itself alerted, not 
     // A testnet file that silenced Telegram stays silent: that is allowed.
     sent.length = 0;
     rmSync("gridbot.config.json");
-    writeFileSync("gridbot.config.json", JSON.stringify({ useTestnet: true, shadowMode: false, telegramEnabled: false }));
+    writeFileSync(
+      "gridbot.config.json",
+      JSON.stringify({ useTestnet: true, shadowMode: false, telegramEnabled: false }),
+    );
     rmSync(STARTUP_REFUSAL_ALERT_FILE, { force: true });
     await alertStartupRefusalFromEnv("some other refusal", "TESTNET BTCUSDT");
     assert.equal(sent.length, 0);

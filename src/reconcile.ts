@@ -326,9 +326,8 @@ export async function reconcile(
     if (!(Number(remainder) > 0)) return undefined;
     const buy = row.pairClientOrderId ? store.getOrder(row.pairClientOrderId) : undefined;
     const acquired = buy ? Math.max(0, Number(buy.executedQty) - buy.feeBase) : 0;
-    const derivedUnitCost = buy && acquired > 0
-      ? (Number(buy.cummulativeQuoteQty) + buy.feeQuote) / acquired
-      : Number(row.price);
+    const derivedUnitCost =
+      buy && acquired > 0 ? (Number(buy.cummulativeQuoteQty) + buy.feeQuote) / acquired : Number(row.price);
     const sellableRemainder = floorToStep(remainder, opts.filters.stepSize);
     const stepDust = subtractBaseQuantities(remainder, sellableRemainder);
     const lotSizeValid =
@@ -347,7 +346,10 @@ export async function reconcile(
       createdAt: Date.now(),
     };
   };
-  const buildSellConsequence = (row: OrderRow, eo: ExchangeOrder): {
+  const buildSellConsequence = (
+    row: OrderRow,
+    eo: ExchangeOrder,
+  ): {
     cycle: Omit<CycleRow, "id">;
     pending?: PendingPairInput;
   } => {
@@ -373,7 +375,8 @@ export async function reconcile(
         generation: row.generation,
         level: row.level,
         qty: eo.executedQty,
-        buyClientOrderId: row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
+        buyClientOrderId:
+          row.pairClientOrderId ?? (importedOrigin ? `manual:${importedOrigin.origin}` : "unknown"),
         sellClientOrderId: row.clientOrderId,
         buyQuote,
         sellQuote,
@@ -402,8 +405,10 @@ export async function reconcile(
     const mismatches: string[] = [];
     if (local.symbol !== eo.symbol) mismatches.push(`symbol local=${local.symbol} exchange=${eo.symbol}`);
     if (local.side !== eo.side) mismatches.push(`side local=${local.side} exchange=${eo.side}`);
-    if (!decimalsEqual(local.origQty, eo.origQty)) mismatches.push(`origQty local=${local.origQty} exchange=${eo.origQty}`);
-    if (!decimalsEqual(local.price, eo.price)) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
+    if (!decimalsEqual(local.origQty, eo.origQty))
+      mismatches.push(`origQty local=${local.origQty} exchange=${eo.origQty}`);
+    if (!decimalsEqual(local.price, eo.price))
+      mismatches.push(`price local=${local.price} exchange=${eo.price}`);
     if (local.exchangeOrderId !== null && local.exchangeOrderId !== eo.orderId) {
       mismatches.push(`orderId local=${local.exchangeOrderId} exchange=${eo.orderId}`);
     }
@@ -422,8 +427,10 @@ export async function reconcile(
     const mismatches: string[] = [];
     if (local.symbol !== eo.symbol) mismatches.push(`symbol local=${local.symbol} exchange=${eo.symbol}`);
     if (eo.side !== "SELL") mismatches.push(`side local=SELL exchange=${eo.side}`);
-    if (!decimalsEqual(local.qty, eo.origQty)) mismatches.push(`origQty local=${local.qty} exchange=${eo.origQty}`);
-    if (!decimalsEqual(local.price, eo.price)) mismatches.push(`price local=${local.price} exchange=${eo.price}`);
+    if (!decimalsEqual(local.qty, eo.origQty))
+      mismatches.push(`origQty local=${local.qty} exchange=${eo.origQty}`);
+    if (!decimalsEqual(local.price, eo.price))
+      mismatches.push(`price local=${local.price} exchange=${eo.price}`);
     if (local.exchangeOrderId !== null && local.exchangeOrderId !== eo.orderId) {
       mismatches.push(`orderId local=${local.exchangeOrderId} exchange=${eo.orderId}`);
     }
@@ -477,16 +484,17 @@ export async function reconcile(
         !decimalsEqual(authorized.row.cummulativeQuoteQty, eo.cummulativeQuoteQty) ||
         authorized.row.exchangeOrderId === null;
       if (stateDrift) {
-        projectedAccountBaseDelta -=
-          Number(eo.executedQty) - Number(authorized.row.executedQty);
-        stagedRepairs.push(() => store.updateDisposal(
-          eo.clientOrderId,
-          eo.status,
-          eo.executedQty,
-          Date.now(),
-          eo.orderId,
-          eo.cummulativeQuoteQty,
-        ));
+        projectedAccountBaseDelta -= Number(eo.executedQty) - Number(authorized.row.executedQty);
+        stagedRepairs.push(() =>
+          store.updateDisposal(
+            eo.clientOrderId,
+            eo.status,
+            eo.executedQty,
+            Date.now(),
+            eo.orderId,
+            eo.cummulativeQuoteQty,
+          ),
+        );
         stagedSynced.push(eo.clientOrderId);
       }
       continue;
@@ -502,23 +510,31 @@ export async function reconcile(
         local.status !== eo.status ||
         !decimalsEqual(local.executedQty, eo.executedQty) ||
         local.exchangeOrderId === null;
-      const retriableGaps = store.openFeeGapsForOrder(eo.clientOrderId)
-        .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset");
+      const retriableGaps = store
+        .openFeeGapsForOrder(eo.clientOrderId)
+        .some(
+          (gap) =>
+            gap.kind === "missing_trades" ||
+            gap.kind === "invalid_trade_id" ||
+            gap.kind === "third_asset_unvalued" ||
+            gap.kind === "unknown_commission_asset",
+        );
       if (Number(eo.executedQty) > Number(local.executedQty) || retriableGaps) {
         resolveEvidenceOnly(eo.clientOrderId, await backfillTrades(eo, eo.clientOrderId));
       }
       if (stateDrift) {
         projectedAccountBaseDelta +=
-          (local.side === "BUY" ? 1 : -1) *
-          (Number(eo.executedQty) - Number(local.executedQty));
+          (local.side === "BUY" ? 1 : -1) * (Number(eo.executedQty) - Number(local.executedQty));
         const status = toRowStatus(eo.status);
-        stagedRepairs.push(() => { store.applyOrderState({
-          clientOrderId: eo.clientOrderId,
-          status,
-          executedQty: eo.executedQty,
-          cummulativeQuoteQty: eo.cummulativeQuoteQty,
-          exchangeOrderId: eo.orderId,
-        }); });
+        stagedRepairs.push(() => {
+          store.applyOrderState({
+            clientOrderId: eo.clientOrderId,
+            status,
+            executedQty: eo.executedQty,
+            cummulativeQuoteQty: eo.cummulativeQuoteQty,
+            exchangeOrderId: eo.orderId,
+          });
+        });
         stagedSynced.push(eo.clientOrderId);
       }
     } else {
@@ -537,7 +553,9 @@ export async function reconcile(
     if (eo === null) {
       if (row.status === "PENDING_NEW") {
         // Write-ahead row whose REST call never succeeded: safe to close.
-        stagedRepairs.push(() => { store.closeOrder(row.clientOrderId, "REJECTED"); });
+        stagedRepairs.push(() => {
+          store.closeOrder(row.clientOrderId, "REJECTED");
+        });
         stagedClosedNeverPlaced.push(row.clientOrderId);
       } else {
         report.unresolved.push(
@@ -561,21 +579,30 @@ export async function reconcile(
 
     if (isOpenStatus(eo.status)) {
       // Race between the openOrders snapshot and now: sync it.
-      const retriableGaps = store.openFeeGapsForOrder(row.clientOrderId)
-        .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset");
+      const retriableGaps = store
+        .openFeeGapsForOrder(row.clientOrderId)
+        .some(
+          (gap) =>
+            gap.kind === "missing_trades" ||
+            gap.kind === "invalid_trade_id" ||
+            gap.kind === "third_asset_unvalued" ||
+            gap.kind === "unknown_commission_asset",
+        );
       if (Number(eo.executedQty) > Number(row.executedQty) || retriableGaps) {
         resolveEvidenceOnly(row.clientOrderId, await backfillTrades(eo, row.clientOrderId));
       }
       const status = toRowStatus(eo.status);
       projectedAccountBaseDelta +=
         (row.side === "BUY" ? 1 : -1) * (Number(eo.executedQty) - Number(row.executedQty));
-      stagedRepairs.push(() => { store.applyOrderState({
-        clientOrderId: row.clientOrderId,
-        status,
-        executedQty: eo.executedQty,
-        cummulativeQuoteQty: eo.cummulativeQuoteQty,
-        exchangeOrderId: eo.orderId,
-      }); });
+      stagedRepairs.push(() => {
+        store.applyOrderState({
+          clientOrderId: row.clientOrderId,
+          status,
+          executedQty: eo.executedQty,
+          cummulativeQuoteQty: eo.cummulativeQuoteQty,
+          exchangeOrderId: eo.orderId,
+        });
+      });
       stagedSynced.push(row.clientOrderId);
       continue;
     }
@@ -584,14 +611,14 @@ export async function reconcile(
     const finalStatus = toRowStatus(eo.status);
     projectedAccountBaseDelta +=
       (row.side === "BUY" ? 1 : -1) * (Number(eo.executedQty) - Number(row.executedQty));
-    const protectiveRemainder = row.side === "SELL"
-      ? subtractBaseQuantities(row.origQty, eo.executedQty)
-      : "0";
+    const protectiveRemainder =
+      row.side === "SELL" ? subtractBaseQuantities(row.origQty, eo.executedQty) : "0";
     if (row.side === "SELL" && Number(protectiveRemainder) > 0 && row.pairClientOrderId) {
       const sourceBuy = store.getOrder(row.pairClientOrderId);
       if (sourceBuy?.side === "BUY" && Number(sourceBuy.executedQty) > 0) {
         protectiveRepairRequired = true;
-        const alreadyDurable = store.pendingPairs(row.symbol)
+        const alreadyDurable = store
+          .pendingPairs(row.symbol)
           .some((pending) => pending.sourceClientOrderId === row.clientOrderId);
         stagedRestoredObligations.push(
           `${row.clientOrderId}: ${protectiveRemainder} base for source BUY ${sourceBuy.clientOrderId} ` +
@@ -609,11 +636,19 @@ export async function reconcile(
           "and no source BUY identity; refusing to invent an obligation",
       );
     }
-    const existingDeferred = store.deferredConsequences("PENDING")
+    const existingDeferred = store
+      .deferredConsequences("PENDING")
       .find((candidate) => candidate.clientOrderId === row.clientOrderId);
     let backfill: BackfillResult = { identified: false, resolutions: [] };
-    const retriableGaps = store.openFeeGapsForOrder(row.clientOrderId)
-      .some((gap) => gap.kind === "missing_trades" || gap.kind === "invalid_trade_id" || gap.kind === "third_asset_unvalued" || gap.kind === "unknown_commission_asset");
+    const retriableGaps = store
+      .openFeeGapsForOrder(row.clientOrderId)
+      .some(
+        (gap) =>
+          gap.kind === "missing_trades" ||
+          gap.kind === "invalid_trade_id" ||
+          gap.kind === "third_asset_unvalued" ||
+          gap.kind === "unknown_commission_asset",
+      );
     if (Number(eo.executedQty) > Number(row.executedQty) || retriableGaps) {
       backfill = await backfillTrades(eo, row.clientOrderId);
       if (!existingDeferred) resolveEvidenceOnly(row.clientOrderId, backfill);
@@ -630,25 +665,27 @@ export async function reconcile(
     if ((fatalGaps.length > 0 || existingDeferred) && Number(eo.executedQty) > 0) {
       const withFees = store.getOrder(row.clientOrderId)!;
       const buy = row.pairClientOrderId ? store.getOrder(row.pairClientOrderId) : undefined;
-      const deferred = existingDeferred ?? store.deferConsequence({
-        dedupeKey: `terminal:${row.clientOrderId}:${eo.orderId}:${eo.status}:${eo.executedQty}:${eo.cummulativeQuoteQty}`,
-        clientOrderId: row.clientOrderId,
-        consequenceKind: row.side === "BUY" ? "BUY_PAIR" : "SELL_CYCLE",
-        terminalState: JSON.stringify(finalState),
-        executedQty: eo.executedQty,
-        cummulativeQuoteQty: eo.cummulativeQuoteQty,
-        buyClientOrderId: row.side === "BUY" ? row.clientOrderId : row.pairClientOrderId,
-        buyCostSnapshot: JSON.stringify(buy ?? (row.side === "BUY" ? withFees : null)),
-        gapKeys: fatalGaps.map((g) => g.dedupeKey),
-        consequencePayload: JSON.stringify({
-          order: row,
-          orderWithKnownFees: withFees,
-          buy,
-          filters: opts.filters,
-          gridLevels: opts.gridLevels,
-          environment: opts.environment,
-        }),
-      });
+      const deferred =
+        existingDeferred ??
+        store.deferConsequence({
+          dedupeKey: `terminal:${row.clientOrderId}:${eo.orderId}:${eo.status}:${eo.executedQty}:${eo.cummulativeQuoteQty}`,
+          clientOrderId: row.clientOrderId,
+          consequenceKind: row.side === "BUY" ? "BUY_PAIR" : "SELL_CYCLE",
+          terminalState: JSON.stringify(finalState),
+          executedQty: eo.executedQty,
+          cummulativeQuoteQty: eo.cummulativeQuoteQty,
+          buyClientOrderId: row.side === "BUY" ? row.clientOrderId : row.pairClientOrderId,
+          buyCostSnapshot: JSON.stringify(buy ?? (row.side === "BUY" ? withFees : null)),
+          gapKeys: fatalGaps.map((g) => g.dedupeKey),
+          consequencePayload: JSON.stringify({
+            order: row,
+            orderWithKnownFees: withFees,
+            buy,
+            filters: opts.filters,
+            gridLevels: opts.gridLevels,
+            environment: opts.environment,
+          }),
+        });
       const requiredKeys = new Set(JSON.parse(deferred.gapKeys) as string[]);
       const resolutions = backfill.resolutions.filter((resolution) => requiredKeys.has(resolution.dedupeKey));
       const resolvableKeys = new Set(resolutions.map((resolution) => resolution.dedupeKey));
@@ -667,33 +704,48 @@ export async function reconcile(
         } else {
           const { cycle, pending } = buildSellConsequence(row, eo);
           stagedConsequences.push(() => {
-            store.resolveDeferredConsequence({ id: deferred.id, resolutions, state: finalState, cycle, pending });
+            store.resolveDeferredConsequence({
+              id: deferred.id,
+              resolutions,
+              state: finalState,
+              cycle,
+              pending,
+            });
           });
         }
         stagedConsequenceSynced.push(row.clientOrderId);
-        if (Number(eo.executedQty) > 0) stagedMissedFills.push({
-          clientOrderId: row.clientOrderId,
-          side: row.side,
-          level: row.level,
-          generation: row.generation,
-          executedQty: eo.executedQty,
-          cummulativeQuoteQty: eo.cummulativeQuoteQty,
-          finalStatus,
-        });
+        if (Number(eo.executedQty) > 0)
+          stagedMissedFills.push({
+            clientOrderId: row.clientOrderId,
+            side: row.side,
+            level: row.level,
+            generation: row.generation,
+            executedQty: eo.executedQty,
+            cummulativeQuoteQty: eo.cummulativeQuoteQty,
+            finalStatus,
+          });
       }
       continue;
     }
     if (row.side === "BUY" && Number(eo.executedQty) > 0) {
       const pending = buildBuyPending(row, eo);
-      stagedConsequences.push(() => { store.applyOrderStateWithPendingPair(finalState, pending); });
+      stagedConsequences.push(() => {
+        store.applyOrderStateWithPendingPair(finalState, pending);
+      });
     } else if (row.side === "SELL" && Number(eo.executedQty) > 0) {
       const { cycle, pending } = buildSellConsequence(row, eo);
-      stagedConsequences.push(() => { store.applyTerminalSellConsequence(finalState, cycle, pending); });
+      stagedConsequences.push(() => {
+        store.applyTerminalSellConsequence(finalState, cycle, pending);
+      });
     } else if (row.side === "SELL") {
       const pending = row.pairClientOrderId ? buildSellRemainderPending(row, eo) : undefined;
-      stagedConsequences.push(() => { store.applyCanceledSellConsequence(finalState, pending); });
+      stagedConsequences.push(() => {
+        store.applyCanceledSellConsequence(finalState, pending);
+      });
     } else {
-      stagedConsequences.push(() => { store.applyOrderState(finalState); });
+      stagedConsequences.push(() => {
+        store.applyOrderState(finalState);
+      });
     }
     stagedConsequenceSynced.push(row.clientOrderId);
     if (Number(eo.executedQty) > 0) {
@@ -737,22 +789,25 @@ export async function reconcile(
       continue;
     }
     projectedAccountBaseDelta -= Number(eo.executedQty) - Number(row.executedQty);
-    stagedRepairs.push(() => store.updateDisposal(
-      row.clientOrderId,
-      eo.status,
-      eo.executedQty,
-      Date.now(),
-      eo.orderId,
-      eo.cummulativeQuoteQty,
-    ));
+    stagedRepairs.push(() =>
+      store.updateDisposal(
+        row.clientOrderId,
+        eo.status,
+        eo.executedQty,
+        Date.now(),
+        eo.orderId,
+        eo.cummulativeQuoteQty,
+      ),
+    );
     stagedSynced.push(row.clientOrderId);
   }
 
   for (const gap of store.feeGaps("OPEN")) noteGap(gap);
-  const blockingFatalGap = store.feeGaps("OPEN").some(
-    (gap) => gap.severity === "fatal" && !restResolvableGapKeys.has(gap.dedupeKey),
-  );
-  const blockingDeferred = store.deferredConsequences("PENDING")
+  const blockingFatalGap = store
+    .feeGaps("OPEN")
+    .some((gap) => gap.severity === "fatal" && !restResolvableGapKeys.has(gap.dedupeKey));
+  const blockingDeferred = store
+    .deferredConsequences("PENDING")
     .some((deferred) => !stagedDeferredIds.has(deferred.id));
   const recordInventoryDiscrepancy = (discrepancy: string): void => {
     report.inventoryDiscrepancies.push(discrepancy);
@@ -772,8 +827,7 @@ export async function reconcile(
       recordInventoryDiscrepancy(discrepancy);
     } else {
       const expected =
-        store.ledgerInventory(opts.filters.symbol, opts.environment).accountBase +
-        projectedAccountBaseDelta;
+        store.ledgerInventory(opts.filters.symbol, opts.environment).accountBase + projectedAccountBaseDelta;
       const balance = checkAccountBaseBalance(
         await exchange.accountBaseQty(opts.filters.baseAsset),
         expected,
@@ -807,7 +861,9 @@ export async function reconcile(
     !blockingDeferred;
   // Exchange-state repairs are evidence, not strategy consequences. They may
   // commit on a failed report; cycles and inventory obligations may not.
-  store.transaction(() => { for (const apply of stagedRepairs) apply(); });
+  store.transaction(() => {
+    for (const apply of stagedRepairs) apply();
+  });
   report.synced.push(...stagedSynced);
   report.closedNeverPlaced.push(...stagedClosedNeverPlaced);
   if (report.ok) {

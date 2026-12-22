@@ -59,17 +59,19 @@ function fixtureExchange(orders: ExchangeOrder[]): ExchangeView {
     tradesForOrder: async (_symbol, orderId) => {
       const order = byOrderId.get(orderId);
       if (!order || !(Number(order.executedQty) > 0)) return [];
-      return [{
-        symbol: order.symbol,
-        orderId,
-        tradeId: orderId,
-        price: order.price,
-        qty: order.executedQty,
-        quoteQty: order.cummulativeQuoteQty,
-        commission: 0,
-        commissionAsset: null,
-        time: 1234,
-      }];
+      return [
+        {
+          symbol: order.symbol,
+          orderId,
+          tradeId: orderId,
+          price: order.price,
+          qty: order.executedQty,
+          quoteQty: order.cummulativeQuoteQty,
+          commission: 0,
+          commissionAsset: null,
+          time: 1234,
+        },
+      ];
     },
   };
 }
@@ -134,7 +136,9 @@ test("capital preservation: reconcile restores a flattened SELL only when the ac
   assert.equal(pending.originClientOrderId, buyId);
   assert.equal(pending.sourceClientOrderId, sellId);
   assert.equal(pending.qty, "0.00020");
-  assert.ok(store.eventsByKind("reconcile", 10).some((event) => /account balance confirmed/.test(event.message)));
+  assert.ok(
+    store.eventsByKind("reconcile", 10).some((event) => /account balance confirmed/.test(event.message)),
+  );
   store.close();
 });
 
@@ -424,10 +428,17 @@ test("executed BUY with no trades fails without creating a cycle or inventory ob
   assert.equal(store.allCycles().length, 0);
   assert.equal(store.pendingPairs("BTCUSDT").length, 0);
   const gaps = (store as unknown as { feeGaps(): { severity: string; status: string }[] }).feeGaps();
-  assert.deepEqual(gaps.map((g) => [g.severity, g.status]), [["fatal", "OPEN"]]);
-  const deferred = (store as unknown as { deferredConsequences(): { consequenceKind: string }[] })
-    .deferredConsequences();
-  assert.deepEqual(deferred.map((d) => d.consequenceKind), ["BUY_PAIR"]);
+  assert.deepEqual(
+    gaps.map((g) => [g.severity, g.status]),
+    [["fatal", "OPEN"]],
+  );
+  const deferred = (
+    store as unknown as { deferredConsequences(): { consequenceKind: string }[] }
+  ).deferredConsequences();
+  assert.deepEqual(
+    deferred.map((d) => d.consequenceKind),
+    ["BUY_PAIR"],
+  );
   store.close();
 });
 
@@ -445,24 +456,35 @@ test("REST trade backfill retries with backoff before declaring a fatal gap", as
   });
   let calls = 0;
   const sleeps: number[] = [];
-  const report = await reconcile(store, {
-    openOrders: async () => [],
-    queryOrder: async () => terminal,
-    tradesForOrder: async () => ++calls === 1 ? [] : [{
-      symbol: "BTCUSDT",
-      orderId: 287,
-      tradeId: 928,
-      price: "53000.00",
-      qty: "0.00016",
-      quoteQty: "8.48",
-      commission: 0.006,
-      commissionAsset: "USDT",
-      time: 1234,
-    }],
-  }, {
-    tradeBackfillRetryDelaysMs: [25, 100],
-    sleepFn: async (ms) => { sleeps.push(ms); },
-  });
+  const report = await reconcile(
+    store,
+    {
+      openOrders: async () => [],
+      queryOrder: async () => terminal,
+      tradesForOrder: async () =>
+        ++calls === 1
+          ? []
+          : [
+              {
+                symbol: "BTCUSDT",
+                orderId: 287,
+                tradeId: 928,
+                price: "53000.00",
+                qty: "0.00016",
+                quoteQty: "8.48",
+                commission: 0.006,
+                commissionAsset: "USDT",
+                time: 1234,
+              },
+            ],
+    },
+    {
+      tradeBackfillRetryDelaysMs: [25, 100],
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    },
+  );
 
   assert.equal(report.ok, true);
   assert.deepEqual(sleeps, [25]);
@@ -501,14 +523,20 @@ test("regression: a non-empty partial myTrades backfill is retried until base an
   };
   let calls = 0;
   const sleeps: number[] = [];
-  const result = await reconcile(store, {
-    openOrders: async () => [],
-    queryOrder: async () => terminal,
-    tradesForOrder: async () => ++calls === 1 ? [first] : [first, second],
-  }, {
-    tradeBackfillRetryDelaysMs: [25, 100],
-    sleepFn: async (ms) => { sleeps.push(ms); },
-  });
+  const result = await reconcile(
+    store,
+    {
+      openOrders: async () => [],
+      queryOrder: async () => terminal,
+      tradesForOrder: async () => (++calls === 1 ? [first] : [first, second]),
+    },
+    {
+      tradeBackfillRetryDelaysMs: [25, 100],
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    },
+  );
 
   assert.equal(result.ok, true, formatReconcileReport(result));
   assert.deepEqual(sleeps, [25], "one visible trade is not proof that the backfill is complete");
@@ -542,11 +570,15 @@ test("regression: a persistently partial myTrades page defers the consequence as
     time: 1234,
   };
 
-  const result = await reconcile(store, {
-    openOrders: async () => [],
-    queryOrder: async () => terminal,
-    tradesForOrder: async () => [partial],
-  }, { tradeBackfillRetryDelaysMs: [] });
+  const result = await reconcile(
+    store,
+    {
+      openOrders: async () => [],
+      queryOrder: async () => terminal,
+      tradesForOrder: async () => [partial],
+    },
+    { tradeBackfillRetryDelaysMs: [] },
+  );
 
   assert.equal(result.ok, false);
   assert.match(result.feeGaps[0]!, /backfill incomplete/);
@@ -575,17 +607,22 @@ test("a persisted fatal gap is resolved with its deferred consequence when REST 
   const exchange: ExchangeView = {
     openOrders: async () => [],
     queryOrder: async () => terminal,
-    tradesForOrder: async () => recovered ? [{
-      symbol: "BTCUSDT",
-      orderId: 286,
-      tradeId: 927,
-      price: "53000.00",
-      qty: "0.00016",
-      quoteQty: "8.48",
-      commission: 0.006,
-      commissionAsset: "USDT",
-      time: 1234,
-    }] : [],
+    tradesForOrder: async () =>
+      recovered
+        ? [
+            {
+              symbol: "BTCUSDT",
+              orderId: 286,
+              tradeId: 927,
+              price: "53000.00",
+              qty: "0.00016",
+              quoteQty: "8.48",
+              commission: 0.006,
+              commissionAsset: "USDT",
+              time: 1234,
+            },
+          ]
+        : [],
   };
 
   assert.equal((await reconcile(store, exchange)).ok, false);
@@ -613,17 +650,19 @@ test("commission with no asset identity is fatal and defers the BUY consequence"
   const report = await reconcile(store, {
     openOrders: async () => [],
     queryOrder: async () => terminal,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 285,
-      tradeId: 926,
-      price: "53000.00",
-      qty: "0.00016",
-      quoteQty: "8.48",
-      commission: 0.000001,
-      commissionAsset: null,
-      time: 1234,
-    }],
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 285,
+        tradeId: 926,
+        price: "53000.00",
+        qty: "0.00016",
+        quoteQty: "8.48",
+        commission: 0.000001,
+        commissionAsset: null,
+        time: 1234,
+      },
+    ],
   });
   assert.equal(report.ok, false);
   assert.equal(store.pendingPairs("BTCUSDT").length, 0);
@@ -646,17 +685,19 @@ test("a fee-gated report is not-ok but names NO disagreement, so a running engin
   const report = await reconcile(store, {
     openOrders: async () => [],
     queryOrder: async () => terminal,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 4285,
-      tradeId: 4926,
-      price: "53000.00",
-      qty: "0.00016",
-      quoteQty: "8.48",
-      commission: 0.000001,
-      commissionAsset: null,
-      time: 1234,
-    }],
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 4285,
+        tradeId: 4926,
+        price: "53000.00",
+        qty: "0.00016",
+        quoteQty: "8.48",
+        commission: 0.000001,
+        commissionAsset: null,
+        time: 1234,
+      },
+    ],
   });
   // Startup still refuses on this: declining to begin is cheap.
   assert.equal(report.ok, false);
@@ -710,21 +751,27 @@ test("REST backfill resolves a persisted unknown-commission-asset gap", async ()
     message: "runtime report omitted commissionAsset",
     rawPayload: "{}",
   });
-  const report = await reconcile(store, {
-    openOrders: async () => [],
-    queryOrder: async () => terminal,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 1285,
-      tradeId: 1926,
-      price: "53000.00",
-      qty: "0.00016",
-      quoteQty: "8.48",
-      commission: 0.006,
-      commissionAsset: "USDT",
-      time: 1234,
-    }],
-  }, { tradeBackfillRetryDelaysMs: [] });
+  const report = await reconcile(
+    store,
+    {
+      openOrders: async () => [],
+      queryOrder: async () => terminal,
+      tradesForOrder: async () => [
+        {
+          symbol: "BTCUSDT",
+          orderId: 1285,
+          tradeId: 1926,
+          price: "53000.00",
+          qty: "0.00016",
+          quoteQty: "8.48",
+          commission: 0.006,
+          commissionAsset: "USDT",
+          time: 1234,
+        },
+      ],
+    },
+    { tradeBackfillRetryDelaysMs: [] },
+  );
   assert.equal(report.ok, true, formatReconcileReport(report));
   assert.equal(store.feeGaps()[0]!.status, "RESOLVED");
   store.close();
@@ -770,24 +817,29 @@ test("third-asset fee without a quote rate is durable but non-fatal and creates 
   const report = await reconcile(store, {
     openOrders: async () => [],
     queryOrder: async () => terminal,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 289,
-      tradeId: 929,
-      price: "53000.00",
-      qty: "0.00016",
-      quoteQty: "8.48",
-      commission: 0.00001,
-      commissionAsset: "BNB",
-      time: 1234,
-    }],
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 289,
+        tradeId: 929,
+        price: "53000.00",
+        qty: "0.00016",
+        quoteQty: "8.48",
+        commission: 0.00001,
+        commissionAsset: "BNB",
+        time: 1234,
+      },
+    ],
   });
 
   assert.equal(report.ok, true);
   assert.equal(store.pendingPairs("BTCUSDT").length, 1);
   assert.equal((store.getOrder(clientOrderId) as unknown as { feeUnvalued: number }).feeUnvalued, 1);
   const gaps = (store as unknown as { feeGaps(): { severity: string }[] }).feeGaps();
-  assert.deepEqual(gaps.map((g) => g.severity), ["unvalued"]);
+  assert.deepEqual(
+    gaps.map((g) => g.severity),
+    ["unvalued"],
+  );
   store.close();
 });
 
@@ -827,15 +879,17 @@ test("a recovered BUY is sellable when its next-level SELL clears minNotional", 
   store.ackOrder(clientOrderId, 190);
   const report = await reconcile(
     store,
-    fixtureExchange([exchangeOrder({
-      clientOrderId,
-      orderId: 190,
-      price: "49999.00000000",
-      origQty: "0.00010000",
-      executedQty: "0.00010000",
-      cummulativeQuoteQty: "4.9999",
-      status: "FILLED",
-    })]),
+    fixtureExchange([
+      exchangeOrder({
+        clientOrderId,
+        orderId: 190,
+        price: "49999.00000000",
+        origQty: "0.00010000",
+        executedQty: "0.00010000",
+        cummulativeQuoteQty: "4.9999",
+        status: "FILLED",
+      }),
+    ]),
     { gridLevels: ["49999", "50000"] },
   );
 
@@ -858,15 +912,20 @@ test("a recovered BUY at the top level clamps its SELL obligation to the grid", 
     origQty: "0.00010",
   });
   store.ackOrder(clientOrderId, 191);
-  await reconcile(store, fixtureExchange([exchangeOrder({
-    clientOrderId,
-    orderId: 191,
-    price: "60000.00000000",
-    origQty: "0.00010000",
-    executedQty: "0.00010000",
-    cummulativeQuoteQty: "6",
-    status: "FILLED",
-  })]));
+  await reconcile(
+    store,
+    fixtureExchange([
+      exchangeOrder({
+        clientOrderId,
+        orderId: 191,
+        price: "60000.00000000",
+        origQty: "0.00010000",
+        executedQty: "0.00010000",
+        cummulativeQuoteQty: "6",
+        status: "FILLED",
+      }),
+    ]),
+  );
 
   assert.equal(store.pendingPairs("BTCUSDT")[0]!.level, 10);
   store.close();
@@ -906,17 +965,19 @@ test("reconciliation atomically records a terminal SELL cycle and its unsold obl
   await reconcile(store, {
     openOrders: async () => [],
     queryOrder: async () => terminal,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 189,
-      tradeId: 992,
-      price: "54000.00",
-      qty: "0.00010",
-      quoteQty: "5.40",
-      commission: 0,
-      commissionAsset: null,
-      time: 1234,
-    }],
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 189,
+        tradeId: 992,
+        price: "54000.00",
+        qty: "0.00010",
+        quoteQty: "5.40",
+        commission: 0,
+        commissionAsset: null,
+        time: 1234,
+      },
+    ],
     accountBaseQty: async () => "0.00010",
   });
 
@@ -960,9 +1021,13 @@ test("fatal SELL fee uncertainty creates a deferral, not a zero-fee cycle", asyn
 
   assert.equal(report.ok, false);
   assert.equal(store.allCycles().length, 0);
-  const deferred = (store as unknown as { deferredConsequences(): { consequenceKind: string }[] })
-    .deferredConsequences();
-  assert.deepEqual(deferred.map((d) => d.consequenceKind), ["SELL_CYCLE"]);
+  const deferred = (
+    store as unknown as { deferredConsequences(): { consequenceKind: string }[] }
+  ).deferredConsequences();
+  assert.deepEqual(
+    deferred.map((d) => d.consequenceKind),
+    ["SELL_CYCLE"],
+  );
   store.close();
 });
 
@@ -991,17 +1056,19 @@ test("third-asset SELL fee creates an unvalued cycle excluded from realized tota
   const report = await reconcile(store, {
     openOrders: async () => [],
     queryOrder: async () => terminal,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 294,
-      tradeId: 934,
-      price: "54000.00",
-      qty: "0.00020",
-      quoteQty: "10.80",
-      commission: 0.00001,
-      commissionAsset: "BNB",
-      time: 1234,
-    }],
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 294,
+        tradeId: 934,
+        price: "54000.00",
+        qty: "0.00020",
+        quoteQty: "10.80",
+        commission: 0.00001,
+        commissionAsset: "BNB",
+        time: 1234,
+      },
+    ],
   });
 
   assert.equal(report.ok, true);
@@ -1029,18 +1096,20 @@ test("a later reconcile failure prevents an earlier safe terminal consequence fr
 
   const report = await reconcile(store, {
     openOrders: async () => [],
-    queryOrder: async (id) => id === filledId ? filled : null,
-    tradesForOrder: async () => [{
-      symbol: "BTCUSDT",
-      orderId: 291,
-      tradeId: 930,
-      price: "53000.00",
-      qty: "0.00016",
-      quoteQty: "8.48",
-      commission: 0.006,
-      commissionAsset: "USDT",
-      time: 1234,
-    }],
+    queryOrder: async (id) => (id === filledId ? filled : null),
+    tradesForOrder: async () => [
+      {
+        symbol: "BTCUSDT",
+        orderId: 291,
+        tradeId: 930,
+        price: "53000.00",
+        qty: "0.00016",
+        quoteQty: "8.48",
+        commission: 0.006,
+        commissionAsset: "USDT",
+        time: 1234,
+      },
+    ],
   });
 
   assert.equal(report.ok, false);
@@ -1073,19 +1142,24 @@ test("a missing-trades gap is retried after the local executed quantity already 
   });
   let tradesVisible = false;
   const exchange: ExchangeView = {
-    openOrders: async () => tradesVisible ? [] : [partial],
-    queryOrder: async () => tradesVisible ? terminal : partial,
-    tradesForOrder: async () => tradesVisible ? [{
-      symbol: "BTCUSDT",
-      orderId: 395,
-      tradeId: 9395,
-      price: "53000.00",
-      qty: "0.00010",
-      quoteQty: "5.30",
-      commission: 0.004,
-      commissionAsset: "USDT",
-      time: 1234,
-    }] : [],
+    openOrders: async () => (tradesVisible ? [] : [partial]),
+    queryOrder: async () => (tradesVisible ? terminal : partial),
+    tradesForOrder: async () =>
+      tradesVisible
+        ? [
+            {
+              symbol: "BTCUSDT",
+              orderId: 395,
+              tradeId: 9395,
+              price: "53000.00",
+              qty: "0.00010",
+              quoteQty: "5.30",
+              commission: 0.004,
+              commissionAsset: "USDT",
+              time: 1234,
+            },
+          ]
+        : [],
   };
   const options = { tradeBackfillRetryDelaysMs: [], sleepFn: async () => {} };
 

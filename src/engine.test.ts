@@ -1502,7 +1502,10 @@ test("would-match rejection retries deterministically and logs the reprice", asy
   assert.equal(sell.price, "57000.00");
   assert.equal(store.ordersByStatus("REJECTED").length, 1, "rejected attempt row is closed, not lost");
   assert.ok(events.some((e) => e.includes("would immediately match")));
-  assert.ok(events.some((e) => e.includes("repricing SELL: L6 -> L7")), "every reprice is logged");
+  assert.ok(
+    events.some((e) => e.includes("repricing SELL: L6 -> L7")),
+    "every reprice is logged",
+  );
   store.close();
 });
 
@@ -2694,7 +2697,10 @@ test("Amendment 2026-09-24 B: a restart out of range starts with buys paused, pl
   await engine.onCandleClose({ openTime: 2, open: 55000, high: 55000, low: 55000, close: 55000 });
   assert.equal(engine.buysPaused, null);
   assert.ok(alerts.some((a) => /Buys resumed/.test(a)));
-  assert.ok(gateway.placed.some((p) => p.side === "BUY"), "buys arm once the price is back inside");
+  assert.ok(
+    gateway.placed.some((p) => p.side === "BUY"),
+    "buys arm once the price is back inside",
+  );
   store.close();
 });
 
@@ -2721,7 +2727,11 @@ test("Amendment 2026-09-24 B: a ledger holds a grid once it has an open order fo
   assert.equal(ledgerHoldsGrid(store, CONFIG), false, "a fresh ledger is a fresh grid");
   await engine.start(55499, 55501);
   assert.equal(ledgerHoldsGrid(store, CONFIG), true);
-  assert.equal(ledgerHoldsGrid(store, { ...CONFIG, symbol: "ETHUSDT" }), false, "another symbol's orders do not count");
+  assert.equal(
+    ledgerHoldsGrid(store, { ...CONFIG, symbol: "ETHUSDT" }),
+    false,
+    "another symbol's orders do not count",
+  );
   store.close();
 });
 
@@ -2732,7 +2742,6 @@ test("review: shadow orders expire at restart, so they are no grid (shadow inven
   assert.equal(ledgerHoldsGrid(store, { ...CONFIG, shadowMode: true }), false);
   store.close();
 });
-
 
 // ---- 2026-10-17: pending-pair retry throttle and the reprice direction ----------
 
@@ -2751,7 +2760,11 @@ test("a pending SELL that keeps being refused is retried at most every 2s, not o
       lastExecutedPrice: "55000.00",
     }),
   );
-  assert.equal(store.pendingPairs("BTCUSDT").length, 1, "every attempt was refused, so the obligation is durable");
+  assert.equal(
+    store.pendingPairs("BTCUSDT").length,
+    1,
+    "every attempt was refused, so the obligation is durable",
+  );
 
   const afterFill = gateway.attempts;
   // A whipsaw: fifty book updates inside one second, the exchange refusing each time.
@@ -2813,11 +2826,17 @@ test("a refused SELL never lands below its lot's intended level, even when a low
   store.close();
 });
 
-
 // ---- 2026-10-17: an order the exchange refused is not an order of unknown fate ----
 
-const NO_BALANCE = () => new OrderRefused("insufficient balance", "Account has insufficient balance for requested action.");
-const candleInRange = (at: number): Candle => ({ openTime: at - 60_000, open: 55000, high: 55050, low: 54950, close: 55000 });
+const NO_BALANCE = () =>
+  new OrderRefused("insufficient balance", "Account has insufficient balance for requested action.");
+const candleInRange = (at: number): Candle => ({
+  openTime: at - 60_000,
+  open: 55000,
+  high: 55050,
+  low: 54950,
+  close: 55000,
+});
 
 test("a BUY refused for balance pauses buys; it never halts and never cancels the book", async () => {
   let clock = 5_000_000;
@@ -2827,7 +2846,11 @@ test("a BUY refused for balance pauses buys; it never halts and never cancels th
 
   assert.equal(engine.halted, false, "a refusal is a known outcome, not a reason to cancel everything");
   assert.equal(gateway.cancelAllCalls, 0);
-  assert.equal(gateway.attempts, 1, "the arming pass stops at the first refusal: every level is the same size");
+  assert.equal(
+    gateway.attempts,
+    1,
+    "the arming pass stops at the first refusal: every level is the same size",
+  );
   assert.equal(store.openOrders().length, 0);
   assert.equal(store.ordersByStatus("REJECTED").length, 1, "the write-ahead row is closed, not left pending");
   assert.match(engine.buysPaused ?? "", /insufficient balance/);
@@ -2846,7 +2869,10 @@ test("a BUY refused for balance pauses buys; it never halts and never cancels th
   clock += 10 * 60_000;
   await engine.onCandleClose(candleInRange(clock));
   assert.equal(engine.buysPaused, null, "the pause lifts by itself");
-  assert.ok(store.openOrders().some((o) => o.side === "BUY"), "buys are resting again");
+  assert.ok(
+    store.openOrders().some((o) => o.side === "BUY"),
+    "buys are resting again",
+  );
   store.close();
 });
 
@@ -2908,7 +2934,6 @@ test("a placement error that proves nothing still halts: the outcome is unknown"
   store.close();
 });
 
-
 test("a would-match reprice climbs a level per attempt instead of re-sending the refused price", async () => {
   const { engine, store, gateway, events } = build();
   await engine.start(55499, 55501);
@@ -2928,8 +2953,16 @@ test("a would-match reprice climbs a level per attempt instead of re-sending the
       lastExecutedPrice: "55000.00",
     }),
   );
-  assert.deepEqual(tried, ["56000.00", "57000.00", "58000.00", "59000.00", "60000.00"], "five different prices, each above the last");
-  assert.equal(store.pendingPairs("BTCUSDT").length, 1, "nothing placeable: durable, retried on a later tick");
+  assert.deepEqual(
+    tried,
+    ["56000.00", "57000.00", "58000.00", "59000.00", "60000.00"],
+    "five different prices, each above the last",
+  );
+  assert.equal(
+    store.pendingPairs("BTCUSDT").length,
+    1,
+    "nothing placeable: durable, retried on a later tick",
+  );
   assert.ok(events.some((e) => e.includes("repricing SELL: L6 -> L7")));
   store.close();
 });
@@ -2949,7 +2982,10 @@ test("a SELL refused for balance is a ledger/exchange disagreement: quarantine, 
     }),
   );
   assert.equal(engine.quarantined, true);
-  assert.match(engine.quarantineReason ?? "", /insufficient balance: the ledger holds base the account does not/);
+  assert.match(
+    engine.quarantineReason ?? "",
+    /insufficient balance: the ledger holds base the account does not/,
+  );
   assert.equal(engine.halted, false, "quarantine keeps resting SELLs; a halt would cancel them");
   assert.equal(store.pendingPairs("BTCUSDT").length, 1, "the obligation survives for reconcile");
   assert.ok(alerts.some((a) => a.startsWith("QUARANTINE:")));
@@ -2959,7 +2995,6 @@ test("a SELL refused for balance is a ledger/exchange disagreement: quarantine, 
   assert.ok(gateway.canceled.length > 0, "cleanup cancelled the resting BUYs and kept the SELLs");
   store.close();
 });
-
 
 test("2026-10-17: a burst of book updates queues ONE engine task, and the gate still sees every one", async () => {
   const { engine, store, gateway, gate } = build();
@@ -2993,11 +3028,11 @@ test("2026-10-17: a burst of book updates queues ONE engine task, and the gate s
   store.close();
 });
 
-
 test("our own order-rate guard pauses buys for seconds, quietly, and never backs a SELL off", async () => {
   let clock = 9_000_000;
   const { engine, gateway, alerts, store } = build({}, undefined, () => clock);
-  gateway.refuse = (p) => (p.side === "BUY" ? new OrderRefused("order-rate guard", "local order-rate guard: 46 orders") : null);
+  gateway.refuse = (p) =>
+    p.side === "BUY" ? new OrderRefused("order-rate guard", "local order-rate guard: 46 orders") : null;
   await engine.start(55499, 55501);
   assert.match(engine.buysPaused ?? "", /order-rate guard/);
   assert.equal(alerts.length, 0, "a throttle that clears by itself is not an alert");
@@ -3018,7 +3053,14 @@ test("two pairings of one origin have separate retry gates", async () => {
   const clock = 11_000_000;
   const { engine, store, gateway } = build({}, undefined, () => clock);
   await engine.start(55499, 55501);
-  const base = { originClientOrderId: "g1_B_L5_origin", symbol: "BTCUSDT", side: "SELL" as const, generation: 1, costBasisQuote: 9.9, createdAt: clock };
+  const base = {
+    originClientOrderId: "g1_B_L5_origin",
+    symbol: "BTCUSDT",
+    side: "SELL" as const,
+    generation: 1,
+    costBasisQuote: 9.9,
+    createdAt: clock,
+  };
   store.addPendingPair({ ...base, sourceClientOrderId: "g1_B_L5_origin", level: 6, qty: "0.00018" });
   store.addPendingPair({ ...base, sourceClientOrderId: "g1_S_L6_remainder", level: 7, qty: "0.00010" });
   // Only the first is refused. The second is a different pairing and must still go out.
@@ -3031,18 +3073,32 @@ test("two pairings of one origin have separate retry gates", async () => {
 });
 
 test("a SELL refused for balance quarantines only when the account really is short", async () => {
-  for (const [held, expectQuarantine] of [["0", true], ["1", false]] as const) {
+  for (const [held, expectQuarantine] of [
+    ["0", true],
+    ["1", false],
+  ] as const) {
     const { engine, store, gateway } = build();
-    (gateway as unknown as { accountBaseQty: (a: string) => Promise<string> }).accountBaseQty = async () => held;
+    (gateway as unknown as { accountBaseQty: (a: string) => Promise<string> }).accountBaseQty = async () =>
+      held;
     await engine.start(55499, 55501);
     const buy = gateway.placed.find((p) => p.price === "55000.00")!;
     gateway.refuse = (p) => (p.side === "SELL" ? NO_BALANCE() : null);
     await engine.onExecutionReport(
-      report({ clientOrderId: buy.clientOrderId, status: "FILLED", executedQty: "0.00018", cummulativeQuoteQty: "9.90", lastExecutedPrice: "55000.00" }),
+      report({
+        clientOrderId: buy.clientOrderId,
+        status: "FILLED",
+        executedQty: "0.00018",
+        cummulativeQuoteQty: "9.90",
+        lastExecutedPrice: "55000.00",
+      }),
     );
     assert.equal(engine.quarantined, expectQuarantine, `account holds ${held} BTC`);
     if (!expectQuarantine) {
-      assert.match(engine.buysPaused ?? "", /insufficient balance/, "treated as a transient refusal: pairing retried, buys wait");
+      assert.match(
+        engine.buysPaused ?? "",
+        /insufficient balance/,
+        "treated as a transient refusal: pairing retried, buys wait",
+      );
     }
     assert.equal(store.pendingPairs("BTCUSDT").length, 1);
     await engine.quarantineNow("test: drain");
@@ -3063,7 +3119,6 @@ test("a gate that throws on a book update halts the engine instead of escaping i
   store.close();
 });
 
-
 test("a SELL refused for balance while the account HOLDS the base quarantines after five in a row", async () => {
   let clock = 15_000_000;
   const { engine, store, gateway } = build({}, undefined, () => clock);
@@ -3072,7 +3127,13 @@ test("a SELL refused for balance while the account HOLDS the base quarantines af
   const buy = gateway.placed.find((p) => p.price === "55000.00")!;
   gateway.refuse = (p) => (p.side === "SELL" ? NO_BALANCE() : null);
   await engine.onExecutionReport(
-    report({ clientOrderId: buy.clientOrderId, status: "FILLED", executedQty: "0.00018", cummulativeQuoteQty: "9.90", lastExecutedPrice: "55000.00" }),
+    report({
+      clientOrderId: buy.clientOrderId,
+      status: "FILLED",
+      executedQty: "0.00018",
+      cummulativeQuoteQty: "9.90",
+      lastExecutedPrice: "55000.00",
+    }),
   );
   for (let i = 0; i < 3; i++) {
     assert.equal(engine.quarantined, false, `refusal ${i + 1}: the account holds the base, so still a retry`);
@@ -3098,7 +3159,10 @@ test("the host can hold new buys and release them; sells and pairings are untouc
   engine.releaseBuys("alert-channel");
   await engine.onBookTicker(55499, 55501); // drains the queue the release enqueued
   assert.equal(engine.buysPaused, null);
-  assert.ok(gateway.placed.some((p) => p.side === "BUY"), "armed once released");
+  assert.ok(
+    gateway.placed.some((p) => p.side === "BUY"),
+    "armed once released",
+  );
   assert.ok(events.some((e) => e.includes("buys held")) && events.some((e) => e.includes("buys released")));
   store.close();
 });

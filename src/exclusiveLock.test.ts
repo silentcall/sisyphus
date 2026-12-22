@@ -51,7 +51,8 @@ test("regression: real and symlink database paths resolve to one migration lock 
 test("missing flock is reported legibly", () => {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-lock-missing-"));
   assert.throws(
-    () => acquireDatabaseLock(join(dir, "gridbot.db"), { flockCommand: "definitely-not-a-real-flock-command" }),
+    () =>
+      acquireDatabaseLock(join(dir, "gridbot.db"), { flockCommand: "definitely-not-a-real-flock-command" }),
     /flock.*unavailable/i,
   );
 });

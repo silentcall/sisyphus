@@ -47,7 +47,12 @@ export class BinanceApiError extends Error {
  *  a message to match: rewording the text must not change how it is handled. */
 export class LocalOrderRateGuard extends BinanceApiError {
   constructor(count: number, path: string) {
-    super(429, null, `local order-rate guard: ${count} orders in the last 10 s (limit 50); order placement was not sent`, path);
+    super(
+      429,
+      null,
+      `local order-rate guard: ${count} orders in the last 10 s (limit 50); order placement was not sent`,
+      path,
+    );
     this.name = "LocalOrderRateGuard";
   }
 }
@@ -61,7 +66,8 @@ export function isWouldMatchError(error: unknown): error is BinanceApiError {
 }
 
 /** Why an order-placement error DEFINITELY means "no order exists". */
-export type PlacementRefusal = "insufficient balance" | "rate limited" | "order-rate guard" | "price band" | "clock skew";
+export type PlacementRefusal =
+  "insufficient balance" | "rate limited" | "order-rate guard" | "price band" | "clock skew";
 
 /**
  * An ALLOW-LIST of errors that prove the exchange did not place the order.
@@ -86,10 +92,16 @@ export function placementRefusal(error: unknown): PlacementRefusal | null {
   // waits seconds, not the minutes a real 429 earns.
   if (error instanceof LocalOrderRateGuard) return "order-rate guard";
   if (error.status === 429 || error.binanceCode === -1015) return "rate limited";
-  if (error.binanceCode === -2010 && /^Account has insufficient balance for requested action\.?$/i.test(error.detail.trim())) {
+  if (
+    error.binanceCode === -2010 &&
+    /^Account has insufficient balance for requested action\.?$/i.test(error.detail.trim())
+  ) {
     return "insufficient balance";
   }
-  if (error.binanceCode === -1013 && /^Filter failure: PERCENT_PRICE(_BY_SIDE)?\.?$/i.test(error.detail.trim())) {
+  if (
+    error.binanceCode === -1013 &&
+    /^Filter failure: PERCENT_PRICE(_BY_SIDE)?\.?$/i.test(error.detail.trim())
+  ) {
     return "price band";
   }
   if (error.binanceCode === -1021) return "clock skew";
@@ -167,7 +179,11 @@ export class BinanceRest {
    *  and still inside its own 10 s window (a stale reading proves nothing). */
   #orderRateGuardTripped(): boolean {
     const seen = this.orderCount10s;
-    return seen !== null && this.#nowFn() - seen.seenAtMs < ORDER_COUNT_WINDOW_MS && seen.count >= ORDER_COUNT_GUARD;
+    return (
+      seen !== null &&
+      this.#nowFn() - seen.seenAtMs < ORDER_COUNT_WINDOW_MS &&
+      seen.count >= ORDER_COUNT_GUARD
+    );
   }
 
   /** Unauthenticated market/data endpoint. */
@@ -344,10 +360,7 @@ export class BinanceRest {
  * A free function rather than a method so it keeps the narrow
  * `Pick<BinanceRest, "signed">` dependency its call sites already use.
  */
-export async function accountBaseQty(
-  rest: Pick<BinanceRest, "signed">,
-  baseAsset: string,
-): Promise<string> {
+export async function accountBaseQty(rest: Pick<BinanceRest, "signed">, baseAsset: string): Promise<string> {
   // Typed optional deliberately: this is a cast over `unknown`, and the old
   // shape tolerated an absent field via `?? 0`. Keep tolerating it — a missing
   // component understates the balance, so the sufficiency test refuses rather

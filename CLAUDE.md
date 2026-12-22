@@ -13,7 +13,7 @@ A green suite has hidden inventory-destroying bugs on this repo more than once.
 Passing tests are not evidence. Before reporting anything as done:
 
 1. Run the gates yourself and read the exit status: `npm test`, `npx tsc
-   --noEmit`, `npx eslint .`. Do not report a subagent's claim about them.
+--noEmit`, `npx eslint .`. Do not report a subagent's claim about them.
 2. Read the whole diff, not the summary of it.
 3. Adversarially review the change AND its seams yourself. Per-change reviews
    miss seam bugs; the worst defect found so far lived between two separately

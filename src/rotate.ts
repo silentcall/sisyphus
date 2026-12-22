@@ -545,7 +545,7 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
               symbol: plan.fromSymbol,
               kind: "DUST",
               qty: p.dustQty,
-              costBasisQuote: totalQty > 0 ? p.costBasisQuote * dustQty / totalQty : 0,
+              costBasisQuote: totalQty > 0 ? (p.costBasisQuote * dustQty) / totalQty : 0,
               note,
               now: now(),
             });

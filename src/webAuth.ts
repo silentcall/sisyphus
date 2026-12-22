@@ -64,10 +64,7 @@ export function sha256Hex(value: string): string {
 }
 
 function controlTokenHash(token: string): string {
-  return createHash("sha256")
-    .update(CONTROL_TOKEN_HASH_DOMAIN, "utf8")
-    .update(token, "utf8")
-    .digest("hex");
+  return createHash("sha256").update(CONTROL_TOKEN_HASH_DOMAIN, "utf8").update(token, "utf8").digest("hex");
 }
 
 export interface ControlTokenSyncResult {

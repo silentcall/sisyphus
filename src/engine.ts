@@ -1411,7 +1411,10 @@ export class Engine {
       const next: number | null =
         stepped >= 0 && stepped < this.levels.length ? this.#nearestPlaceableLevel(side, stepped) : null;
       if (next !== null) {
-        this.#d.onEvent("pair", `repricing ${side}: L${level} -> L${next} (the exchange rejected L${level} as would-match)`);
+        this.#d.onEvent(
+          "pair",
+          `repricing ${side}: L${level} -> L${next} (the exchange rejected L${level} as would-match)`,
+        );
       }
       level = next;
     }
@@ -1491,7 +1494,11 @@ export class Engine {
         if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
         const now = this.#d.nowFn();
         const gateKey =
-          pairOf === null ? null : pendingId !== undefined ? this.#sourceOfPending(pendingId) ?? pairOf : pairOf;
+          pairOf === null
+            ? null
+            : pendingId !== undefined
+              ? (this.#sourceOfPending(pendingId) ?? pairOf)
+              : pairOf;
         if (e.reason === "order-rate guard") {
           // Our own throttle: it clears within seconds. No alert, no long
           // backoff; the arming pass resumes at the next candle close.
@@ -1633,7 +1640,8 @@ export class Engine {
     const pendingNow = this.#d.store.pendingPairs(this.#d.config.symbol);
     const live = new Set(pendingNow.map((p) => p.sourceClientOrderId));
     for (const origin of this.#pairRetryAt.keys()) if (!live.has(origin)) this.#pairRetryAt.delete(origin);
-    for (const source of this.#sellBalanceRefusals.keys()) if (!live.has(source)) this.#sellBalanceRefusals.delete(source);
+    for (const source of this.#sellBalanceRefusals.keys())
+      if (!live.has(source)) this.#sellBalanceRefusals.delete(source);
     for (const pending of pendingNow) {
       if (this.#halted || this.#quarantined) return;
       const origin = this.#d.store.getOrder(pending.originClientOrderId);
@@ -1840,7 +1848,8 @@ export class Engine {
   }
 
   #sourceOfPending(pendingId: number): string | undefined {
-    return this.#d.store.pendingPairs(this.#d.config.symbol).find((p) => p.id === pendingId)?.sourceClientOrderId;
+    return this.#d.store.pendingPairs(this.#d.config.symbol).find((p) => p.id === pendingId)
+      ?.sourceClientOrderId;
   }
 
   /** True when the account does NOT hold the base the ledger says the bot owns,

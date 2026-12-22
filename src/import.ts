@@ -6,11 +6,7 @@ import { pathToFileURL } from "node:url";
 
 import { BinanceRest, accountBaseQty } from "./binanceRest.js";
 import { loadConfigFile, loadCredentials } from "./config.js";
-import {
-  addBaseQuantities,
-  sellableBuyObligation,
-  type SymbolFilters,
-} from "./exchangeFilters.js";
+import { addBaseQuantities, sellableBuyObligation, type SymbolFilters } from "./exchangeFilters.js";
 import { FileLogger } from "./logger.js";
 import type { ExchangeOrder, ExchangeTrade } from "./reconcile.js";
 import {
@@ -114,13 +110,15 @@ export async function runImport(opts: ImportOptions): Promise<ImportResult> {
   const prepared = new Map<string, PreparedTrade[]>();
   for (const order of selected) {
     if (order.symbol !== opts.symbol) throw new Error(`${order.clientOrderId}: symbol mismatch`);
-    if (!knownStatus(order.status)) throw new Error(`${order.clientOrderId}: unsupported status ${order.status}`);
+    if (!knownStatus(order.status))
+      throw new Error(`${order.clientOrderId}: unsupported status ${order.status}`);
     if (order.side === "SELL" && !opts.sellOrigins.has(order.clientOrderId)) {
-      throw new Error(`${order.clientOrderId}: imported SELL requires an explicit inventory origin and cost basis`);
+      throw new Error(
+        `${order.clientOrderId}: imported SELL requires an explicit inventory origin and cost basis`,
+      );
     }
-    const trades = Number(order.executedQty) > 0
-      ? await opts.exchange.tradesForOrder(order.symbol, order.orderId)
-      : [];
+    const trades =
+      Number(order.executedQty) > 0 ? await opts.exchange.tradesForOrder(order.symbol, order.orderId) : [];
     if (Number(order.executedQty) > 0 && trades.length === 0) {
       throw new Error(`${order.clientOrderId}: fee gate refused import because myTrades returned no trades`);
     }
@@ -309,8 +307,14 @@ async function main(): Promise<void> {
     },
     tradesForOrder: async (symbol, orderId) => {
       const rows = (await rest.signed("GET", "/api/v3/myTrades", { symbol, orderId })) as Array<{
-        id: number; orderId: number; price: string; qty: string; quoteQty: string;
-        commission: string; commissionAsset: string | null; time: number;
+        id: number;
+        orderId: number;
+        price: string;
+        qty: string;
+        quoteQty: string;
+        commission: string;
+        commissionAsset: string | null;
+        time: number;
       }>;
       return rows.map((row) => ({
         symbol,
@@ -348,21 +352,26 @@ async function main(): Promise<void> {
       exclusiveLockHeld: true,
       clearQuarantine: args.includes("--clear-quarantine"),
       sellOrigins,
-      onUnexplained: (order) => console.log(
-        `${order.clientOrderId} ${order.side} ${order.origQty} @ ${order.price} executed=${order.executedQty} status=${order.status}`,
-      ),
-      ...(manualQty === undefined ? {} : {
-        manualAdjustment: {
-          kind: args.includes("--manual-dust") ? "DUST" as const : "MANUAL_INVENTORY" as const,
-          qty: manualQty,
-          costBasisQuote: Number(values(args, "--manual-cost")[0] ?? "0"),
-          note: values(args, "--manual-note")[0] ?? "operator-declared pre-existing inventory",
-        },
-      }),
+      onUnexplained: (order) =>
+        console.log(
+          `${order.clientOrderId} ${order.side} ${order.origQty} @ ${order.price} executed=${order.executedQty} status=${order.status}`,
+        ),
+      ...(manualQty === undefined
+        ? {}
+        : {
+            manualAdjustment: {
+              kind: args.includes("--manual-dust") ? ("DUST" as const) : ("MANUAL_INVENTORY" as const),
+              qty: manualQty,
+              costBasisQuote: Number(values(args, "--manual-cost")[0] ?? "0"),
+              note: values(args, "--manual-note")[0] ?? "operator-declared pre-existing inventory",
+            },
+          }),
     });
     console.log(`imported: ${result.imported.length ? result.imported.join(", ") : "none"}`);
     console.log(`represented/account base: ${result.representedBaseQty}/${result.actualBaseQty}`);
-    console.log("A clean reconcile checks current exchange state; it does not prove historical ledger completeness.");
+    console.log(
+      "A clean reconcile checks current exchange state; it does not prove historical ledger completeness.",
+    );
   } finally {
     store.close();
     lock.release();

@@ -51,8 +51,14 @@
                card that reads as an alarm while nothing is wrong. It still routes
                through the server's confirmation. -->
           <div class="masthead-actions">
-            <button id="kill" class="button button-alarm button-compact" type="button"
-              aria-describedby="kill-note">Halt and cancel all orders</button>
+            <button
+              id="kill"
+              class="button button-alarm button-compact"
+              type="button"
+              aria-describedby="kill-note"
+            >
+              Halt and cancel all orders
+            </button>
             <label class="theme-pick">
               <span class="visually-hidden">Theme</span>
               <select id="theme" class="theme-select">
@@ -130,7 +136,12 @@
           </div>
           <div class="market-body">
             <div class="market-plot">
-              <div id="market-chart" class="chart market-chart" role="img" aria-labelledby="market-summary"></div>
+              <div
+                id="market-chart"
+                class="chart market-chart"
+                role="img"
+                aria-labelledby="market-summary"
+              ></div>
               <p id="market-summary" class="chart-summary"></p>
             </div>
             <dl id="conditions" class="conditions" aria-label="Market conditions"></dl>
@@ -184,9 +195,9 @@
             <details class="info">
               <summary aria-label="What Restart and Re-range do">ⓘ</summary>
               <p>
-                Restart runs whatever is saved and leaves resting orders in place. Re-range cancels the resting
-                orders and restarts on the range the latest scan derived; held coin is kept, not sold. Both show
-                exactly what they will do before you confirm.
+                Restart runs whatever is saved and leaves resting orders in place. Re-range cancels the
+                resting orders and restarts on the range the latest scan derived; held coin is kept, not sold.
+                Both show exactly what they will do before you confirm.
               </p>
             </details>
           </div>
@@ -198,20 +209,21 @@
             <legend>Stop</legend>
             <div class="control-row">
               <button id="stop" class="button" type="button">Stop, leave orders resting</button>
-              <button id="stop-cancel" class="button button-alarm" type="button">Cancel all orders and halt</button>
+              <button id="stop-cancel" class="button button-alarm" type="button">
+                Cancel all orders and halt
+              </button>
               <details class="info">
                 <summary aria-label="What each stop does to the orders">ⓘ</summary>
                 <p>
-                  Leaving orders resting means fills keep happening while the bot is down, and their paired sells
-                  are placed when it starts again. Cancelling halts the bot and keeps whatever coin it holds;
-                  restart to resume. Selling held coin at stop is not offered yet.
+                  Leaving orders resting means fills keep happening while the bot is down, and their paired
+                  sells are placed when it starts again. Cancelling halts the bot and keeps whatever coin it
+                  holds; restart to resume. Selling held coin at stop is not offered yet.
                 </p>
               </details>
             </div>
           </fieldset>
           <p id="rerange-note" class="notice notice-warn" role="status" hidden></p>
         </section>
-
 
         <!-- Candidates: the latest PERSISTED scan, never a fresh one. Read-only;
            nothing here places, cancels or rotates anything. -->
@@ -233,18 +245,71 @@
             </div>
           </div>
           <div class="activity-tabs" role="tablist" aria-label="Activity">
-            <button id="tab-orders" class="activity-tab" role="tab" type="button" aria-selected="true"
-              aria-controls="panel-orders">Orders <span id="orders-count" class="tab-count"></span></button>
-            <button id="tab-cycles" class="activity-tab" role="tab" type="button" aria-selected="false"
-              aria-controls="panel-cycles" tabindex="-1">Cycles</button>
-            <button id="tab-fills" class="activity-tab" role="tab" type="button" aria-selected="false"
-              aria-controls="panel-fills" tabindex="-1">Fills</button>
-            <button id="tab-days" class="activity-tab" role="tab" type="button" aria-selected="false"
-              aria-controls="panel-days" tabindex="-1">Days</button>
-            <button id="tab-performance" class="activity-tab" role="tab" type="button" aria-selected="false"
-              aria-controls="panel-performance" tabindex="-1">Performance</button>
-            <button id="tab-log" class="activity-tab" role="tab" type="button" aria-selected="false"
-              aria-controls="panel-log" tabindex="-1">Log</button>
+            <button
+              id="tab-orders"
+              class="activity-tab"
+              role="tab"
+              type="button"
+              aria-selected="true"
+              aria-controls="panel-orders"
+            >
+              Orders <span id="orders-count" class="tab-count"></span>
+            </button>
+            <button
+              id="tab-cycles"
+              class="activity-tab"
+              role="tab"
+              type="button"
+              aria-selected="false"
+              aria-controls="panel-cycles"
+              tabindex="-1"
+            >
+              Cycles
+            </button>
+            <button
+              id="tab-fills"
+              class="activity-tab"
+              role="tab"
+              type="button"
+              aria-selected="false"
+              aria-controls="panel-fills"
+              tabindex="-1"
+            >
+              Fills
+            </button>
+            <button
+              id="tab-days"
+              class="activity-tab"
+              role="tab"
+              type="button"
+              aria-selected="false"
+              aria-controls="panel-days"
+              tabindex="-1"
+            >
+              Days
+            </button>
+            <button
+              id="tab-performance"
+              class="activity-tab"
+              role="tab"
+              type="button"
+              aria-selected="false"
+              aria-controls="panel-performance"
+              tabindex="-1"
+            >
+              Performance
+            </button>
+            <button
+              id="tab-log"
+              class="activity-tab"
+              role="tab"
+              type="button"
+              aria-selected="false"
+              aria-controls="panel-log"
+              tabindex="-1"
+            >
+              Log
+            </button>
           </div>
 
           <div id="panel-orders" class="activity-panel" role="tabpanel" aria-labelledby="tab-orders">
@@ -254,10 +319,18 @@
 
           <div id="panel-cycles" class="activity-panel" role="tabpanel" aria-labelledby="tab-cycles" hidden>
             <ol id="cycles" class="rows"></ol>
-            <p id="cycles-empty" class="empty">No completed cycles yet. One completes when a buy fills and its sell fills.</p>
+            <p id="cycles-empty" class="empty">
+              No completed cycles yet. One completes when a buy fills and its sell fills.
+            </p>
           </div>
 
-          <div id="panel-fills" class="activity-panel fills-card" role="tabpanel" aria-labelledby="tab-fills" hidden>
+          <div
+            id="panel-fills"
+            class="activity-panel fills-card"
+            role="tabpanel"
+            aria-labelledby="tab-fills"
+            hidden
+          >
             <h3 id="fills-title" class="visually-hidden">Fills</h3>
             <ol id="fills" class="rows"></ol>
             <p id="fills-empty" class="empty">No fills yet. Buys fill as the price comes down to them.</p>
@@ -289,8 +362,13 @@
           <!-- Section 23: every number here is a MEASURED result read from a
              persisted snapshot the heartbeat built; nothing is projected,
              annualized, or computed on request. -->
-          <div id="panel-performance" class="activity-panel performance-panel" role="tabpanel"
-            aria-labelledby="tab-performance" hidden>
+          <div
+            id="panel-performance"
+            class="activity-panel performance-panel"
+            role="tabpanel"
+            aria-labelledby="tab-performance"
+            hidden
+          >
             <section class="perf-block figures" aria-labelledby="figures-title">
               <h3 id="figures-title" class="perf-title">Result</h3>
               <dl id="figures" class="figure-list"></dl>
@@ -316,7 +394,13 @@
             </section>
           </div>
 
-          <div id="panel-log" class="activity-panel log-card" role="tabpanel" aria-labelledby="tab-log" hidden>
+          <div
+            id="panel-log"
+            class="activity-panel log-card"
+            role="tabpanel"
+            aria-labelledby="tab-log"
+            hidden
+          >
             <h3 id="events-title" class="visually-hidden">Log</h3>
             <ol id="events" class="rows"></ol>
             <p id="events-empty" class="empty">No events recorded yet.</p>
@@ -345,7 +429,9 @@
           <p id="staged-banner" class="notice notice-warn" role="status" aria-live="polite" hidden></p>
           <form id="config-full-form" class="config">
             <div class="control-row suggest-row">
-              <button id="suggest-range" class="button button-quiet" type="button">Use suggested range</button>
+              <button id="suggest-range" class="button button-quiet" type="button">
+                Use suggested range
+              </button>
               <p id="suggest-note" class="control-note" role="status" hidden></p>
             </div>
             <div class="config-grid">
@@ -387,8 +473,8 @@
               </div>
               <dl id="backtest-result" class="grid-preview-list" hidden></dl>
               <p id="backtest-caveat" class="control-note" hidden>
-                A replay of past prices through the same engine, not a forecast. Fills are optimistic: no queue
-                position, no spread, no slippage. It flatters settings that trade often.
+                A replay of past prices through the same engine, not a forecast. Fills are optimistic: no
+                queue position, no spread, no slippage. It flatters settings that trade often.
               </p>
             </div>
             <details class="risk-limits">
@@ -405,11 +491,15 @@
                   <span id="config-state-maxUnrealizedLossQuote" class="config-value-state"></span>
                 </label>
               </div>
-              <p class="control-note">From this page a limit can only be lowered. Raising one is done on the host.</p>
+              <p class="control-note">
+                From this page a limit can only be lowered. Raising one is done on the host.
+              </p>
             </details>
             <p id="geometry-refusal" class="notice notice-warn" role="status" hidden></p>
             <div class="control-row settings-actions">
-              <button id="apply-settings" class="button button-primary" type="button">Save and restart</button>
+              <button id="apply-settings" class="button button-primary" type="button">
+                Save and restart
+              </button>
               <button id="config-full-submit" class="button button-quiet" type="submit">Save only</button>
               <button id="apply-range" class="button" type="button" disabled>Apply this range now</button>
               <details class="info">
@@ -422,7 +512,6 @@
           </form>
         </section>
 
-
         <section class="card config-readonly-card" aria-labelledby="setup-title">
           <div class="card-head">
             <div class="card-heading">
@@ -433,27 +522,27 @@
           <p class="control-note">These are changed on the host, not from this page.</p>
           <details class="all-settings">
             <summary>All settings</summary>
-          <h3 id="refused-title" class="perf-title">Changed on the host only</h3>
-          <dl id="refused-config" class="config-read-list">
-            <div data-refused-key="useTestnet">
-              <dt>useTestnet</dt>
-              <dd id="refused-useTestnet"></dd>
-            </div>
-            <div data-refused-key="shadowMode">
-              <dt>shadowMode</dt>
-              <dd id="refused-shadowMode"></dd>
-            </div>
-            <div data-refused-key="symbol">
-              <dt>symbol</dt>
-              <dd id="refused-symbol"></dd>
-            </div>
-            <div data-refused-key="autopilotEnabled">
-              <dt>autopilotEnabled</dt>
-              <dd id="refused-autopilotEnabled"></dd>
-            </div>
-          </dl>
-          <h3 id="readonly-title" class="perf-title">Read-only here</h3>
-          <dl id="readonly-config" class="config-read-list"></dl>
+            <h3 id="refused-title" class="perf-title">Changed on the host only</h3>
+            <dl id="refused-config" class="config-read-list">
+              <div data-refused-key="useTestnet">
+                <dt>useTestnet</dt>
+                <dd id="refused-useTestnet"></dd>
+              </div>
+              <div data-refused-key="shadowMode">
+                <dt>shadowMode</dt>
+                <dd id="refused-shadowMode"></dd>
+              </div>
+              <div data-refused-key="symbol">
+                <dt>symbol</dt>
+                <dd id="refused-symbol"></dd>
+              </div>
+              <div data-refused-key="autopilotEnabled">
+                <dt>autopilotEnabled</dt>
+                <dd id="refused-autopilotEnabled"></dd>
+              </div>
+            </dl>
+            <h3 id="readonly-title" class="perf-title">Read-only here</h3>
+            <dl id="readonly-config" class="config-read-list"></dl>
           </details>
         </section>
         <!-- Amendment 2026-08-14 key check, placed here by 2026-09-27d. Read-only
@@ -472,17 +561,27 @@
               <dd id="credential-withdrawals" class="credential-state credential-state-unknown">
                 Unknown: not checked yet
               </dd>
-              <dd class="credential-fix"><p id="credential-withdrawals-fix" class="notice notice-alarm" role="status" hidden></p></dd>
+              <dd class="credential-fix">
+                <p id="credential-withdrawals-fix" class="notice notice-alarm" role="status" hidden></p>
+              </dd>
             </div>
             <div>
               <dt>Spot trading only</dt>
-              <dd id="credential-spot" class="credential-state credential-state-unknown">Unknown: not checked yet</dd>
-              <dd class="credential-fix"><p id="credential-spot-fix" class="notice notice-alarm" role="status" hidden></p></dd>
+              <dd id="credential-spot" class="credential-state credential-state-unknown">
+                Unknown: not checked yet
+              </dd>
+              <dd class="credential-fix">
+                <p id="credential-spot-fix" class="notice notice-alarm" role="status" hidden></p>
+              </dd>
             </div>
             <div>
               <dt>Works only from your server's IP</dt>
-              <dd id="credential-ip" class="credential-state credential-state-unknown">Unknown: not checked yet</dd>
-              <dd class="credential-fix"><p id="credential-ip-fix" class="notice notice-alarm" role="status" hidden></p></dd>
+              <dd id="credential-ip" class="credential-state credential-state-unknown">
+                Unknown: not checked yet
+              </dd>
+              <dd class="credential-fix">
+                <p id="credential-ip-fix" class="notice notice-alarm" role="status" hidden></p>
+              </dd>
             </div>
           </dl>
           <div class="control-row">
@@ -490,11 +589,11 @@
             <details class="info">
               <summary aria-label="Where these results come from">ⓘ</summary>
               <p id="credentials-note">
-                The bot asks Binance what its key may do, every few hours, and shows the last answer. These results
-                describe the key this process last checked in the displayed mode (named by its .env file, never the
-                key itself); the panel cannot detect a same-mode key rotation before the next exchange check. It
-                never receives a key, tests a supplied key, or changes exchange permissions. Unsupported and stale
-                results are not safe results.
+                The bot asks Binance what its key may do, every few hours, and shows the last answer. These
+                results describe the key this process last checked in the displayed mode (named by its .env
+                file, never the key itself); the panel cannot detect a same-mode key rotation before the next
+                exchange check. It never receives a key, tests a supplied key, or changes exchange
+                permissions. Unsupported and stale results are not safe results.
               </p>
             </details>
           </div>
@@ -507,19 +606,17 @@
             <p id="candidates-age" class="section-meta"></p>
           </div>
           <ol id="candidates" class="rows"></ol>
-          <p id="candidates-empty" class="empty">
-            No comparison yet. Press Compare now.
-          </p>
+          <p id="candidates-empty" class="empty">No comparison yet. Press Compare now.</p>
           <div class="control-row">
             <button id="screen" class="button" type="button">Compare now</button>
             <details class="info">
               <summary aria-label="What Compare does">ⓘ</summary>
               <p>
                 Ranks the most traded pairs by how much their price swung back and forth over the last day,
-                which is what a grid earns from. The score is those swings per day, weighted by how much of the
-                day the pair actually traded; higher suits a grid better. It only reads the market: it never places, cancels or moves an
-                order. Switching the bot to another pair is a separate, deliberate step that cancels the
-                current grid.
+                which is what a grid earns from. The score is those swings per day, weighted by how much of
+                the day the pair actually traded; higher suits a grid better. It only reads the market: it
+                never places, cancels or moves an order. Switching the bot to another pair is a separate,
+                deliberate step that cancels the current grid.
               </p>
             </details>
             <p id="screen-status" class="control-note" role="status" aria-live="polite"></p>

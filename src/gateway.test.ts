@@ -72,17 +72,43 @@ test("RestGateway: other errors pass through untouched", async () => {
 
 test("RestGateway: errors that PROVE nothing was placed become OrderRefused", async () => {
   const cases: [BinanceApiError, string][] = [
-    [new BinanceApiError(400, -2010, "Account has insufficient balance for requested action.", "/api/v3/order"), "insufficient balance"],
-    [new BinanceApiError(429, null, "rate limited; order placement was not retried", "/api/v3/order"), "rate limited"],
+    [
+      new BinanceApiError(
+        400,
+        -2010,
+        "Account has insufficient balance for requested action.",
+        "/api/v3/order",
+      ),
+      "insufficient balance",
+    ],
+    [
+      new BinanceApiError(429, null, "rate limited; order placement was not retried", "/api/v3/order"),
+      "rate limited",
+    ],
     [new BinanceApiError(429, -1015, "Too many new orders.", "/api/v3/order"), "rate limited"],
     [new LocalOrderRateGuard(46, "/api/v3/order"), "order-rate guard"],
     // Told apart by TYPE, not by wording: Binance's own 429 with the same text is a real one.
-    [new BinanceApiError(429, null, "local order-rate guard: 46 orders in the last 10 s", "/api/v3/order"), "rate limited"],
+    [
+      new BinanceApiError(429, null, "local order-rate guard: 46 orders in the last 10 s", "/api/v3/order"),
+      "rate limited",
+    ],
     [new BinanceApiError(400, -1013, "Filter failure: PERCENT_PRICE_BY_SIDE", "/api/v3/order"), "price band"],
-    [new BinanceApiError(400, -1021, "Timestamp for this request is outside of the recvWindow.", "/api/v3/order"), "clock skew"],
+    [
+      new BinanceApiError(
+        400,
+        -1021,
+        "Timestamp for this request is outside of the recvWindow.",
+        "/api/v3/order",
+      ),
+      "clock skew",
+    ],
   ];
   for (const [error, reason] of cases) {
-    const rest = { signed: async () => { throw error; } };
+    const rest = {
+      signed: async () => {
+        throw error;
+      },
+    };
     await assert.rejects(
       () => new RestGateway(rest).placeLimitMaker(ORDER),
       (e: unknown) => e instanceof OrderRefused && e.reason === reason,
@@ -95,8 +121,18 @@ test("RestGateway: an error that does not prove it stays unknown and is never Or
   const unknown: unknown[] = [
     new BinanceApiError(0, null, "network error: outcome unknown and POST was not retried", "/api/v3/order"),
     new BinanceApiError(503, null, "Service Unavailable", "/api/v3/order"),
-    new BinanceApiError(503, -1007, "Timeout waiting for response from backend server. Send status unknown.", "/api/v3/order"),
-    new BinanceApiError(500, -1006, "An unexpected response was received from the message bus.", "/api/v3/order"),
+    new BinanceApiError(
+      503,
+      -1007,
+      "Timeout waiting for response from backend server. Send status unknown.",
+      "/api/v3/order",
+    ),
+    new BinanceApiError(
+      500,
+      -1006,
+      "An unexpected response was received from the message bus.",
+      "/api/v3/order",
+    ),
     new BinanceApiError(400, -2010, "Duplicate order sent.", "/api/v3/order"),
     // -1013 is deterministic unless it is the market-following price band: a
     // wrong tick, lot or notional means OUR filters or rounding are wrong.
@@ -105,15 +141,29 @@ test("RestGateway: an error that does not prove it stays unknown and is never Or
     new BinanceApiError(400, -1013, "Filter failure: PRICE_FILTER", "/api/v3/order"),
     new BinanceApiError(400, -1013, "Invalid quantity.", "/api/v3/order"),
     // The phrase must be the whole message, not a mention inside another one.
-    new BinanceApiError(400, -2010, "Duplicate order sent. (no insufficient balance involved)", "/api/v3/order"),
-    new BinanceApiError(400, -2010, "Account has insufficient balance for requested action and also something else", "/api/v3/order"),
+    new BinanceApiError(
+      400,
+      -2010,
+      "Duplicate order sent. (no insufficient balance involved)",
+      "/api/v3/order",
+    ),
+    new BinanceApiError(
+      400,
+      -2010,
+      "Account has insufficient balance for requested action and also something else",
+      "/api/v3/order",
+    ),
     new BinanceApiError(400, -9999, "a code this build has never seen", "/api/v3/order"),
     new BinanceHaltError("HTTP 418 (IP auto-ban)"),
     new Error("not even a Binance error"),
   ];
   for (const error of unknown) {
     assert.equal(placementRefusal(error), null, String((error as Error).message));
-    const rest = { signed: async () => { throw error; } };
+    const rest = {
+      signed: async () => {
+        throw error;
+      },
+    };
     await assert.rejects(
       () => new RestGateway(rest).placeLimitMaker(ORDER),
       (e: unknown) => e === error,

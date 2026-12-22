@@ -74,11 +74,11 @@ losing money looked much like a broken bot making it.
 
 Colour now runs on three separate axes:
 
-| Axis  | Tokens | Means |
-| ----- | ------ | ----- |
-| Money | `--gain #4cc38a`, `--loss #f2685f` | the sign of a money figure, nothing else |
-| State | `--ok #5ec8d8`, `--warn #d8a84a`, `--alarm #f4726a` | warn and alarm stay filled chips |
-| Side  | `--buy #8f9de2`, `--sell #c19bd8` | order side; ladder position already says it |
+| Axis  | Tokens                                              | Means                                       |
+| ----- | --------------------------------------------------- | ------------------------------------------- |
+| Money | `--gain #4cc38a`, `--loss #f2685f`                  | the sign of a money figure, nothing else    |
+| State | `--ok #5ec8d8`, `--warn #d8a84a`, `--alarm #f4726a` | warn and alarm stay filled chips            |
+| Side  | `--buy #8f9de2`, `--sell #c19bd8`                   | order side; ladder position already says it |
 
 `--primary #dfe5ee` is the primary button, which used to be the buy colour.
 The equity line is `--text`: it is money over time and can be either sign.

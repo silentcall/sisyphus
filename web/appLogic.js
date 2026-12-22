@@ -252,7 +252,8 @@
         if ((m = /^gate RED: spike cooldown: (\d+) min remaining/.exec(message))) {
           return said(`Buying paused: a sharp price spike, ${m[1]} min of cooldown left`, "warn");
         }
-        if (/^gate RED: spread/.test(message)) return said("Buying paused: the spread is unusually wide", "warn");
+        if (/^gate RED: spread/.test(message))
+          return said("Buying paused: the spread is unusually wide", "warn");
         if ((m = /^gate RED: (.+)$/.exec(message))) return said(`Buying paused: ${m[1]}`, "warn");
         if ((m = /^re-arm BUY at L(\d+) deferred/.exec(message))) {
           return said(`The buy at grid ${m[1]} waits until buying is allowed again`, "warn");
@@ -265,7 +266,8 @@
         return said(`Bot halted: ${message}`, "alarm");
       case "risk":
         if ((m = /^buys paused: (.+)$/.exec(message))) return said(`Buying paused: ${m[1]}`, "warn");
-        if (/^buys resumed/.test(message)) return said("Buying resumed: the price is back inside the range", "ok");
+        if (/^buys resumed/.test(message))
+          return said("Buying resumed: the price is back inside the range", "ok");
         break;
       case "cycle":
         if ((m = /^cycle (partially )?closed at L(\d+): PnL (-?[\d.]+) \(fees ([\d.]+)\)/.exec(message))) {
@@ -287,7 +289,8 @@
         }
         break;
       case "pair":
-        if (/^PENDING_PAIR for .+ placed/.test(message)) return said("Placed the sell that pairs a filled buy");
+        if (/^PENDING_PAIR for .+ placed/.test(message))
+          return said("Placed the sell that pairs a filled buy");
         if (/rejected: would immediately match/.test(message)) {
           return said("Held a sell back: the price was already past it, so it would have filled at once");
         }
@@ -302,23 +305,32 @@
         break;
       case "ws":
         if (/^websocket connected/.test(message)) return said("Connected to the exchange", "ok");
-        if (/^user data stream subscribed/.test(message)) return said("Receiving live updates about your orders", "ok");
-        if (/^reconnecting: market data stale/.test(message)) return said("Market data went quiet, reconnecting", "warn");
+        if (/^user data stream subscribed/.test(message))
+          return said("Receiving live updates about your orders", "ok");
+        if (/^reconnecting: market data stale/.test(message))
+          return said("Market data went quiet, reconnecting", "warn");
         if (/^websocket reconnect in/.test(message)) return said("Connection dropped, reconnecting", "warn");
         break;
       case "stream":
         if (/pausing new orders/.test(message)) {
-          return said("Order updates interrupted: new orders paused until nothing missed is confirmed", "alarm");
+          return said(
+            "Order updates interrupted: new orders paused until nothing missed is confirmed",
+            "alarm",
+          );
         }
         if (/reconciled/.test(message)) return said("Order updates restored and checked: resuming", "ok");
         break;
       case "fee":
-        if (/^buys paused for fee integrity/.test(message)) return said("Buying paused: a fee could not be valued yet", "warn");
+        if (/^buys paused for fee integrity/.test(message))
+          return said("Buying paused: a fee could not be valued yet", "warn");
         if (/resolved/.test(message)) return said("Fee valuation resolved: buying can resume", "ok");
         break;
       case "warn":
         if (/assumes the BNB discount but fees are paid in/.test(message)) {
-          return said("The fee setting assumes the BNB discount, but the discount is not active on the account", "warn");
+          return said(
+            "The fee setting assumes the BNB discount, but the discount is not active on the account",
+            "warn",
+          );
         }
         return said(message, "warn");
       case "quarantine":
@@ -337,12 +349,14 @@
         if (/^config applied and restart requested \(web UI\)$/.test(message)) {
           return said("Settings saved and the bot restarted from this page");
         }
-        if (/^restart requested \(web UI\)$/.test(message)) return said("The bot was restarted from this page");
+        if (/^restart requested \(web UI\)$/.test(message))
+          return said("The bot was restarted from this page");
         if (/^stop requested \(web UI\)$/.test(message)) return said("The bot was stopped from this page");
         if (/^SIG(TERM|INT)$/.test(message)) return said("The bot was stopped on the host");
         return said(`The bot stopped: ${message}`);
       case "credentials":
-        if (/unsupported on this venue/.test(message)) return said("Key permissions cannot be checked on this exchange");
+        if (/unsupported on this venue/.test(message))
+          return said("Key permissions cannot be checked on this exchange");
         break;
       case "web-auth":
         if ((m = /^login from (.+)$/.exec(message))) return said(`Signed in to this page from ${m[1]}`);
@@ -416,14 +430,20 @@
     }
     const age = duration(Number(payload.ageMs));
     if (payload.stale) {
-      return { ok: false, problem: `The latest scan is from ${age}, too old to suggest from. Run screening in Tools first.` };
+      return {
+        ok: false,
+        problem: `The latest scan is from ${age}, too old to suggest from. Run screening in Tools first.`,
+      };
     }
     // The incumbent's own row first: the best-first lists are capped and a
     // low-scoring incumbent falls off them. The lists remain a fallback.
     const views = [payload.incumbentRow, ...(payload.candidates ?? []), ...(payload.rejected ?? [])];
     const mine = views.find((v) => v && v.symbol === symbol && v.role === "incumbent");
     if (!mine) {
-      return { ok: false, problem: `The latest scan (${age}) has no row for ${symbol}. Run screening in Tools first.` };
+      return {
+        ok: false,
+        problem: `The latest scan (${age}) has no row for ${symbol}. Run screening in Tools first.`,
+      };
     }
     if (!(mine.lowerBound > 0) || !(mine.upperBound > mine.lowerBound)) {
       return { ok: false, problem: `The latest scan (${age}) could not derive a range for ${symbol}.` };
@@ -442,10 +462,21 @@
     if (!b || b.state === "idle") return { status: "", rows: [], showCaveat: false, running: false };
     if (b.state === "running") {
       const secs = Math.max(0, Math.round((nowMs - b.startedAtMs) / 1000));
-      return { status: `Replaying the last ${b.days} days\u2026 ${secs}s`, rows: [], showCaveat: false, running: true };
+      return {
+        status: `Replaying the last ${b.days} days\u2026 ${secs}s`,
+        rows: [],
+        showCaveat: false,
+        running: true,
+      };
     }
     if (b.state === "failed") {
-      return { status: `The backtest failed: ${b.error}`, rows: [], showCaveat: false, running: false, failed: true };
+      return {
+        status: `The backtest failed: ${b.error}`,
+        rows: [],
+        showCaveat: false,
+        running: false,
+        failed: true,
+      };
     }
     const s = b.summary ?? {};
     const money = (n) => `${n >= 0 ? "+" : "\u2212"}${moneyText(Math.abs(Number(n)), symbol)}`;
@@ -496,7 +527,9 @@
       // An order from an earlier generation rests on the PREVIOUS grid; its level
       // number is not a level of the current grid, so it is never shown as one.
       level:
-        Number.isInteger(currentGeneration) && Number.isInteger(order?.generation) && order.generation < currentGeneration
+        Number.isInteger(currentGeneration) &&
+        Number.isInteger(order?.generation) &&
+        order.generation < currentGeneration
           ? "left from the previous grid"
           : Number.isInteger(order?.level)
             ? `grid ${order.level}`
@@ -613,8 +646,7 @@
       result.tooTight = result.stepPctAtTop < required;
     }
     if (price > 0) {
-      result.priceState =
-        price < lower + step || price > upper - step ? "outside" : "inside";
+      result.priceState = price < lower + step || price > upper - step ? "outside" : "inside";
     }
     return result;
   }
@@ -709,22 +741,53 @@
     const byKey = new Map((Array.isArray(keys) ? keys : []).map((k) => [k?.key, k]));
     const onOff = (v) => (v === true ? "on" : v === false ? "off" : "unknown");
     const rows = [
-      ["useTestnet", "Exchange", (v) => (v === true ? "Binance testnet (practice money)" : v === false ? "Binance (real money)" : "unknown")],
-      ["shadowMode", "Paper trading", (v) => (v === true ? "on: watches the market, places no orders" : v === false ? "off: places real orders" : "unknown")],
+      [
+        "useTestnet",
+        "Exchange",
+        (v) =>
+          v === true ? "Binance testnet (practice money)" : v === false ? "Binance (real money)" : "unknown",
+      ],
+      [
+        "shadowMode",
+        "Paper trading",
+        (v) =>
+          v === true
+            ? "on: watches the market, places no orders"
+            : v === false
+              ? "off: places real orders"
+              : "unknown",
+      ],
       ["symbol", "Pair", (v) => String(v)],
-      ["symbol", "Money is kept in", (v) => {
-        const { usd, quote } = pairAssets(v);
-        return usd
-          ? `${quote}, which tracks the US dollar: every $ on this page is ${quote}`
-          : quote
-            ? `${quote}; amounts on this page are in ${quote}, not dollars`
-            : "the pair's second asset";
-      }],
+      [
+        "symbol",
+        "Money is kept in",
+        (v) => {
+          const { usd, quote } = pairAssets(v);
+          return usd
+            ? `${quote}, which tracks the US dollar: every $ on this page is ${quote}`
+            : quote
+              ? `${quote}; amounts on this page are in ${quote}, not dollars`
+              : "the pair's second asset";
+        },
+      ],
       ["autopilotEnabled", "Auto-recenter", onOff],
       ["scanIntervalHours", "Auto-recenter checks every", (v) => `${v} hours`],
-      ["maxRotationsPer30d", "Switches to another pair by itself", (v) => (v === 0 ? "never" : `at most ${v} times in 30 days`)],
-      ["pauseBuysOnRangeExit", "If the price leaves the range", (v) => (v === true ? "pause buying, keep selling" : v === false ? "halt and cancel all orders" : "unknown")],
-      ["feePctPerSide", "Fee per trade", (v) => (typeof v === "number" ? `${Number((v * 100).toFixed(4))}%` : "unknown")],
+      [
+        "maxRotationsPer30d",
+        "Switches to another pair by itself",
+        (v) => (v === 0 ? "never" : `at most ${v} times in 30 days`),
+      ],
+      [
+        "pauseBuysOnRangeExit",
+        "If the price leaves the range",
+        (v) =>
+          v === true ? "pause buying, keep selling" : v === false ? "halt and cancel all orders" : "unknown",
+      ],
+      [
+        "feePctPerSide",
+        "Fee per trade",
+        (v) => (typeof v === "number" ? `${Number((v * 100).toFixed(4))}%` : "unknown"),
+      ],
       ["maxRotateInventoryQuote", "Unsold coin a re-range may leave", (v) => String(v)],
       ["staleDataHaltSec", "Stops if market data goes quiet for", (v) => `${v} seconds`],
       ["telegramEnabled", "Telegram alerts", onOff],
@@ -754,7 +817,10 @@
       : [];
     const rungs = Array.isArray(levels)
       ? levels
-          .map((l) => ({ price: Number(l?.price), side: l?.side === "BUY" || l?.side === "SELL" ? l.side : null }))
+          .map((l) => ({
+            price: Number(l?.price),
+            side: l?.side === "BUY" || l?.side === "SELL" ? l.side : null,
+          }))
           .filter((l) => Number.isFinite(l.price))
       : [];
     const real = closes.filter((c) => c !== null);
@@ -847,9 +913,19 @@
     if (upper > lower && mid > 0) {
       const pct = (a, b) => `${((Math.abs(a - b) / mid) * 100).toFixed(1)}%`;
       if (mid > upper) {
-        items.push({ label: "Price in range", value: `above the range by ${pct(mid, upper)}`, limit: "buys wait", tone: "alarm" });
+        items.push({
+          label: "Price in range",
+          value: `above the range by ${pct(mid, upper)}`,
+          limit: "buys wait",
+          tone: "alarm",
+        });
       } else if (mid < lower) {
-        items.push({ label: "Price in range", value: `below the range by ${pct(lower, mid)}`, limit: "buys wait", tone: "alarm" });
+        items.push({
+          label: "Price in range",
+          value: `below the range by ${pct(lower, mid)}`,
+          limit: "buys wait",
+          tone: "alarm",
+        });
       } else {
         const up = Math.round(((mid - lower) / (upper - lower)) * 100);
         items.push({
@@ -892,7 +968,10 @@
       return { tone: "warning", text: "Warning: not set safely" };
     }
     if (property?.state === "unsupported") {
-      return { tone: "unsupported", text: "Unsupported: this exchange cannot report it (always so on testnet)" };
+      return {
+        tone: "unsupported",
+        text: "Unsupported: this exchange cannot report it (always so on testnet)",
+      };
     }
     if (property?.state === "stale") {
       return { tone: "stale", text: `Stale: last checked ${duration(ageMs)}, checking again later` };
@@ -921,7 +1000,9 @@
   });
 
   function credentialFix(key, property) {
-    return property?.state === "verified" && property.compliant === false ? (CREDENTIAL_FIXES[key]?.fix ?? null) : null;
+    return property?.state === "verified" && property.compliant === false
+      ? (CREDENTIAL_FIXES[key]?.fix ?? null)
+      : null;
   }
 
   /** The unsafe checks, by short name, for the health strip. Only VERIFIED

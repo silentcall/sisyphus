@@ -1329,7 +1329,7 @@ This amendment authorises exactly one new authenticated read: a signed
 restricted the way Section 7 requires. It exists because Section 7's key rules
 ("spot trading only, withdrawals disabled, IP-whitelisted") are today enforced
 only by a README walkthrough and the operator's memory. Before live capital,
-that claim must be *checked against the exchange*, not asserted.
+that claim must be _checked against the exchange_, not asserted.
 
 20.6 forbade "auto-fetched account balance ... until separately approved". This
 amendment is that separate approval, and it is deliberately narrower: the
@@ -1358,12 +1358,12 @@ Consequences that follow from that rule and are therefore requirements:
 
 The persisted result, and the UI over it, must distinguish:
 
-| state | meaning |
-| --- | --- |
-| `verified` | the call succeeded and the flags were understood |
-| `failed` | the call was made and the exchange refused or errored |
-| `stale` | a previous result exists but is older than the freshness window |
-| `unsupported` | the endpoint or a required flag is unavailable on this venue |
+| state         | meaning                                                         |
+| ------------- | --------------------------------------------------------------- |
+| `verified`    | the call succeeded and the flags were understood                |
+| `failed`      | the call was made and the exchange refused or errored           |
+| `stale`       | a previous result exists but is older than the freshness window |
+| `unsupported` | the endpoint or a required flag is unavailable on this venue    |
 
 `unsupported` is the state that matters most: Binance **testnet does not serve
 this endpoint**, so on testnet the honest answer is "cannot be verified here",
@@ -1376,7 +1376,7 @@ properties it could not determine, and does not discard the ones it could.
 **Spot-only is a derived judgement, not one flag.** The response carries several
 permission booleans (margin, futures, vanilla options, universal transfer, and
 similar). Spot-only is asserted only when every non-spot permission is present
-in the response *and* false. If the response omits a permission the code does
+in the response _and_ false. If the response omits a permission the code does
 not know about, the property is `unsupported` — the interpretation is
 allow-list, never deny-list.
 
@@ -1399,7 +1399,7 @@ allow-list, never deny-list.
 1. A request to the credentials endpoint makes **no** outbound call — proven
    with a REST client that fails the test if invoked.
 2. Testnet (endpoint absent) renders `unsupported`, and the assertion is that
-   it is *not* rendered as verified/safe.
+   it is _not_ rendered as verified/safe.
 3. A response with withdrawals enabled renders that property as a warning while
    the other properties still render their own true states.
 4. A response missing an unknown permission field yields `unsupported` for
@@ -1519,7 +1519,7 @@ import it.
   target of 0 computed over **all n observations**, not only the losing ones.
   Dividing by the count of negatives is the common error; the same sum of
   squared shortfalls over a smaller count makes the denominator larger and the
-  ratio *smaller*, so it is not a conservative variant but an undocumented
+  ratio _smaller_, so it is not a conservative variant but an undocumented
   statistic that cannot be compared with anyone else's Sortino. (The
   2026-08-25 draft asserted the opposite direction; the draft was wrong.)
   With no losing day the result is `null`, never `Infinity`: "no
@@ -1541,6 +1541,7 @@ the first grid arming of a generation, `INSERT OR IGNORE`, from the mid price
 the engine already holds.
 
 Three rules, because this write touches the money path:
+
 1. It may never throw into the arming path. A failed or skipped capture is a
    missing row.
 2. A missing row, or a non-positive price, means the benchmark is **not
@@ -1659,8 +1660,8 @@ a forecast; 23.8's no-APR rule stands.
 
 ## 23.1 One honest headline
 
-The Result card leads with **Total PnL = realized net (fees already netted)
-+ unrealized mark**, sign-coloured, with realized and unrealized beneath it
+The Result card leads with **Total PnL = realized net (fees already netted) +
+unrealized mark**, sign-coloured, with realized and unrealized beneath it
 as components. The industry's "grid profit" (realized only) is never the
 headline here: Bybit and Bitunix both document a bot showing +150 grid profit
 and −50 total, and Section 22.0 calls that series a fiction for a reason.
@@ -1941,6 +1942,7 @@ restart cadence itself is unchanged: a fresh grid whose config is fixed on
 disk starts on the next try.
 
 **B. An existing grid starts out of range instead of refusing.**
+
 - "Existing grid" means the ledger for this symbol and environment holds any
   open order, any held inventory, or any PENDING_PAIR. Shadow orders do not
   count: step 6 expires them at every restart.
@@ -2047,6 +2049,7 @@ placement of Grid settings beside the grid.
 
 **Bot page: watching.** Top to bottom: the masthead (unchanged), a Market
 card, the grid ladder beside the Engine card, and the Activity tabs.
+
 - Market card: a price chart of the last hours of closed 1m candles with
   every grid level drawn across it (buy levels and sell levels in their
   side colours) and the current price; beside it, what the regime gate
@@ -2059,7 +2062,7 @@ card, the grid ladder beside the Engine card, and the Activity tabs.
   gains a `metrics` object carrying them. It decides nothing new: `green`
   and `reasons` are unchanged. The chart reads `GET /api/market`, session
   gated like every read, allow-listed: `{ symbol, candles: [[openTime,
-  close], ...] }` from an in-memory ring of at most 360 closed candles, fed by
+close], ...] }` from an in-memory ring of at most 360 closed candles, fed by
   the startup klines and the candles the market stream already delivers. No
   REST from the web path (23.3).
 

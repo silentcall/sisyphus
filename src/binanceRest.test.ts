@@ -336,20 +336,20 @@ test("accountBaseQty sums the exchange's own decimals, never a float", async () 
 
   // Float addition invents noise the exchange never reported.
   assert.equal(String(0.1 + 0.2), "0.30000000000000004");
-  assert.equal(
-    await accountBaseQty(rest([{ asset: "BTC", free: "0.1", locked: "0.2" }]), "BTC"),
-    "0.3",
-  );
+  assert.equal(await accountBaseQty(rest([{ asset: "BTC", free: "0.1", locked: "0.2" }]), "BTC"), "0.3");
 
   // Binance omits assets the account has never held.
   assert.equal(await accountBaseQty(rest([{ asset: "ETH", free: "1", locked: "0" }]), "BTC"), "0");
 });
 
-
 test("2026-10-17: the 10 s order count stops order placement locally near Binance's limit", async () => {
   let clock = 1_000_000;
   const { client, calls } = makeClient(
-    [res(200, { orderId: 1 }, { "x-mbx-order-count-10s": "46" }), res(200, { orderId: 2 }), res(200, { orderId: 3 })],
+    [
+      res(200, { orderId: 1 }, { "x-mbx-order-count-10s": "46" }),
+      res(200, { orderId: 2 }),
+      res(200, { orderId: 3 }),
+    ],
     { nowFn: () => clock },
   );
   const place = (side = "BUY") => client.signed("POST", "/api/v3/order", { symbol: "BTCUSDT", side });
@@ -359,7 +359,10 @@ test("2026-10-17: the 10 s order count stops order placement locally near Binanc
   // Inside the window at 46/50: refused before the network, as a 429 the engine
   // already treats as "rate limited" (pause buys, pairing waits).
   clock += 3_000;
-  await assert.rejects(place, (e: unknown) => e instanceof BinanceApiError && e.status === 429 && /order-rate guard/.test(e.detail));
+  await assert.rejects(
+    place,
+    (e: unknown) => e instanceof BinanceApiError && e.status === 429 && /order-rate guard/.test(e.detail),
+  );
   assert.equal(calls.length, 1, "the guarded order never reached the network");
 
   // A protective SELL is never held back by OUR guard (Binance still can).

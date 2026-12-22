@@ -156,8 +156,16 @@ test("wizard: live does not ask about Telegram, it is required", async () => {
   };
   const result = await runSetup(io);
   assert.equal(result.status, "written");
-  assert.ok(!asked.some((q) => q.includes("Enable Telegram alerts")), "no question that offers a refused answer");
-  assert.equal((JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>)["telegramEnabled"], true);
+  assert.ok(
+    !asked.some((q) => q.includes("Enable Telegram alerts")),
+    "no question that offers a refused answer",
+  );
+  assert.equal(
+    (JSON.parse(io.written.get("gridbot.config.json")!.content) as Record<string, unknown>)[
+      "telegramEnabled"
+    ],
+    true,
+  );
 });
 
 test("wizard refuses a config the bot would refuse, writing nothing", async () => {

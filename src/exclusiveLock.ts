@@ -43,10 +43,7 @@ export function databaseLockPath(databasePath: string, cwd = process.cwd()): str
  * the lock to the inherited open-file description; when it exits, this
  * process's copy of that same fd keeps the lock alive until release/exit.
  */
-export function acquireDatabaseLock(
-  databasePath: string,
-  options: DatabaseLockOptions = {},
-): DatabaseLock {
+export function acquireDatabaseLock(databasePath: string, options: DatabaseLockOptions = {}): DatabaseLock {
   const resolvedDatabasePath = canonicalDatabasePath(databasePath, options.cwd ?? process.cwd());
   const lockPath = `${resolvedDatabasePath}.lock`;
   const fd = openSync(lockPath, "a", 0o600);
