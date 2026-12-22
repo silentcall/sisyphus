@@ -102,18 +102,24 @@ test("variantConfig: applies overrides, forces shadow, and pins symbol/testnet/a
 });
 
 test("live-data effective config uses mainnet and a suffixed DB without mutating the base config file", () => {
-  const configBefore = readFileSync("gridbot.config.json", "utf8");
+  const configBefore = readFileSync("gridbot.config.example.json", "utf8");
   const baseRaw = JSON.parse(configBefore) as Record<string, unknown>;
   assert.equal(baseRaw["useTestnet"], true, "fixture config starts on testnet");
 
-  const effectiveRaw = { ...baseRaw, useTestnet: false };
+  const effectiveRaw = {
+    ...baseRaw,
+    // the example ships placeholder bounds of 0
+    lowerBound: BASE_RAW.lowerBound,
+    upperBound: BASE_RAW.upperBound,
+    useTestnet: false,
+  };
   const config = variantConfig(effectiveRaw, { label: "live", overrides: {} });
 
   assert.equal(config.useTestnet, false);
   assert.equal(shadowDbPath("live", config.useTestnet), "gridbot.shadow.live.live.db");
   assert.equal(baseRaw["useTestnet"], true, "the parsed base object was not mutated");
   assert.equal(
-    readFileSync("gridbot.config.json", "utf8"),
+    readFileSync("gridbot.config.example.json", "utf8"),
     configBefore,
     "the config file on disk was not mutated",
   );

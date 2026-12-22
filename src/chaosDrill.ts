@@ -145,7 +145,6 @@ export function waitForLine(proc: DrillProc, re: RegExp, timeoutMs: number): Pro
       }
     };
     const timer = setTimeout(() => settle({ kind: "timeout" }), timeoutMs);
-    timer.unref?.();
     proc.onLine((line) => {
       if (re.test(line)) settle({ kind: "matched", line });
     });
