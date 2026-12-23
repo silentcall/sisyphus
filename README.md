@@ -695,6 +695,25 @@ halts argue the regime filter is earning its keep, and a capture ratio of
 `n/a` means the market offered no reversals at your step — a different
 finding from catching none of the ones it did.
 
+## Daily signal for a grid you run by hand
+
+`npm run grid-signal` checks BTCUSDT's daily closes against their 50-day average
+and sends one Telegram message: START, KEEP RUNNING, CLOSE or WAIT, with the
+range and stop-loss to enter. It is for a Spot Grid you run yourself on Binance.
+It reads public prices, needs only `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`,
+and places no orders. The trading bot does not use it.
+
+Schedule it a few minutes after 00:00 UTC, when the daily candle closes. Cron
+uses the server's time zone, so 00:05 UTC is 08:05 in Malaysia:
+
+```sh
+# Server clock in UTC
+5 0 * * * cd /opt/sisyphus && /usr/bin/docker compose run --rm --no-deps -T --entrypoint node canary /opt/sisyphus/dist/gridSignal.js >> /var/log/sisyphus-grid-signal.log 2>&1
+```
+
+A failed check sends CHECK FAILED instead of a signal. No message at all by
+00:15 UTC means the server, cron or Telegram is down: look at the chart yourself.
+
 ## Security posture
 
 - Credentials via environment variables only — never logged, never stored in the database, never in error messages.

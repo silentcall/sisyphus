@@ -2482,3 +2482,19 @@ Build order: 87. Kill (item 1). 88. OpenAI and the range (items 2 and 3).
 - A Stop or Restart pressed during any halt's cancel-all runs when the cancel-all
   ends, whoever started the halt. After a startup, loss-limit or stale-data halt
   it was queued and never run; after stale data the bot restarted instead.
+
+## Amendment 2026-12-23e — Daily signal for a grid run by hand
+
+The operator runs Binance's own Spot Grid by hand and asked for a daily alert.
+`npm run grid-signal` is separate from the bot: no Binance key, no orders, no
+ledger, and nothing in Sections 2 and 3 reads it. It does not change how
+Sisyphus trades.
+
+- **START:** BTCUSDT closed above its 50-day average two days in a row (daily
+  candles, 00:00 UTC). **CLOSE:** one close below it. Otherwise KEEP RUNNING or WAIT.
+- START and KEEP RUNNING give the settings: -20% to +40%, 10 grids, stop-loss -25%.
+- It does not know whether a grid is running, so WAIT repeats "close it" in case
+  a CLOSE was missed.
+- Missing, late or invalid candles send CHECK FAILED, never a signal.
+
+Build order: 89. Daily signal.

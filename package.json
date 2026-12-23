@@ -34,6 +34,7 @@
     "backup": "npm run build && node dist/backup.js",
     "migrate": "npm run build && node --env-file-if-exists=.env dist/migration.js",
     "digest": "npm run build && node --env-file-if-exists=.env dist/weeklyDigest.js",
+    "grid-signal": "npm run build && node --env-file-if-exists=.env dist/gridSignal.js",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
