@@ -989,3 +989,39 @@ test("the rotate CLI refuses in shadow mode before loading a key or resuming a p
     assert.ok(at !== -1 && refuseAt < at, `the refusal precedes ${later}`);
   }
 });
+
+test("a re-range keeps held coin: no cap, no disposal, and every obligation crosses (Amendment 2026-12-23)", async () => {
+  const lot = {
+    originClientOrderId: "g2_B_L5_held",
+    symbol: "AVAXUSDT",
+    side: "SELL" as const,
+    level: 6,
+    generation: 2,
+    qty: "1.55",
+    dustQty: "0.005",
+    costBasisQuote: 10,
+    createdAt: 1000,
+  };
+  const target = { kind: "rerange" as const, toSymbol: "AVAXUSDT", lowerBound: 6.1, upperBound: 6.9 };
+  const store = freshStore();
+  store.addPendingPair(lot);
+  const d = fakeDeps(store, {
+    maxRotateInventoryQuote: 5,
+    inventoryBeforeFlatten: () => ({ openSellQty: 1.55, costQuote: 10 }),
+  });
+  await executeRotation(d, plan({ ...target, disposeQty: "1.55" }));
+  assert.deepEqual(d.calls, ["cancel:AVAXUSDT", "reconcile:AVAXUSDT", "config:AVAXUSDT:6.1:6.9"]);
+  assert.equal(readRotation(store), null);
+  assert.deepEqual(
+    store.pendingPairs("AVAXUSDT").map((p) => [p.qty, p.dustQty, p.costBasisQuote]),
+    [["1.55", "0.005", 10]],
+  );
+  store.close();
+
+  const sold = freshStore();
+  sold.addPendingPair(lot);
+  const authorized = fakeDeps(sold);
+  await executeRotation(authorized, plan({ ...target, disposeAuthorized: true }));
+  assert.ok(authorized.calls.includes("dispose:AVAXUSDT:1.55"), "authorized disposal still sells");
+  sold.close();
+});

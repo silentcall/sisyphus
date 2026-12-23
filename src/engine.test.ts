@@ -832,7 +832,7 @@ test("a partially filled stale SELL never re-places its remainder at an unrelate
   assert.equal(pending.length, 1, "the remainder is held, not dropped from risk and capital");
   assert.equal(pending[0]!.qty, "0.00010");
   assert.ok(
-    events.some((e) => e.includes("outside the current grid")),
+    events.some((e) => e.includes("no level of the current grid covers its cost")),
     events.join("|"),
   );
   store.close();
@@ -3164,5 +3164,176 @@ test("the host can hold new buys and release them; sells and pairings are untouc
     "armed once released",
   );
   assert.ok(events.some((e) => e.includes("buys held")) && events.some((e) => e.includes("buys released")));
+  store.close();
+});
+
+// ---- Amendment 2026-12-23 --------------------------------------------------
+
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 1));
+
+test("a halt while the grid is arming stops placing and cancels the BUY already on the wire", async () => {
+  const { engine, gateway, store } = build();
+  const landedAtCancel: number[] = [];
+  gateway.cancelAllOpen = async () => landedAtCancel.push(gateway.placed.length);
+  let calls = 0;
+  let halt = Promise.resolve();
+  gateway.beforePlace = async () => {
+    if (++calls !== 2) return;
+    await tick();
+    halt = engine.haltNow("kill switch");
+    await tick();
+  };
+  await engine.start(57999, 58001);
+  await halt;
+  assert.equal(gateway.placed.length, 2, "nothing is sent after the halt");
+  assert.deepEqual(landedAtCancel, [1, 2], "the second cancel-all runs after the late BUY landed");
+  store.close();
+});
+
+test("a halt while a protective SELL is on the wire keeps its obligation", async () => {
+  const { engine, gateway, store } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  let halt = Promise.resolve();
+  gateway.beforePlace = async () => {
+    await tick();
+    halt = engine.haltNow("kill switch");
+    await tick();
+  };
+  await engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      executedQty: buy.qty,
+      cummulativeQuoteQty: String(Number(buy.qty) * 55000),
+      lastExecutedQty: buy.qty,
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  await halt;
+  const sell = gateway.placed.find((p) => p.side === "SELL")!;
+  const pending = store.pendingPairs("BTCUSDT");
+  assert.equal(pending.length, 1, "exactly one obligation, not zero and not two");
+  assert.equal(pending[0]!.sourceClientOrderId, sell.clientOrderId);
+  assert.equal(pending[0]!.originClientOrderId, buy.clientOrderId);
+  store.close();
+});
+
+/** A lot bought at 57000 by generation 1, waiting to be sold by generation 2. */
+function heldLot(store: GridStore): void {
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L7_held",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 7,
+    price: "57000.00",
+    origQty: "0.00017",
+  });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L7_held",
+    status: "FILLED",
+    executedQty: "0.00017",
+    cummulativeQuoteQty: "9.69",
+  });
+  store.addPendingPair({
+    originClientOrderId: "g1_B_L7_held",
+    symbol: "BTCUSDT",
+    side: "SELL",
+    level: 8,
+    generation: 1,
+    qty: "0.00017",
+    costBasisQuote: 9.69,
+    createdAt: 0,
+  });
+}
+
+test("a lot from an older grid is held and alerted when no new level covers its cost", async () => {
+  // 47000-57000: the top level covers the price paid but not the sell fee.
+  for (const [lowerBound, upperBound] of [
+    [40000, 50000],
+    [47000, 57000],
+  ] as const) {
+    const { engine, gateway, store, alerts } = build({ lowerBound, upperBound }, 2);
+    heldLot(store);
+    await engine.start(lowerBound + 4999, lowerBound + 5001);
+    await engine.onBookTicker(lowerBound + 4999, lowerBound + 5001);
+    assert.deepEqual(
+      gateway.placed.filter((p) => p.side === "SELL"),
+      [],
+      `${upperBound}: never offered below cost`,
+    );
+    assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+    assert.ok(
+      alerts.some((a) => a.includes("no level of this range covers its cost")),
+      alerts.join("|"),
+    );
+    store.close();
+  }
+});
+
+test("a missed fill processed after a halt places no SELL and keeps its obligation", async () => {
+  const { engine, gateway, store } = build({}, 2);
+  await engine.start(55499, 55501);
+  gateway.placed.length = 0;
+  heldLot(store);
+  await engine.haltNow("kill switch");
+  await engine.processMissedFills([
+    {
+      clientOrderId: "g1_B_L7_held",
+      side: "BUY",
+      level: 7,
+      generation: 1,
+      executedQty: "0.00017",
+      cummulativeQuoteQty: "9.69",
+      finalStatus: "FILLED",
+    },
+  ]);
+  assert.deepEqual(gateway.placed, []);
+  assert.equal(store.pendingPairs("BTCUSDT").length, 1);
+  store.close();
+});
+
+test("a lot from an older grid sells at the first new level above its cost and the sell fee", async () => {
+  // Levels 48000, 49000 ... 58000: 57000 only covers the price paid, not the fee.
+  const { engine, gateway, store } = build({ lowerBound: 48000, upperBound: 58000 }, 2);
+  heldLot(store);
+  await engine.start(52999, 53001);
+  await engine.onBookTicker(52999, 53001);
+  assert.deepEqual(
+    gateway.placed.filter((p) => p.side === "SELL").map((p) => p.price),
+    ["58000.00"],
+  );
+  assert.equal(store.pendingPairs("BTCUSDT").length, 0);
+  store.close();
+});
+
+test("runExclusive waits for the SELL being placed and gives its error to the caller", async () => {
+  const { engine, gateway, store } = build();
+  await engine.start(55499, 55501);
+  const buy = gateway.placed.find((p) => p.price === "55000.00")!;
+  let release!: () => void;
+  const onWire = new Promise<void>((r) => (release = r));
+  gateway.beforePlace = () => onWire;
+  const fill = engine.onExecutionReport(
+    report({
+      clientOrderId: buy.clientOrderId,
+      executedQty: buy.qty,
+      cummulativeQuoteQty: String(Number(buy.qty) * 55000),
+      lastExecutedQty: buy.qty,
+      lastExecutedPrice: "55000.00",
+    }),
+  );
+  await tick();
+  const seen = engine.runExclusive(async () => store.openOrders().find((o) => o.side === "SELL")?.status);
+  release();
+  await fill;
+  assert.equal(await seen, "NEW", "never the half-placed PENDING_NEW a reconcile would close");
+  await assert.rejects(
+    engine.runExclusive(async () => {
+      throw new Error("network");
+    }),
+    /network/,
+  );
+  assert.equal(engine.halted, false, "a failed check is not an engine error");
   store.close();
 });

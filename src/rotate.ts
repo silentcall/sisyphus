@@ -466,9 +466,13 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     out("engine confirmed stopped");
   }
 
+  // Amendment 2026-12-23: a re-range keeps its coin, so no cap or disposal
+  // applies: each lot crosses as its PENDING_PAIR and the new session places it.
+  const keepsHeldCoin = plan.kind === "rerange" && !plan.disposeAuthorized;
+
   if (!done("FLATTENED")) {
     const inventory = deps.inventoryBeforeFlatten();
-    if (inventory.costQuote > deps.maxRotateInventoryQuote && !plan.disposeAuthorized) {
+    if (!keepsHeldCoin && inventory.costQuote > deps.maxRotateInventoryQuote && !plan.disposeAuthorized) {
       throw new RotationStop(
         `held inventory costs ${inventory.costQuote.toFixed(2)} quote ` +
           `(cap ${deps.maxRotateInventoryQuote}) — protective SELLs were left open; ` +
@@ -512,14 +516,14 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     const missedSells = recordMissedSellCycles(store, sells, now(), deps.environment);
     if (missedSells.recorded > 0)
       out(`recorded ${missedSells.recorded} cycle(s) from sell fills that landed while the bot was down`);
-    if (missedSells.strandedQty > 0) {
+    if (missedSells.strandedQty > 0 && !keepsHeldCoin) {
       plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, missedSells.strandedQty) };
       out(
         `+${missedSells.strandedQty} base from a partially-filled sell canceled during flatten joins the disposal`,
       );
     }
     const missedBuys = report.missedFills.filter((m) => m.side === "BUY");
-    if (missedBuys.length > 0) {
+    if (missedBuys.length > 0 && !keepsHeldCoin) {
       const extra = missedBuys.reduce((s, m) => s + Number(m.executedQty), 0);
       plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, extra) };
       out(`buy fill(s) landed while the bot was down: +${extra} base joins the disposal`);
@@ -531,7 +535,10 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     // rotation can carry an old pending pair into the new symbol"). Fold it
     // into disposal, same as a missed buy fill, and clear the rows.
     const stranded = store.pendingPairs(plan.fromSymbol);
-    if (stranded.length > 0) {
+    if (keepsHeldCoin) {
+      plan = { ...plan, disposeQty: "0" };
+      out(`${stranded.length} unsold lot(s) kept for the new range`);
+    } else if (stranded.length > 0) {
       const extra = stranded.reduce((s, p) => s + Number(p.qty), 0);
       let trackedDust = 0;
       plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, extra) };
@@ -928,7 +935,7 @@ async function main(): Promise<void> {
         `re-range plan: ${config.symbol} stays; range ${config.lowerBound}-${config.upperBound} -> ${range.lowerBound}-${range.upperBound}`,
       );
       out(
-        `  step ${range.stepPctAtTop.toFixed(2)}% at top; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`,
+        `  step ${range.stepPctAtTop.toFixed(2)}% at top; held inventory: ${inventoryQty} base ${dispose ? "(disposal authorized, maker-only)" : "(kept, not sold)"}`,
       );
     } else {
       const target = planFromScan(store.latestScanRows(), config, Date.now(), toOverride);

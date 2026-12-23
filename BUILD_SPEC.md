@@ -2213,3 +2213,47 @@ touched: no order type, no level, no size changes.
 
 Build order: 73. Refused orders, bounded pairing retries, reprice direction. 74.
 Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard. 77. Review refinements (item 7). 78. Live requires Telegram (item 8). 79. Round-3 review fixes (item 9).
+
+## Amendment 2026-12-23 — Halts stay halted, held coin survives a range change, reconnects are serialized (amends Sections 3 and 4, 13.3 and 24.3a/b)
+
+Found by a whole-repo review; approved by the operator as one testnet batch.
+Section 2 is not touched: a paired SELL still goes one level above its BUY on
+the grid that bought it. Item 3 only decides where a lot goes when that grid no
+longer exists, which nothing specified.
+
+1. **A stale-data exit never undoes another halt (amends Section 3).** Stale
+   market data still halts and exits for a supervised restart, but only when
+   staleness is what halted the bot. If it was already halted, or the kill
+   switch is pressed while the stale halt is cleaning up, the process stays up
+   and halted until the operator restarts it. The latch is still not persisted:
+   a crash or a host reboot after a kill starts the bot again, so Stop it too.
+2. **Nothing is placed after a halt.** The halt latch is checked at the REST
+   boundary, for BUYs and SELLs alike, and by the arming loop. A placement
+   already on the wire when the halt begins can land after cancel-all, so the
+   cleanup waits for that one call and then issues a second cancel-all. If it
+   was a SELL, its obligation is preserved first, as for every other SELL.
+3. **A lot from an older grid is never offered below its cost.** Its SELL goes
+   to the level its price translates to, but never lower than the first level
+   that covers its unit cost plus the sell fee. If no level of the current
+   range does, the lot is HELD as PENDING_PAIR and alerted, not sold. The
+   trade-off: a held lot can wait a long time. It still counts toward the
+   capital cap and the unrealized-loss halt.
+4. **A re-range keeps held coin (completes the 2026-08-01 RR5 amendment).**
+   Unless disposal was authorized, a RERANGE carries every unsold lot across as
+   its PENDING_PAIR and the new session places it under item 3. The machine no
+   longer applies `maxRotateInventoryQuote` to a RERANGE, nor folds its lots
+   into disposal: both stopped the machine after the engine was already down.
+   The cap still guards the page and CLI requests before anything stops, and a
+   rotation to another symbol is unchanged.
+5. **The reconnect reconcile runs inside the engine queue.** Run beside it, a
+   SELL being placed was closed as never-placed while live on the exchange, and
+   a fill landing mid-snapshot read as a disagreement and quarantined.
+6. **Startup reconciles again once the fill feed is subscribed (amends startup
+   step 7).** A fill between step 6 and the subscription was otherwise unseen
+   until the next reconnect, up to 24 hours. It refuses exactly as step 6 does.
+7. **A failed reconnect reconcile is retried every 60 s** while its gap is
+   still the current one, and alerted once per gap. It is not retried once the
+   engine is halted or quarantined; an HTTP 418 hard-halts (Section 3).
+
+Build order: 80. Halts (items 1, 2). 81. Lots across grids (items 3, 4). 82.
+Reconnect and startup reconcile (items 5, 6, 7).

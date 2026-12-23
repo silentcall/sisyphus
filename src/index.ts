@@ -29,12 +29,12 @@ import { GridStore, ledgerDatabasePath, ledgerEnvironment, modeLabel } from "./s
 import {
   reconcile,
   formatReconcileReport,
-  reconcileDisagreements,
   type ExchangeOrder,
   type ExchangeView,
   type ReconcileReport,
 } from "./reconcile.js";
 import { FeeConverter } from "./feeConverter.js";
+import { GapReconciler } from "./gapReconcile.js";
 import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
 import { Engine, OrderRefused, WouldMatchRejection, type OrderGateway } from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
@@ -309,21 +309,19 @@ export function synchronizeControlTokenAtStartup(
   if (config.webControlEnabled && removed) validateControlToken(raw);
 }
 
-export type PostReconnectAction = "quarantine" | "resume" | "resume-deferred";
-
 /**
- * What a reconnect's reconciliation means for a RUNNING engine.
- *
- * A reconnect is routine, so only a genuine ledger/exchange disagreement may
- * quarantine — that cancels every open BUY. `!report.ok` is also false for an
- * unresolved fee gap or a pending deferred consequence, which the engine is
- * already trading through with BUYs paused; escalating those to a cancel-all
- * because Binance dropped a socket is the bug this function exists to prevent.
- * Startup keeps the stricter `!ok` rule: refusing to begin is not a teardown.
+ * Amendment 2026-12-23: halt on stale data, then say whether this process may
+ * exit for a supervised restart. Staleness needs no human, but a restart drops
+ * the halt latch, so it must never undo a kill or any other halt.
  */
-export function postReconnectAction(report: ReconcileReport): PostReconnectAction {
-  if (reconcileDisagreements(report).length > 0) return "quarantine";
-  return report.ok ? "resume" : "resume-deferred";
+export async function haltOnStaleData(
+  engine: Pick<Engine, "halted" | "haltNow">,
+  reason: string,
+  killed: () => boolean,
+): Promise<boolean> {
+  const alreadyHalted = engine.halted;
+  await engine.haltNow(reason);
+  return !alreadyHalted && !killed();
 }
 
 /**
@@ -1075,6 +1073,25 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // Hoisted: the reconnect-reconciliation barrier (step 7, finding #3) reuses
   // this same view after the initial startup reconcile below.
   let view: ExchangeView | undefined;
+  const runReconcile = (): Promise<ReconcileReport> =>
+    reconcile(store, view!, {
+      quoteAsset: filters.quoteAsset,
+      feeRates: feeConverter ?? undefined,
+      filters,
+      gridLevels: engine.levels,
+      environment: ledgerEnvironment(config),
+    });
+  const acceptStartupReport = async (report: ReconcileReport): Promise<void> => {
+    console.log(formatReconcileReport(report));
+    logger.line("reconcile", formatReconcileReport(report));
+    if (!report.ok) {
+      await alerts.send(
+        `[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`,
+      );
+      throw new Error("reconciliation found unrepairable mismatches — refusing to trade (see report above)");
+    }
+    if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
+  };
   if (config.shadowMode) {
     // Shadow orders don't survive restarts; discard leftovers from a prior run.
     const leftovers = store.openOrders();
@@ -1121,63 +1138,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       },
       accountBaseQty: (baseAsset) => gateway.accountBaseQty!(baseAsset),
     };
-    const report = await reconcile(store, view, {
-      quoteAsset: filters.quoteAsset,
-      feeRates: feeConverter ?? undefined,
-      filters,
-      gridLevels: engine.levels,
-      environment: ledgerEnvironment(config),
-    });
-    console.log(formatReconcileReport(report));
-    logger.line("reconcile", formatReconcileReport(report));
-    if (!report.ok) {
-      await alerts.send(
-        `[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`,
-      );
-      throw new Error("reconciliation found unrepairable mismatches — refusing to trade (see report above)");
-    }
-    if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
+    await acceptStartupReport(await runReconcile());
   }
 
-  /** Reconnect-reconciliation barrier (finding #3): a reconnect alone proves
-   *  only that the stream is back, not that nothing was missed while it was
-   *  down — re-run the same reconcile the startup sequence trusts, THEN
-   *  resume order placement. A failure here halts, exactly like startup. */
-  const reconcileAfterGap = async (epoch: number): Promise<void> => {
-    if (!view) return; // shadow mode: no real exchange to drift from
-    try {
-      const report = await reconcile(store, view, {
-        quoteAsset: filters.quoteAsset,
-        feeRates: feeConverter ?? undefined,
-        filters,
-        gridLevels: engine.levels,
-        environment: ledgerEnvironment(config),
-      });
-      logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
-      const action = postReconnectAction(report);
-      if (action === "quarantine") {
-        onEvent(
-          "reconcile",
-          `post-reconnect reconciliation failed — halting:\n${formatReconcileReport(report)}`,
-        );
-        await engine.quarantineNow("post-reconnect reconciliation found unrepairable mismatches");
-        return;
-      }
-      if (action === "resume-deferred") {
-        onEvent(
-          "reconcile",
-          "post-reconnect reconciliation agrees with the exchange, but consequences remain deferred " +
-            "behind unresolved fee evidence — resuming with BUYs paused (npm run resolve-fee-gap)",
-        );
-      }
-      if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
-      await engine.resumeAfterStreamGap(epoch);
-    } catch (e) {
-      // Network still unstable, most likely: stay paused: new orders remain
-      // blocked until a LATER reconnect's reconciliation succeeds.
-      onEvent("reconcile", `post-reconnect reconciliation errored: ${(e as Error).message} — staying paused`);
-    }
-  };
+  const gapReconciler = new GapReconciler({
+    engine,
+    reconcile: runReconcile,
+    alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
+    onEvent,
+    log: (m) => logger.line("reconcile", m),
+  });
 
   // 23.3: the bot keeps its own daily ledger from the candles it already
   // receives. No REST; a day it did not observe gets no row from here.
@@ -1188,6 +1158,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   });
 
   // 7. WebSockets + staleness watchdog.
+  let killPressed = false;
   const market = new MarketStream({
     symbol: config.symbol,
     useTestnet: config.useTestnet,
@@ -1211,9 +1182,14 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     // cancel-all finishes so an external supervisor (npm run bot:supervised)
     // restarts the process; the full startup sequence re-validates everything
     // from scratch and refuses again if the underlying problem hasn't cleared.
+    // Never when something else halted the bot: see haltOnStaleData.
     onStale: (ms) => {
       const reason = `market data stale for ${(ms / 1000).toFixed(1)}s (> ${config.staleDataHaltSec}s) — never trade blind`;
-      void engine.haltNow(reason).then(() => {
+      void haltOnStaleData(engine, reason, () => killPressed).then((mayExit) => {
+        if (!mayExit) {
+          log("stale data while halted for another reason — staying halted, not restarting");
+          return;
+        }
         log("exiting after stale-data halt cleanup for a supervised restart");
         process.exit(1);
       });
@@ -1243,11 +1219,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         if (firstSubscribeResolve) {
           firstSubscribeResolve();
           firstSubscribeResolve = null;
-          return; // the pre-engine-start reconcile above already covers this window
+          return; // the second startup reconcile below covers this window
         }
         if (engineStarted) {
           const epoch = engine.userStreamGapEpoch;
-          if (epoch !== null) void reconcileAfterGap(epoch);
+          if (epoch !== null) void gapReconciler.run(epoch);
         }
       },
       onDisconnected: () => {
@@ -1266,6 +1242,10 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       ),
     ]);
     engineStarted = true;
+    // Amendment 2026-12-23: a fill between step 6 and the subscription reached
+    // neither. In the queue, because reports are already arriving.
+    const second = await engine.runExclusive(runReconcile);
+    if (second) await acceptStartupReport(second);
   }
 
   // 8. Enter the engine loop (initial buys only when the gate is green).
@@ -1339,6 +1319,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     dailyLedgerTimer = null;
     market.stop();
     userStream?.stop();
+    gapReconciler.stop();
     feeConverter?.stop();
     ui?.unmount();
     controlServer?.close();
@@ -1464,6 +1445,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       getModel,
       onKillPress: () => {
         if (armer.press() === "fired") {
+          killPressed = true;
           const cleanup = engine.haltNow("kill switch (k pressed twice)");
           transitions.markHalting(cleanup);
         }
@@ -1777,6 +1759,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         currentPrice: () => (lastBid + lastAsk) / 2,
         rangeMarginViolation,
         kill: async (reason) => {
+          killPressed = true;
           const cleanup = engine.haltNow(reason);
           transitions.markHalting(cleanup);
           await cleanup;
@@ -1887,8 +1870,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
               // Pre-live: the flatten cancels by symbol on the exchange, not
               // by this ledger, so an order placed any other way goes too.
               `and cancels EVERY other open ${config.symbol} order on this account, including any this bot did not place`,
-              `held coin costing ${cost.toFixed(2)} is not sold: it stays in the account outside the new grid ` +
-                `(a re-range allows up to ${cap})`,
+              `held coin costing ${cost.toFixed(2)} is not sold now (a re-range allows up to ${cap}): its sell orders ` +
+                "are placed again on the new grid, never below what it cost; coin no new step covers is held",
               "then restarts on the new grid and places the buys below the price by itself",
               ...consequences,
             ],
