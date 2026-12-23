@@ -2476,3 +2476,9 @@ unchanged. The trial has not started, so its settings can still change.
 - It cannot show that another pair or another period would give the same result.
 
 Build order: 87. Kill (item 1). 88. OpenAI and the range (items 2 and 3).
+
+**Review fix (2026-12-23), found by `/code-review` on steps 86 to 88**
+
+- A Stop or Restart pressed during any halt's cancel-all runs when the cancel-all
+  ends, whoever started the halt. After a startup, loss-limit or stale-data halt
+  it was queued and never run; after stale data the bot restarted instead.

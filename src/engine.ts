@@ -294,8 +294,9 @@ export class Engine {
     return this.#haltReason;
   }
 
-  get haltCleanupPending(): boolean {
-    return this.#haltCleanupPending;
+  /** The halt's cancel-all, while it is still running. */
+  get haltCleanup(): Promise<void> | null {
+    return this.#haltCleanupPending ? this.#haltCleanup : null;
   }
 
   get quarantined(): boolean {

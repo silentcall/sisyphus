@@ -93,6 +93,32 @@ test("a stop requested during halt cleanup runs when cleanup rejects", async () 
   assert.deepEqual(calls, ["stop:SIGTERM"]);
 });
 
+test("a stop during a halt that nobody marked still runs when its cleanup ends", async () => {
+  const calls: string[] = [];
+  let finishCleanup!: () => void;
+  let cleanup: Promise<void> | null = new Promise<void>((resolve) => {
+    finishCleanup = resolve;
+  });
+  const transitions = new SessionTransitions<string>({
+    installRotationShutdown: () => {},
+    rotationAlert: () => {},
+    stopAll: () => {},
+    resolveRotation: () => {},
+    stop: (reason, restart) => calls.push(`${restart ? "restart" : "stop"}:${reason}`),
+    haltCleanup: () => cleanup,
+  });
+  assert.equal(transitions.phase, "halting");
+  assert.equal(transitions.requestStop("web restart", true), false);
+  assert.equal(transitions.requestStop("SIGTERM"), false);
+  assert.deepEqual(calls, []);
+  const running = cleanup;
+  cleanup = null; // the engine reports none as soon as it has finished
+  finishCleanup();
+  await running;
+  await Promise.resolve();
+  assert.deepEqual(calls, ["stop:SIGTERM"]);
+});
+
 test("two stops queued during halt cleanup run teardown only once", async () => {
   const { transitions, calls } = harness();
   let finishCleanup!: () => void;

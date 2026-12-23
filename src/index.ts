@@ -1197,6 +1197,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   // 7. WebSockets + staleness watchdog.
   let killPressed = false;
+  let stopRequested = false;
   const kill = (reason: string): Promise<void> => {
     killPressed = true;
     recordKill(store, Date.now(), (m) => logger.line("halt", m));
@@ -1229,6 +1230,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     onStale: (ms) => {
       const reason = `market data stale for ${(ms / 1000).toFixed(1)}s (> ${config.staleDataHaltSec}s) — never trade blind`;
       void haltOnStaleData(engine, reason, () => killPressed).then((mayExit) => {
+        if (stopRequested) return; // the queued stop owns the exit, and its exit code
         if (!mayExit) {
           log("stale data while halted for another reason — staying halted, not restarting");
           return;
@@ -1399,7 +1401,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       store.deleteMeta("enginePid");
       resolveRotation(handoff);
     },
-    haltCleanupPending: () => engine.haltCleanupPending,
+    haltCleanup: () => engine.haltCleanup,
     stop: (reason, restart) => {
       onEvent("shutdown", reason);
       // Tearing down sockets makes their in-flight promises reject, and those
@@ -1429,6 +1431,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   });
 
   const requestStop = (reason: string, restart = false): void => {
+    stopRequested = true;
     if (!transitions.requestStop(reason, restart)) {
       onEvent(
         "shutdown",
