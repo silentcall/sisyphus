@@ -147,6 +147,64 @@ const RATE_GUARD_PAUSE_MS = 15_000;
  *  ledger/exchange disagreement nobody explained, and it quarantines. */
 const SELL_BALANCE_REFUSALS_BEFORE_QUARANTINE = 5;
 
+/** Transfer ownership representation before a symbol-wide cancellation can
+ * erase it. replacementClientOrderId prevents double-counting while the old
+ * SELL still rests; reconcile makes the obligation active once cancellation
+ * is exchange-confirmed. */
+export function preserveProtectiveSells(
+  store: GridStore,
+  symbol: string,
+  filters: SymbolFilters,
+  onEvent: (message: string) => void,
+  nowMs: number,
+): number {
+  let preserved = 0;
+  store.transaction(() => {
+    for (const sell of store.openProtectiveSells(symbol)) {
+      if (
+        store
+          .pendingPairs(sell.symbol)
+          .some(
+            (pending) =>
+              pending.sourceClientOrderId === sell.clientOrderId ||
+              pending.replacementClientOrderId === sell.clientOrderId,
+          )
+      ) {
+        continue;
+      }
+      const sourceBuy = sell.pairClientOrderId ? store.getOrder(sell.pairClientOrderId) : undefined;
+      if (!sourceBuy || sourceBuy.side !== "BUY" || !(Number(sourceBuy.executedQty) > 0)) {
+        onEvent(
+          `${sell.clientOrderId}: protective SELL has no durable source BUY identity; ` +
+            "inventory will be surfaced as unrepresented and reconcile must refuse unsafe repair",
+        );
+        continue;
+      }
+      const remainder = subtractBaseQuantities(sell.origQty, sell.executedQty);
+      const sellable = floorToStep(remainder, filters.stepSize);
+      const dust = subtractBaseQuantities(remainder, sellable);
+      if (!(Number(remainder) > 0)) continue;
+      const acquired = Math.max(0, Number(sourceBuy.executedQty) - sourceBuy.feeBase);
+      const cost = Number(sourceBuy.cummulativeQuoteQty) + sourceBuy.feeQuote;
+      store.addPendingPair({
+        sourceClientOrderId: sell.clientOrderId,
+        originClientOrderId: sourceBuy.clientOrderId,
+        symbol: sell.symbol,
+        side: "SELL",
+        level: sell.level,
+        generation: sell.generation,
+        qty: Number(sellable) >= Number(filters.minQty) ? sellable : "0",
+        dustQty: Number(sellable) >= Number(filters.minQty) ? dust : remainder,
+        replacementClientOrderId: sell.clientOrderId,
+        costBasisQuote: acquired > 0 ? (cost * Number(remainder)) / acquired : 0,
+        createdAt: nowMs,
+      });
+      preserved++;
+    }
+  });
+  return preserved;
+}
+
 export class Engine {
   readonly levels: string[];
   readonly #d: Required<
@@ -551,57 +609,14 @@ export class Engine {
     }
   }
 
-  /** Transfer ownership representation before a symbol-wide cancellation can
-   * erase it. replacementClientOrderId prevents double-counting while the old
-   * SELL still rests; reconcile makes the obligation active once cancellation
-   * is exchange-confirmed. */
   #preserveProtectiveSellObligations(): number {
-    let preserved = 0;
-    this.#d.store.transaction(() => {
-      for (const sell of this.#d.store.openProtectiveSells(this.#d.config.symbol)) {
-        if (
-          this.#d.store
-            .pendingPairs(sell.symbol)
-            .some(
-              (pending) =>
-                pending.sourceClientOrderId === sell.clientOrderId ||
-                pending.replacementClientOrderId === sell.clientOrderId,
-            )
-        ) {
-          continue;
-        }
-        const sourceBuy = sell.pairClientOrderId ? this.#d.store.getOrder(sell.pairClientOrderId) : undefined;
-        if (!sourceBuy || sourceBuy.side !== "BUY" || !(Number(sourceBuy.executedQty) > 0)) {
-          this.#d.onEvent(
-            "halt",
-            `${sell.clientOrderId}: protective SELL has no durable source BUY identity; ` +
-              "inventory will be surfaced as unrepresented and reconcile must refuse unsafe repair",
-          );
-          continue;
-        }
-        const remainder = subtractBaseQuantities(sell.origQty, sell.executedQty);
-        const sellable = floorToStep(remainder, this.#d.filters.stepSize);
-        const dust = subtractBaseQuantities(remainder, sellable);
-        if (!(Number(remainder) > 0)) continue;
-        const acquired = Math.max(0, Number(sourceBuy.executedQty) - sourceBuy.feeBase);
-        const cost = Number(sourceBuy.cummulativeQuoteQty) + sourceBuy.feeQuote;
-        this.#d.store.addPendingPair({
-          sourceClientOrderId: sell.clientOrderId,
-          originClientOrderId: sourceBuy.clientOrderId,
-          symbol: sell.symbol,
-          side: "SELL",
-          level: sell.level,
-          generation: sell.generation,
-          qty: Number(sellable) >= Number(this.#d.filters.minQty) ? sellable : "0",
-          dustQty: Number(sellable) >= Number(this.#d.filters.minQty) ? dust : remainder,
-          replacementClientOrderId: sell.clientOrderId,
-          costBasisQuote: acquired > 0 ? (cost * Number(remainder)) / acquired : 0,
-          createdAt: this.#d.nowFn(),
-        });
-        preserved++;
-      }
-    });
-    return preserved;
+    return preserveProtectiveSells(
+      this.#d.store,
+      this.#d.config.symbol,
+      this.#d.filters,
+      (message) => this.#d.onEvent("halt", message),
+      this.#d.nowFn(),
+    );
   }
 
   // ---- user-data stream health (finding #3) --------------------------------

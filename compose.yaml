@@ -110,7 +110,46 @@ services:
         max-size: 10m
         max-file: "3"
 
+  # Range trial (Amendment 2026-12-23b): the shadow lab on LIVE market data.
+  # Holds NO Binance key and publishes no port. env/lab.env carries only
+  # ANTHROPIC_API_KEY, for the one simulated variant steered by the agent.
+  lab:
+    build:
+      context: .
+      target: runtime
+      args:
+        SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
+    image: sisyphus:local
+    command:
+      [
+        "node",
+        "/opt/sisyphus/dist/lab.js",
+        "--matrix",
+        "/opt/sisyphus/defaults/lab.trial.json",
+        "--live-data",
+      ]
+    restart: on-failure
+    env_file:
+      - env/lab.env
+    volumes:
+      - sisyphus-lab:/var/lib/sisyphus
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
 volumes:
+  sisyphus-lab:
   sisyphus-live:
   sisyphus-canary:
   sisyphus-paper:

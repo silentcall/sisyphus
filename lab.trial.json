@@ -1,0 +1,5 @@
+[
+  { "label": "rules", "overrides": {}, "halfWidthPct": 8 },
+  { "label": "wide", "overrides": {}, "halfWidthPct": 20 },
+  { "label": "agent", "overrides": {}, "halfWidthPct": 20, "agentModel": "claude-opus-5-6" }
+]

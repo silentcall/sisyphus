@@ -189,6 +189,9 @@ the incumbent's net PnL over **≥14 days AND ≥30 completed cycles** before it
 parameters are adopted — and adoption is always a manual config change, never
 automatic.
 
+The 90-day ±20% range trial, with its optional paper trading agent, is described
+under "Range trial with a paper agent" in `README.md`.
+
 ## 11. Testing against the real exchange (testnet)
 
 This is the closest thing to "real trading" you can run continuously without

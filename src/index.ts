@@ -36,7 +36,13 @@ import {
 import { FeeConverter } from "./feeConverter.js";
 import { GapReconciler } from "./gapReconcile.js";
 import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
-import { Engine, OrderRefused, WouldMatchRejection, type OrderGateway } from "./engine.js";
+import {
+  Engine,
+  OrderRefused,
+  preserveProtectiveSells,
+  WouldMatchRejection,
+  type OrderGateway,
+} from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
 import {
@@ -683,6 +689,24 @@ interface ShadowOrder {
   qty: string;
 }
 
+/** Shadow orders do not survive a restart. A SELL guards coin already bought, so
+ *  its obligation becomes a PENDING_PAIR before its row is expired; expiring it
+ *  alone stranded that coin for good. */
+export function discardShadowOrders(
+  store: GridStore,
+  symbol: string,
+  filters: SymbolFilters,
+  onEvent: (message: string) => void,
+  nowMs = Date.now(),
+): number {
+  const leftovers = store.openOrders();
+  store.transaction(() => {
+    preserveProtectiveSells(store, symbol, filters, onEvent, nowMs);
+    for (const row of leftovers) store.closeOrder(row.clientOrderId, "EXPIRED", nowMs);
+  });
+  return leftovers.length;
+}
+
 export class ShadowGateway implements OrderGateway {
   readonly #orders = new Map<string, ShadowOrder>();
   readonly #symbol: string;
@@ -1093,11 +1117,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
   };
   if (config.shadowMode) {
-    // Shadow orders don't survive restarts; discard leftovers from a prior run.
-    const leftovers = store.openOrders();
-    for (const row of leftovers) store.closeOrder(row.clientOrderId, "EXPIRED");
-    if (leftovers.length > 0)
-      onEvent("shadow", `discarded ${leftovers.length} stale shadow order(s) from a previous run`);
+    const discarded = discardShadowOrders(store, config.symbol, filters, (m) => onEvent("shadow", m));
+    if (discarded > 0) onEvent("shadow", `discarded ${discarded} stale shadow order(s) from a previous run`);
   } else {
     view = {
       openOrders: async () =>

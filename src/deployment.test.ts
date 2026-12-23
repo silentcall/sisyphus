@@ -11,7 +11,7 @@ function read(path: string): string {
   return readFileSync(join(root, path), "utf8");
 }
 
-function serviceBlock(compose: string, name: "live" | "canary" | "paper"): string {
+function serviceBlock(compose: string, name: "live" | "canary" | "paper" | "lab"): string {
   const marker = `  ${name}:\n`;
   const start = compose.indexOf(marker);
   assert.notEqual(start, -1, `${name} service exists`);
@@ -88,6 +88,19 @@ test("canary is source-pinned to testnet and container-only bind exposure is del
   assert.doesNotMatch(live, /SISYPHUS_FORCE_SHADOW/);
   assert.doesNotMatch(live, /env\/paper\.env/, "the live service must never load the read-only key file");
   assert.doesNotMatch(paper, /env\/live\.env/, "the paper service must never load the trading key file");
+});
+
+test("the lab service holds no exchange key and restarts after a stale feed", () => {
+  const compose = read("compose.yaml");
+  const lab = serviceBlock(compose, "lab");
+  assert.match(lab, /^ {4}restart: on-failure$/m);
+  assert.match(lab, /dist\/lab\.js[\s\S]*--live-data/);
+  assert.match(lab, /env_file:\n\s*- env\/lab\.env\n(?!\s*- env)/);
+  assert.match(lab, /- sisyphus-lab:\/var\/lib\/sisyphus/);
+  assert.doesNotMatch(lab, /ports:/);
+  for (const name of ["live", "canary", "paper"] as const) {
+    assert.doesNotMatch(serviceBlock(compose, name), /^\s*- (?:env\/lab\.env|sisyphus-lab)/m);
+  }
 });
 
 test("image build and bootstrap keep native modules compatible and seed the mounted state", () => {
@@ -382,7 +395,7 @@ test("the build helper always stamps, because all services share one image tag",
   // A bare `docker compose build` stamps "unknown" over the shared tag, which
   // de-stamps live as well; the scripts must not recommend it.
   const tags = compose.match(/image: sisyphus:local/g) ?? [];
-  assert.equal(tags.length, 3, "all three services share one tag");
+  assert.equal(tags.length, 4, "every service shares one tag");
   const start = read("scripts/start.sh");
   assert.match(start, /scripts\/build\.sh/, "start.sh points operators at the stamping helper");
   assert.match(start, /de-stamps the shared sisyphus:local tag/, "and says why a bare build is wrong");
