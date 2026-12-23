@@ -398,6 +398,8 @@ npm run bot:supervised  # same, but auto-restarts through a fresh full startup
                    # Ctrl+C) stops it instead of respawning.
 npm run flatten    # standalone kill switch: cancel ALL open orders and exit.
                    # Works even if the main process is dead.
+npm run resume     # lift the kill switch on a stopped bot; it trades again
+                   # at the next start
 npm run report     # performance report: cycles, PnL, banked profit
 npm run scan       # autopilot Stage A: score candidate pairs, health-check the
                    # incumbent, print the R1-R6 rotation checklist
@@ -462,7 +464,7 @@ When the incumbent has been unhealthy ≥ 72 h but a rule blocks rotation, it
 sends one Telegram alert per 24 h naming the blocker. The dashboard and the
 30 s status line show the next scan time and the last decision.
 
-Dashboard keys: `k` twice within 3 s = kill switch (cancel all, halt). `q` = graceful shutdown (resting orders are left on the exchange — the screen says so).
+Dashboard keys: `k` twice within 3 s = kill switch (cancel all, halt). A killed bot stays halted through any restart until you press Restart on the control page, or stop it and run `npm run resume`. `q` = graceful shutdown (resting orders are left on the exchange — the screen says so).
 
 Startup refuses to run unless everything checks out: credentials present, config
 valid (fingerprint logged), `quotePerOrder` ≥ 1.5× the symbol's minNotional,
@@ -498,12 +500,12 @@ variants; valid for comparing them, weak for projecting income.
 
 **Range trial with a paper agent** (BUILD_SPEC Amendment 2026-12-23b): three
 simulated variants of the same USDT pair on live prices: `rules` (±8%), `wide`
-(±20%) and `agent` (±20%, steered four times a day by the Claude model named in
+(±20%) and `agent` (±20%, steered four times a day by the OpenAI model named in
 `lab.trial.json`). No real orders, and no Binance key.
 
-1. Create an Anthropic API key for this alone, set a spending limit on it at the
-   provider, and put `ANTHROPIC_API_KEY=...` in `env/lab.env` (gitignored).
-   The lab's own cap is 25 USD a month. Never put a Binance key in this file.
+1. Create an OpenAI API key for this alone, set a spending limit on it at the
+   provider, and put `OPENAI_API_KEY=...` in `env/lab.env` (gitignored).
+   The lab's own cap is 5 USD a month. Never put a Binance key in this file.
 2. Choose the pair and the model before starting: `symbol` in
    `gridbot.config.example.json` (BTCUSDT as shipped; it is copied into the lab's
    volume on its first start) and `agentModel` in `lab.trial.json`. Changing the
@@ -514,7 +516,8 @@ simulated variants of the same USDT pair on live prices: `rules` (±8%), `wide`
    restart it yourself. After a host reboot, run `scripts/start.sh lab` again:
    the boot unit leaves the lab out on purpose. Held coin and the trial's progress are kept either way.
 4. Read it: `docker compose exec lab node /opt/sisyphus/dist/lab.js --report`.
-   The verdict appears at day 90, or day 120 if there are too few cycles.
+   The verdict appears at day 90, or day 120 if there are too few cycles. From
+   day 28 it also says whether the gap between variants could be luck.
 
 To run the first two variants without any AI, delete the `agent` entry from
 `lab.trial.json` before the first start. `env/lab.env` must still exist, but can

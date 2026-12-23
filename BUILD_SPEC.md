@@ -2225,8 +2225,8 @@ longer exists, which nothing specified.
    market data still halts and exits for a supervised restart, but only when
    staleness is what halted the bot. If it was already halted, or the kill
    switch is pressed while the stale halt is cleaning up, the process stays up
-   and halted until the operator restarts it. The latch is still not persisted:
-   a crash or a host reboot after a kill starts the bot again, so Stop it too.
+   and halted until the operator restarts it. A kill also survives a crash or a
+   host reboot (Amendment 2026-12-23d); other halts do not.
 2. **Nothing is placed after a halt.** The halt latch is checked at the REST
    boundary, for BUYs and SELLs alike, and by the arming loop. A placement
    already on the wire when the halt begins can land after cancel-all, so the
@@ -2346,27 +2346,27 @@ social media, web access or tools: planted text could steer it.
 
 **6. The call**
 
-- Anthropic Messages API over built-in `fetch`, so no new dependency. Model
-  `claude-opus-5-6`, effort `medium`, `max_tokens` 8000. The model, prompt and
+- One HTTP call over built-in `fetch`, so no new dependency. The provider, model
+  and token limit are in Amendment 2026-12-23d, item 2. The model, prompt and
   effort are fixed for the whole trial; changing any of them restarts it.
 - The answer is JSON matching a fixed schema: `action`, `widthPct` (8, 12, 20 or
   null) and `reason`. Code checks it again before use.
 - One attempt, 120-second timeout, no retry. A timeout, HTTP error, invalid
-  answer or any `stop_reason` other than `end_turn` means `keep`. No fallback
+  answer or any status other than `completed` means `keep`. No fallback
   model: a second model's decisions would blur the result.
 - The call never blocks market data or the engines.
 - Three failures in a row lift an agent pause, so an outage cannot leave the
   variant stuck. It then runs exactly like `wide` at its current width.
-- A 25 USD monthly cap, checked before each call against recorded usage plus the
+- A 5 USD monthly cap (25 before 2026-12-23d), checked before each call against recorded usage plus the
   most the next call can cost. At the cap, calls stop until the next month.
 
 **7. Security**
 
-- The key is `ANTHROPIC_API_KEY`, read from the environment of the lab process
+- The key is `OPENAI_API_KEY` (2026-12-23d), read from the environment of the lab process
   only. It is never in config, a database, a log or an error message. Use a
   separate key with a spending limit set at the provider.
 - The lab still holds no Binance key. Its gateway can only simulate.
-- `api.anthropic.com` is the one new outbound host, and the only exception to
+- `api.openai.com` (2026-12-23d) is the one new outbound host, and the only exception to
   11.12. If no variant is named as the agent, no call is made.
 
 **8. Records and report**
@@ -2428,3 +2428,51 @@ already assumes. A top-level BUY already resting from an older version is left
 alone.
 
 Build order: 86.
+
+## Amendment 2026-12-23d — Kill survives a restart; the paper agent uses OpenAI
+
+Approved by the operator. Section 2, `useTestnet` and the dependencies are
+unchanged. The trial has not started, so its settings can still change.
+
+**1. Kill survives a restart (amends Sections 3, 4 and 2026-12-23 item 1)**
+
+- Pressing the kill switch, on the dashboard or the control page, records the
+  time in the ledger before the halt begins. If that write fails, the halt still
+  happens and the failure is logged.
+- Every later start reads it before any missed fill is replayed. The bot
+  reconciles, cancels resting orders, places nothing and stays up, halted. A fill
+  missed meanwhile keeps its coin as PENDING_PAIR and gets its SELL after the
+  resume.
+- Only a person resumes: Restart, Save and restart, or a confirmed re-range or
+  rotation on the control page, each of which says that it resumes trading; or
+  `npm run resume` with the bot stopped, which refuses while it runs.
+- Stop, a crash, a reboot, `docker compose up`, the autopilot, and `rotate` or
+  `recenter.sh` from the command line never resume a killed bot.
+- `npm run flatten` is unchanged: it cancels orders and records no kill, because
+  it must work without the database.
+- Loss-limit and other halts keep their existing rules.
+
+**2. The paper agent calls OpenAI (amends 2026-12-23b items 5 to 7)**
+
+- Model `gpt-6-luna` through the Responses API, medium effort, strict JSON
+  schema, `store: false`, standard service tier. No other model has a price in
+  the code, so no other is accepted.
+- The price used, 0.10 USD in and 0.50 USD out per million tokens, came from
+  search results and must be confirmed on the provider's page before the start.
+- At most 25,000 output tokens a call, because reasoning counts towards it. All
+  124 calls of a month at that maximum cost under 2 USD, so the cap is 5 USD.
+- The model that answered is recorded with each call. A name can be pointed at a
+  newer version during the trial, and the record shows it.
+- A refusal, an incomplete or failed answer means `keep`, like any failure.
+
+**3. Could the result be luck? (adds to 2026-12-23b items 8 and 9)**
+
+- Each variant stores its total profit after API cost once a day.
+- From 28 days, the report shows `wide` minus `rules` and `agent` minus `wide`
+  with a 90% range: the trial's own daily differences, redrawn 2,000 times in
+  blocks of 7 days. If the range includes zero it says "could be luck".
+- It is information only. The pass rule in item 9 is unchanged, but a pass that
+  "could be luck" is not a reason to change the real bot.
+- It cannot show that another pair or another period would give the same result.
+
+Build order: 87. Kill (item 1). 88. OpenAI and the range (items 2 and 3).

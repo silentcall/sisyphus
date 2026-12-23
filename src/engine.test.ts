@@ -1509,6 +1509,55 @@ test("would-match rejection retries deterministically and logs the reprice", asy
   store.close();
 });
 
+test("a kill from an earlier run: a missed BUY fill places nothing, and its coin is kept for the resume", async () => {
+  const { engine, store, gateway } = build();
+  store.recordPendingNew({
+    clientOrderId: "g1_B_L5_missed",
+    symbol: "BTCUSDT",
+    side: "BUY",
+    generation: 1,
+    level: 5,
+    price: "55000.00",
+    origQty: "0.00018",
+    pairClientOrderId: null,
+  });
+  store.applyOrderState({
+    clientOrderId: "g1_B_L5_missed",
+    status: "FILLED",
+    executedQty: "0.00018",
+    cummulativeQuoteQty: "9.90",
+    exchangeOrderId: 7,
+  });
+  engine.latchHaltAtStartup("kill switch pressed earlier");
+  await engine.processMissedFills([{ clientOrderId: "g1_B_L5_missed", executedQty: "0.00018" } as never]);
+  await engine.onBookTicker(55499, 55501);
+  assert.equal(gateway.placed.length, 0);
+  await engine.haltNow("at startup: kill switch pressed earlier");
+  assert.equal(engine.halted, true);
+  assert.equal(gateway.cancelAllCalls, 1, "the latch must not swallow the halt's cancel-all");
+  assert.equal(store.pendingPairs().length, 1);
+
+  const resumed = new Engine({
+    config: CONFIG,
+    filters: FILTERS,
+    store,
+    gate: stubGate(),
+    risk: new RiskMonitor(CONFIG, store),
+    gateway,
+    alert: () => {},
+    onEvent: () => {},
+  });
+  await resumed.start(55499, 55501);
+  await resumed.onBookTicker(55499, 55501);
+  const sells = gateway.placed.filter((p) => p.side === "SELL");
+  assert.deepEqual(
+    sells.map((p) => p.price),
+    ["56000.00"],
+    "exactly one SELL after the resume",
+  );
+  store.close();
+});
+
 test("price above the whole grid: every level except the top gets a BUY", async () => {
   const { engine, store, gateway } = build();
   await engine.start(60100, 60101);

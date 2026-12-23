@@ -124,8 +124,9 @@ npm run bot:supervised    # same, but auto-restarts after a stale-data halt
                            # or transient startup failure
 ```
 
-Dashboard keys: `k` twice within 3s = kill switch (cancel all, halt). `q` =
-graceful shutdown (open orders left resting).
+Dashboard keys: `k` twice within 3s = kill switch (cancel all, halt). It stays
+halted through any restart until you press Restart on the control page, or stop
+the bot and run `npm run resume`. `q` = graceful shutdown (open orders left resting).
 
 With no TTY, a status line logs to `gridbot.log` every 30s instead of the
 dashboard. State lives in `gridbot.db` — `gridbot.shadow.db` in shadow mode on testnet

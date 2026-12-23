@@ -485,6 +485,14 @@ export class Engine {
     this.#d.onEvent("risk", `buys paused: ${reason}`);
   }
 
+  /** A kill from an earlier run: latched before reconcile's missed fills, so not
+   *  even their paired SELLs are placed. The caller still issues haltNow. */
+  latchHaltAtStartup(reason: string): void {
+    if (this.#started) throw new Error("latchHaltAtStartup must run before start()");
+    this.#halted = true;
+    this.#haltReason = reason;
+  }
+
   /** Rotation barrier: reject future callbacks immediately and resolve only
    *  after everything already serialized on the engine queue has finished. */
   stopForRotation(): Promise<void> {

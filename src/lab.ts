@@ -18,7 +18,7 @@
 //   npm run lab -- --matrix lab.trial.json --live-data
 //                                                 the ±20% range trial with the paper
 //                                                 agent (trial.ts, agent.ts). Needs
-//                                                 ANTHROPIC_API_KEY, never a Binance key.
+//                                                 OPENAI_API_KEY, never a Binance key.
 //   npm run lab -- --report                     compare variants (daily ledger)
 //
 // Decision rule (12.2, stated in advance — no p-hacking): a variant must beat
@@ -358,7 +358,7 @@ export async function runLab(matrixPath: string, opts: RunLabOptions = {}): Prom
   if (trialVariants.length > 0) {
     if (baseCfg.useTestnet) throw new Error("trial variants need mainnet prices — run with --live-data");
     if (filters.quoteAsset !== "USDT") throw new Error("trial variants need a USDT pair");
-    const apiKey = process.env["ANTHROPIC_API_KEY"] ?? "";
+    const apiKey = process.env["OPENAI_API_KEY"] ?? "";
     const agentModel = trialVariants.find((v) => v.agentModel !== undefined)?.agentModel;
     // Loaded only here: nothing the real bot imports may reach the agent.
     const agentModule = agentModel === undefined ? undefined : await import("./agent.js");

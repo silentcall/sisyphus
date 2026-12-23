@@ -298,7 +298,7 @@ test("2026-10-17: startup wiring: Layer 2 runs before start(), and the alert che
     assert.ok(i >= 0, `index.ts lost: ${needle}`);
     return i;
   };
-  assert.ok(at("const startupHalt = startupRiskHalt(") < at("await engine.start(lastBid, lastAsk)"));
+  assert.ok(at("const startupHalt =") < at("await engine.start(lastBid, lastAsk)"));
   assert.ok(at("await verifyAlertChannel(") < at("const engine: Engine = new Engine("));
   // The halt is issued after lastStartAt, so `scan` reads the bot as halted.
   assert.ok(at('store.setMeta("lastStartAt"') < at("void engine.haltNow(`at startup: ${startupHalt}`)"));
@@ -348,7 +348,7 @@ test("2026-10-17: a rejected alert channel refuses live; an unreachable one only
 
 test("2026-10-17: nothing async can run between a skipped start() and the startup halt", () => {
   const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
-  const from = index.indexOf("const startupHalt = startupRiskHalt(");
+  const from = index.indexOf("const startupHalt =");
   const to = index.indexOf("void engine.haltNow(`at startup: ${startupHalt}`)");
   assert.ok(from >= 0 && to > from);
   const code = index

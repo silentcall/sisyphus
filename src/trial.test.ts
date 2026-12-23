@@ -8,7 +8,14 @@ import { Agent, checkAgentSetup, parseDecision } from "./agent.js";
 import { parseSymbolFilters } from "./exchangeFilters.js";
 import { fanOut, parseMatrix, startInstance, type LabInstance, type LabVariant } from "./lab.js";
 import type { Candle } from "./regime.js";
-import { openTrial, trialVerdict, type TrialResult, type TrialSummary, type TrialVariant } from "./trial.js";
+import {
+  luckRange,
+  openTrial,
+  trialVerdict,
+  type TrialResult,
+  type TrialSummary,
+  type TrialVariant,
+} from "./trial.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -37,7 +44,7 @@ const BASE_RAW = {
   totalQuoteCapital: 120,
 };
 const WIDE: LabVariant = { label: "wide", overrides: {}, halfWidthPct: 20 };
-const AGENT: LabVariant = { ...WIDE, label: "agent", agentModel: "claude-opus-5-6" };
+const AGENT: LabVariant = { ...WIDE, label: "agent", agentModel: "gpt-6-luna" };
 
 const candle = (closeMs: number, price: number, wiggle = 5): Candle => ({
   openTime: closeMs - MIN,
@@ -275,6 +282,13 @@ test("trial: checkpoints are frozen once, and the trial refuses a changed or par
   const frozen = store.getMeta("trialResult90");
   assert.ok(frozen);
   assert.equal(store.getMeta("trialResult120"), undefined);
+  await rig.minute();
+  const daily = JSON.parse(store.getMeta("trialDaily")!) as [number, number][];
+  assert.deepEqual(
+    daily.map(([day]) => day),
+    [89, 90],
+    "one profit reading a day",
+  );
   await rig.tick(45_000);
   await rig.minute();
   assert.equal(store.getMeta("trialResult90"), frozen);
@@ -302,6 +316,7 @@ test("trial verdict: day 90, one extension to 120, and every pass condition", ()
       now: full({})!,
       checkpoints: [full(r90), full(r120)],
       calls: { total: 0, failed: 0, refused: 0 },
+      daily: [],
     };
   };
   const verdict = (...rows: TrialSummary[]): string => trialVerdict(rows).join("\n");
@@ -321,16 +336,50 @@ test("trial verdict: day 90, one extension to 120, and every pass condition", ()
   );
 });
 
+test("trial: the report says whether a profit gap could be luck", () => {
+  const series = (step: (day: number) => number, days = 90): [number, number][] => {
+    let total = 0;
+    return Array.from({ length: days }, (_, i) => [i + 1, (total += step(i))]);
+  };
+  const flat = series(() => 0);
+  const steady = luckRange(
+    series((i) => 0.1 + (i % 2 ? 0.05 : -0.05)),
+    flat,
+  )!;
+  assert.ok(Math.abs(steady.gap - 9) < 1e-9);
+  assert.ok(steady.low > 0, "a gap earned a little every week is not luck");
+  const oneGoodDay = luckRange(
+    series((i) => (i === 40 ? 9 : 0)),
+    flat,
+  )!;
+  assert.ok(Math.abs(oneGoodDay.gap - 9) < 1e-9);
+  assert.ok(oneGoodDay.low <= 0 && oneGoodDay.high > 9, "the same gap from one day could be");
+  assert.equal(
+    luckRange(
+      series(() => 1, 27),
+      flat,
+    ),
+    null,
+    "too short to say",
+  );
+  assert.deepEqual(luckRange(flat.slice(0, 40), flat), { gap: 0, low: 0, high: 0 });
+});
+
 // ---------------------------------------------------------------------------
 // The agent
 // ---------------------------------------------------------------------------
 
+const message = (part: object): object => ({ type: "message", role: "assistant", content: [part] });
 const answer = (decision: unknown, over: Record<string, unknown> = {}): Response =>
   Response.json({
-    stop_reason: "end_turn",
-    content: [
-      { type: "thinking", thinking: "" },
-      { type: "text", text: typeof decision === "string" ? decision : JSON.stringify(decision) },
+    status: "completed",
+    model: "gpt-6-luna",
+    output: [
+      { type: "reasoning", summary: [] },
+      message({
+        type: "output_text",
+        text: typeof decision === "string" ? decision : JSON.stringify(decision),
+      }),
     ],
     usage: { input_tokens: 4000, output_tokens: 3000 },
     ...over,
@@ -353,7 +402,7 @@ async function agentHarness(): Promise<Harness> {
   let reply: () => Response | Promise<Response> = () => assert.fail("no call expected");
   const agent = new Agent({
     trial: t,
-    model: "claude-opus-5-6",
+    model: "gpt-6-luna",
     apiKey: `${KEY}\n`,
     candles: async (_interval, limit) => Array.from({ length: limit }, () => candle(rig.now, rig.price)),
     log: (m) => assert.ok(!m.includes(KEY)),
@@ -382,18 +431,24 @@ test("agent: an answer is applied, recorded and costed; the request carries no p
   const h = await agentHarness();
   const paused = await h.slot(() => answer({ action: "pause_buys", widthPct: null, reason: "falling" }));
   assert.equal(h.requests.length, 1);
-  assert.equal(h.requests[0]!.url, "https://api.anthropic.com/v1/messages");
+  assert.equal(h.requests[0]!.url, "https://api.openai.com/v1/responses");
   const body = h.requests[0]!.init.body as string;
   assert.doesNotMatch(body, /BTC|USDT|50000|50,000|sk-test/);
-  const sent = JSON.parse(body) as { model: string; max_tokens: number; output_config: { effort: string } };
-  assert.deepEqual(
-    [sent.model, sent.max_tokens, sent.output_config.effort],
-    ["claude-opus-5-6", 8000, "medium"],
-  );
+  assert.equal(new Headers(h.requests[0]!.init.headers).get("authorization"), `Bearer ${KEY}`);
+  const { instructions, input, text, ...sent } = JSON.parse(body) as Record<string, unknown>;
+  assert.deepEqual(sent, {
+    model: "gpt-6-luna",
+    max_output_tokens: 25_000,
+    reasoning: { effort: "medium" },
+    store: false,
+    service_tier: "default",
+  });
+  assert.ok(typeof instructions === "string" && typeof input === "string");
+  assert.equal((text as { format: { strict: boolean } }).format.strict, true);
   assert.equal(paused["outcome"], "applied");
   assert.equal(paused["reason"], "falling");
   assert.ok(paused["input"]);
-  assert.ok(Math.abs((paused["costUsd"] as number) - 0.076) < 1e-9);
+  assert.ok(Math.abs((paused["costUsd"] as number) - 0.0019) < 1e-9);
   assert.equal(open(h.t.instance, "BUY").length, 0);
 
   const wide = await h.slot(() => answer({ action: "set_range", widthPct: 12, reason: "narrower" }));
@@ -404,7 +459,7 @@ test("agent: an answer is applied, recorded and costed; the request carries no p
   assert.equal(refused["outcome"], "refused");
   assert.equal(h.t.state.halfWidthPct, 12);
   const spend = JSON.parse(h.t.instance.store.getMeta("agentSpend")!) as { totalUsd: number };
-  assert.ok(Math.abs(spend.totalUsd - 3 * 0.076) < 1e-9, "spend survives the rebuilds");
+  assert.ok(Math.abs(spend.totalUsd - 3 * 0.0019) < 1e-9, "spend survives the rebuilds");
   h.rig.close();
 });
 
@@ -414,11 +469,21 @@ test("agent: every failure means keep, and three in a row lift its pause", async
     ["timeout", () => Promise.reject(new DOMException(`timed out ${KEY}`, "TimeoutError"))],
     ["server error", () => new Response("", { status: 529 })],
     ["bad key", () => new Response(KEY, { status: 401 })],
-    ["refusal", () => answer(good, { stop_reason: "refusal" })],
-    ["schema failure", () => answer(good, { stop_reason: "schema_enforcement_failed" })],
-    ["cut short", () => answer(good, { stop_reason: "max_tokens" })],
+    ["refusal", () => answer(good, { output: [message({ type: "refusal", refusal: "no" })] })],
+    [
+      "refusal beside an answer",
+      () =>
+        answer(good, {
+          output: [
+            message({ type: "refusal", refusal: "no" }),
+            message({ type: "output_text", text: JSON.stringify(good) }),
+          ],
+        }),
+    ],
+    ["failed", () => answer(good, { status: "failed" })],
+    ["cut short", () => answer(good, { status: "incomplete" })],
     ["not JSON", () => answer("buy everything")],
-    ["empty", () => answer(good, { content: [] })],
+    ["empty", () => answer(good, { output: [] })],
     ["unknown action", () => answer({ ...good, action: "sell_all" })],
     ["width not offered", () => answer({ ...good, widthPct: 50 })],
   ];
@@ -450,10 +515,10 @@ test("agent: the monthly cap stops the call, an unknown outcome stays charged, a
   await h.slot(() => new Response("", { status: 400 }));
   assert.ok(Math.abs(spent()) < 1e-9);
   await h.slot(() => Promise.reject(new Error("socket hang up")));
-  assert.ok(spent() > 0.16, "charged at its maximum");
+  assert.ok(spent() > 0.0125, "charged at its maximum");
 
   const month = new Date(h.rig.now).toISOString().slice(0, 7);
-  h.t.instance.store.setMeta("agentSpend", JSON.stringify({ month, monthUsd: 24.9, totalUsd: 24.9 }));
+  h.t.instance.store.setMeta("agentSpend", JSON.stringify({ month, monthUsd: 4.99, totalUsd: 4.99 }));
   const calls = h.requests.length;
   const capped = await h.slot(() => assert.fail("must not call"));
   assert.match(capped["why"] as string, /spending cap/);
@@ -471,7 +536,7 @@ test("agent: the monthly cap stops the call, an unknown outcome stays charged, a
 });
 
 test("agent: setup refuses a missing key or an unpriced model, and parsing keeps the menu closed", () => {
-  assert.throws(() => checkAgentSetup("claude-opus-5-6", " "), /ANTHROPIC_API_KEY is not set/);
+  assert.throws(() => checkAgentSetup("gpt-6-luna", " "), /OPENAI_API_KEY is not set/);
   assert.throws(() => checkAgentSetup("some-model", KEY), /agentModel must be one of/);
   assert.throws(() => parseDecision('{"action":"set_range","widthPct":null,"reason":""}'), /allowed width/);
   assert.throws(() => parseDecision("null"), /unknown action/);
@@ -485,14 +550,14 @@ test("matrix: the shipped trial parses in the lab and is refused by the backtest
     [
       ["rules", 8, undefined],
       ["wide", 20, undefined],
-      ["agent", 20, "claude-opus-5-6"],
+      ["agent", 20, "gpt-6-luna"],
     ],
   );
   assert.throws(() => parseMatrix(shipped), /run only in/);
   const entry = (over: object): string => JSON.stringify([{ label: "x", overrides: {}, ...over }]);
   for (const bad of [
     { halfWidthPct: 50 },
-    { agentModel: "claude-opus-5-6" },
+    { agentModel: "gpt-6-luna" },
     { halfWidthPct: 8, overrides: { lowerBound: 1 } },
   ]) {
     assert.throws(() => parseMatrix(entry(bad), { allowTrial: true }));

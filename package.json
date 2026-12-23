@@ -24,6 +24,7 @@
     "bot": "npm run build && node --env-file-if-exists=.env dist/index.js",
     "bot:supervised": "bash scripts/run-forever.sh",
     "flatten": "node --env-file-if-exists=.env dist/flatten.js",
+    "resume": "npm run build && node --env-file-if-exists=.env dist/resume.js",
     "report": "npm run build && node dist/report.js",
     "scan": "npm run build && node --env-file-if-exists=.env dist/scan.js",
     "test": "npm run build && node --test \"dist/**/*.test.js\"",

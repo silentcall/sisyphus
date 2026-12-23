@@ -112,7 +112,7 @@ services:
 
   # Range trial (Amendment 2026-12-23b): the shadow lab on LIVE market data.
   # Holds NO Binance key and publishes no port. env/lab.env carries only
-  # ANTHROPIC_API_KEY, for the one simulated variant steered by the agent.
+  # OPENAI_API_KEY, for the one simulated variant steered by the agent.
   lab:
     # Opt-in: without the profile, a missing env/lab.env fails EVERY compose
     # command, so the boot unit could not bring live back after a reboot.

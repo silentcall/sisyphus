@@ -65,6 +65,7 @@ import {
   RotationStop,
   type RotationPlan,
 } from "./rotate.js";
+import { clearKill, killHold, recordKill } from "./resume.js";
 import { synchronizeControlToken, validateControlToken, WebAuth } from "./webAuth.js";
 import {
   ActionLimiter,
@@ -1105,6 +1106,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // Before reconcile's missed fills can re-arm anything, and before start().
   // Hard-halt mode pauses too, so start() arms nothing before the halt below.
   if (startupRange.kind === "outside") engine.pauseBuysOutOfRangeAtStartup(startupRange.reason);
+  // Amendment 2026-12-23d: a kill holds until a person resumes, across any restart.
+  const killedBefore = killHold(store);
+  if (killedBefore !== null) engine.latchHaltAtStartup(killedBefore);
 
   // 6. Reconcile — halt on unrepairable mismatch.
   // Hoisted: the reconnect-reconciliation barrier (step 7, finding #3) reuses
@@ -1193,6 +1197,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
 
   // 7. WebSockets + staleness watchdog.
   let killPressed = false;
+  const kill = (reason: string): Promise<void> => {
+    killPressed = true;
+    recordKill(store, Date.now(), (m) => logger.line("halt", m));
+    return engine.haltNow(reason);
+  };
   const market = new MarketStream({
     symbol: config.symbol,
     useTestnet: config.useTestnet,
@@ -1286,11 +1295,9 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // Amendment 2026-10-17: Layer 2 first. A breach already in the ledger means
   // nothing may be armed; the halt itself is issued below, after lastStartAt,
   // so `scan` reads the bot as halted (lastHalt after lastStartAt).
-  const startupHalt = startupRiskHalt(
-    risk,
-    Date.now(),
-    lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : startMid,
-  );
+  const startupHalt =
+    killedBefore ??
+    startupRiskHalt(risk, Date.now(), lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : startMid);
   // Nothing below may `await` before the halt is issued (a test pins it): the
   // engine is neither started nor halted until then, and the user stream is
   // already subscribed.
@@ -1432,6 +1439,12 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     }
   };
 
+  /** The operator confirmed something that restarts trading. Only while the
+   *  request will be accepted: a kill still cleaning up came later, and stays. */
+  const resumeByOperator = (): void => {
+    if (transitions.phase === "running") clearKill(store);
+  };
+
   const getModel = (): DashboardModel => {
     const now = Date.now();
     const environment = ledgerEnvironment(config);
@@ -1479,8 +1492,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       getModel,
       onKillPress: () => {
         if (armer.press() === "fired") {
-          killPressed = true;
-          const cleanup = engine.haltNow("kill switch (k pressed twice)");
+          const cleanup = kill("kill switch (k pressed twice)");
           transitions.markHalting(cleanup);
         }
         ui?.refresh();
@@ -1793,13 +1805,15 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         currentPrice: () => (lastBid + lastAsk) / 2,
         rangeMarginViolation,
         kill: async (reason) => {
-          killPressed = true;
-          const cleanup = engine.haltNow(reason);
+          const cleanup = kill(reason);
           transitions.markHalting(cleanup);
           await cleanup;
         },
         stop: requestStop,
-        restart: (reason) => requestStop(reason, true),
+        restart: (reason) => {
+          resumeByOperator();
+          requestStop(reason, true);
+        },
         // 24.3a: the plan, with the same checks requestRotation runs, shown
         // before any confirmation token exists. The fingerprint binds the token
         // to these bounds and this scan; a newer scan invalidates it.
@@ -1962,6 +1976,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           return {
             ok: true,
             handoff: () => {
+              resumeByOperator();
               if (!transitions.requestRotation({ plan: prepared.plan, store })) {
                 onEvent("web-control", `manual ${req.kind} ignored — a transition is already in flight`);
               }

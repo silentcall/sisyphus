@@ -10,16 +10,15 @@ import { TRIAL_CHECKPOINT_DAYS, TRIAL_WIDTHS_PCT, type TrialVariant, type TrialW
 
 const SLOT_MS = 6 * 3_600_000; // 00:00, 06:00, 12:00, 18:00 UTC
 const TIMEOUT_MS = 120_000;
-const MAX_TOKENS = 8000;
+const MAX_TOKENS = 25_000; // includes the reasoning, which would otherwise cut the answer off
 const EFFORT = "medium";
-const MONTHLY_CAP_USD = 25;
+const MONTHLY_CAP_USD = 5;
 const FAILURES_BEFORE_RESUME = 3;
 const MAX_REASON_CHARS = 500;
 
 /** USD per million tokens. A model without a price here is refused: the cap needs one. */
 const PRICES: Record<string, { input: number; output: number }> = {
-  "claude-opus-5-6": { input: 4, output: 20 },
-  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+  "gpt-6-luna": { input: 0.1, output: 0.5 },
 };
 
 const ACTIONS = ["keep", "pause_buys", "resume_buys", "set_range"] as const;
@@ -75,7 +74,9 @@ interface CallRecord extends Partial<Decision> {
   why: string;
   input?: unknown;
   answer?: unknown;
-  stopReason?: unknown;
+  status?: unknown;
+  /** The model that answered: an alias can start pointing at a newer one. */
+  servedModel?: unknown;
   inputTokens?: number;
   outputTokens?: number;
   costUsd?: number;
@@ -100,7 +101,7 @@ export interface AgentOptions {
 export function checkAgentSetup(model: string, apiKey: string): { input: number; output: number } {
   const price = PRICES[model];
   if (!price) throw new Error(`agentModel must be one of ${Object.keys(PRICES).join(", ")}`);
-  if (apiKey.trim() === "") throw new Error("ANTHROPIC_API_KEY is not set — the agent variant needs it");
+  if (apiKey.trim() === "") throw new Error("OPENAI_API_KEY is not set — the agent variant needs it");
   return price;
 }
 
@@ -194,21 +195,23 @@ export class Agent {
     // Charged before the call and settled after it: a call whose outcome is
     // unknown (a timeout, a crash) stays charged at its maximum.
     this.#charge(worst, nowMs);
-    const res = await (this.#o.fetchFn ?? fetch)("https://api.anthropic.com/v1/messages", {
+    const res = await (this.#o.fetchFn ?? fetch)("https://api.openai.com/v1/responses", {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(TIMEOUT_MS),
       headers: {
         "content-type": "application/json",
-        "x-api-key": this.#o.apiKey,
-        "anthropic-version": "2026-10-21",
+        authorization: `Bearer ${this.#o.apiKey}`,
       },
       body: JSON.stringify({
         model: this.#o.model,
-        max_tokens: MAX_TOKENS,
-        system: SYSTEM,
-        output_config: { effort: EFFORT, format: { type: "json_schema", schema: SCHEMA } },
-        messages: [{ role: "user", content }],
+        max_output_tokens: MAX_TOKENS,
+        instructions: SYSTEM,
+        input: content,
+        reasoning: { effort: EFFORT },
+        text: { format: { type: "json_schema", name: "decision", strict: true, schema: SCHEMA } },
+        store: false,
+        service_tier: "default", // the tier PRICES is for, whatever the project's setting
       }),
     });
     if (!res.ok) {
@@ -216,8 +219,9 @@ export class Agent {
       throw new Error(`HTTP ${res.status}`);
     }
     const body = (await res.json()) as {
-      stop_reason?: unknown;
-      content?: { type?: unknown; text?: unknown }[];
+      model?: unknown;
+      status?: unknown;
+      output?: { type?: unknown; content?: { type?: unknown; text?: unknown }[] }[];
       usage?: { input_tokens?: unknown; output_tokens?: unknown };
     };
     const inputTokens = body.usage?.input_tokens;
@@ -227,10 +231,14 @@ export class Agent {
       this.#charge(cost - worst, nowMs);
       Object.assign(record, { inputTokens, outputTokens, costUsd: cost });
     }
-    const text = body.content?.filter((b) => b.type === "text").at(-1)?.text;
+    // Reasoning items come first, and a refusal is a content part of its own.
+    const parts = body.output?.filter((o) => o.type === "message").flatMap((o) => o.content ?? []);
+    const text = parts?.filter((p) => p.type === "output_text").at(-1)?.text;
     record.answer = text;
-    record.stopReason = body.stop_reason;
-    if (body.stop_reason !== "end_turn") throw new Error(`stopped: ${String(body.stop_reason)}`);
+    record.status = body.status;
+    record.servedModel = body.model;
+    if (body.status !== "completed") throw new Error(`stopped: ${String(body.status)}`);
+    if (parts?.some((p) => p.type === "refusal")) throw new Error("the model refused");
     if (typeof text !== "string") throw new Error("no text in the answer");
     return text;
   }

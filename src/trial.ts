@@ -48,6 +48,9 @@ interface Equity {
   atMs: number;
 }
 
+/** [day since the start, profit so far after API cost], one per day the lab ran. */
+type DailyProfit = [number, number][];
+
 /** What the trial is judged on, frozen at a checkpoint or read live. */
 export interface TrialResult {
   pnl: number;
@@ -278,6 +281,11 @@ export class TrialVariant {
     const peak = Math.max(before?.peak ?? 0, pnl);
     const maxDrawdown = Math.max(before?.maxDrawdown ?? 0, peak - pnl);
     store.setMeta("trialEquity", JSON.stringify({ pnl, peak, maxDrawdown, atMs: nowMs } satisfies Equity));
+    const today = Math.floor((nowMs - this.startedAtMs()) / DAY_MS);
+    const daily = readJson<DailyProfit>(store, "trialDaily") ?? [];
+    if (today > (daily.at(-1)?.[0] ?? 0) && today <= TRIAL_CHECKPOINT_DAYS.at(-1)!) {
+      store.setMeta("trialDaily", JSON.stringify([...daily, [today, net(currentResult(store))]]));
+    }
     for (const day of TRIAL_CHECKPOINT_DAYS) {
       if (nowMs - this.startedAtMs() < day * DAY_MS || store.getMeta(`trialResult${day}`) !== undefined) {
         continue;
@@ -411,6 +419,7 @@ export interface TrialSummary {
   now: TrialResult;
   checkpoints: (TrialResult | undefined)[];
   calls: { total: number; failed: number; refused: number };
+  daily: DailyProfit;
 }
 
 export function readTrialSummary(store: GridStore): TrialSummary | null {
@@ -429,6 +438,7 @@ export function readTrialSummary(store: GridStore): TrialSummary | null {
     halt: finalHalt(store),
     now: currentResult(store),
     checkpoints: TRIAL_CHECKPOINT_DAYS.map((d) => readJson<TrialResult>(store, `trialResult${d}`)),
+    daily: readJson<DailyProfit>(store, "trialDaily") ?? [],
     calls: {
       total: outcomes.length,
       failed: outcomes.filter((o) => o === "failed").length,
@@ -438,6 +448,50 @@ export function readTrialSummary(store: GridStore): TrialSummary | null {
 }
 
 const net = (r: TrialResult): number => r.pnl - r.apiCostUsd;
+
+const BLOCK_DAYS = 7;
+const MIN_LUCK_DAYS = 4 * BLOCK_DAYS;
+const RESAMPLES = 2000;
+
+/** How far the profit gap between two variants could move by luck: the middle
+ *  90% of gaps when the trial's own weeks are redrawn at random. Whole weeks,
+ *  because one day's result is tied to the next. Null before four weeks. */
+export function luckRange(a: DailyProfit, b: DailyProfit): { gap: number; low: number; high: number } | null {
+  const other = new Map(b);
+  const gaps = a.flatMap(([day, profit]) => (other.has(day) ? [profit - other.get(day)!] : []));
+  if (gaps.length < MIN_LUCK_DAYS) return null;
+  const steps = gaps.map((g, i) => g - (gaps[i - 1] ?? 0));
+  let seed = 1; // fixed, so the same data always gives the same report
+  const random = (): number => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  const totals = Array.from({ length: RESAMPLES }, () => {
+    let total = 0;
+    for (let n = 0; n < steps.length;) {
+      const start = Math.floor(random() * steps.length);
+      for (let k = 0; k < BLOCK_DAYS && n < steps.length; k++, n++)
+        total += steps[(start + k) % steps.length]!;
+    }
+    return total;
+  }).sort((x, y) => x - y);
+  return { gap: gaps.at(-1)!, low: totals[RESAMPLES * 0.05]!, high: totals[RESAMPLES * 0.95 - 1]! };
+}
+
+function luckLines(rows: readonly TrialSummary[]): string[] {
+  const f = (n: number): string => `${n >= 0 ? "+" : ""}${n.toFixed(2)}`;
+  const wide = rows.find((r) => r.label === "wide");
+  const pairs = [
+    [wide, rows.find((r) => r.label === "rules")],
+    [rows.find((r) => r.agent), wide],
+  ];
+  return pairs.flatMap(([a, b]) => {
+    const luck = a && b && luckRange(a.daily, b.daily);
+    if (!luck) return [];
+    const could = luck.low <= 0 && luck.high >= 0;
+    return [
+      `${a.label} minus ${b.label} to date: ${f(luck.gap)}, 90% range ${f(luck.low)} to ${f(luck.high)} — ` +
+        (could ? "could be luck" : "unlikely to be luck alone, on this pair and period"),
+    ];
+  });
+}
 
 /** The rule fixed before the start: which checkpoint counts, and who passed. */
 export function trialVerdict(rows: readonly TrialSummary[]): string[] {
@@ -485,5 +539,5 @@ export function trialReportLines(rows: readonly TrialSummary[], nowMs: number): 
       );
     }
   }
-  return [...lines, ...trialVerdict(rows)];
+  return [...lines, ...luckLines(rows), ...trialVerdict(rows)];
 }
