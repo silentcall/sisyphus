@@ -222,6 +222,27 @@ test("trial: a price that crosses orders during a rebuild fills nothing in the o
   rig.close();
 });
 
+test("trial: every fill pays its fee, also after a rebuild and a restart", async () => {
+  const { rig, t } = await holdingOneLot();
+  const fees = (): number[] => rig.trials[0]!.instance.store.filledOrders().map((o) => o.feeQuote);
+  await t.recentre(20, "agent", rig.now);
+  await rig.tick(47_800);
+  await rig.tick(42_000);
+  const afterRebuild = fees().length;
+  assert.ok(afterRebuild > 1);
+  rig.close();
+  await rig.start();
+  await rig.tick(42_000);
+  await rig.tick(39_000);
+  await rig.tick(60_000);
+  assert.ok(fees().length > afterRebuild);
+  assert.ok(
+    fees().every((fee) => fee > 0),
+    `a fill without its fee: ${fees().join(", ")}`,
+  );
+  rig.close();
+});
+
 test("trial: a loss halt is final, and a rebuild is not a halt", async () => {
   const { rig, t } = await holdingOneLot();
   assert.equal((await t.pauseBuys()).applied, true);

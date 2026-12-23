@@ -2405,3 +2405,14 @@ agent, a web page for it, and agent runs in the backtester.
 Build order: 83. Halt and rebuild, restart and stale-data fixes (item 3). 84.
 ±8% and ±20% variants with re-centring, and the report (items 2, 8, 9). 85. The
 agent (items 4 to 8).
+
+**Review fixes (2026-12-23), found by `/code-review` on steps 80 to 85**
+
+- The `lab` service sits behind the Compose profile `lab`. Its required env file
+  otherwise failed every Compose command, so a reboot could not bring live back.
+  The boot unit therefore does not start the lab.
+- Simulated trade ids continue from the ledger. They restarted at 1 with every
+  session, and the ledger dropped the reused ones as duplicates, fee included.
+- A rotation or re-range is refused while an imported SELL with no recorded BUY
+  is open, before the engine stops and again before cancel-all. Its coin has no
+  BUY to carry across, so cancelling it would leave it unprotected.

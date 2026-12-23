@@ -114,6 +114,9 @@ services:
   # Holds NO Binance key and publishes no port. env/lab.env carries only
   # ANTHROPIC_API_KEY, for the one simulated variant steered by the agent.
   lab:
+    # Opt-in: without the profile, a missing env/lab.env fails EVERY compose
+    # command, so the boot unit could not bring live back after a reboot.
+    profiles: [lab]
     build:
       context: .
       target: runtime

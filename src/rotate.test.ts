@@ -363,6 +363,41 @@ test("authorized resume captures protective SELL inventory before flatten and di
   store.close();
 });
 
+test("an open imported SELL stops every plan kind before cancel-all; one gone from the exchange does not", async () => {
+  for (const over of [
+    { kind: "rerange", toSymbol: "AVAXUSDT" },
+    { kind: "rotate" },
+    { disposeAuthorized: true },
+  ] as const) {
+    const store = freshStore();
+    persistOrder(store, {
+      clientOrderId: "manual-sell-1",
+      exchangeOrderId: 900,
+      symbol: "AVAXUSDT",
+      side: "SELL",
+      generation: 0,
+      level: 0,
+      price: "35",
+      origQty: "1",
+      executedQty: "0",
+      cummulativeQuoteQty: "0",
+      status: "NEW",
+      pairClientOrderId: null,
+    });
+    const open = [ownershipOrder({ clientOrderId: "manual-sell-1", side: "SELL" })];
+    const d = fakeDeps(store, { openOrdersForOwnership: async () => open });
+    await assert.rejects(
+      executeRotation(d, plan(over)),
+      (e: unknown) => e instanceof RotationStop && /imported sell.*manual-sell-1/.test(e.message),
+    );
+    assert.deepEqual(d.calls, [], "the imported SELL must stay open");
+    open.length = 0;
+    await executeRotation(d);
+    assert.equal(d.calls[0], "cancel:AVAXUSDT", "once it filled, the plan resumes");
+    store.close();
+  }
+});
+
 test("reconcile mismatch is a hard stop at FLATTENED — never proceeds to config", async () => {
   const store = freshStore();
   const d = fakeDeps(store, {

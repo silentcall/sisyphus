@@ -31,6 +31,9 @@ for svc in "${services[@]}"; do
   if [ "$svc" = live ] && [ "$allow_live" -ne 1 ]; then
     echo "refusing to start 'live' without --live" >&2; exit 2
   fi
+  if [ "$svc" = lab ] && [ ! -f env/lab.env ]; then
+    echo "missing env/lab.env — create it with only ANTHROPIC_API_KEY in it, or empty if lab.trial.json has no agent. Never put a Binance key there. chmod 0600" >&2; exit 2
+  fi
   if [ ! -f "env/$svc.env" ]; then
     echo "missing env/$svc.env — copy .env.example there, fill it in, chmod 0600" >&2; exit 2
   fi

@@ -503,7 +503,7 @@ simulated variants of the same USDT pair on live prices: `rules` (±8%), `wide`
 
 1. Create an Anthropic API key for this alone, set a spending limit on it at the
    provider, and put `ANTHROPIC_API_KEY=...` in `env/lab.env` (gitignored).
-   The lab's own cap is 25 USD a month.
+   The lab's own cap is 25 USD a month. Never put a Binance key in this file.
 2. Choose the pair and the model before starting: `symbol` in
    `gridbot.config.example.json` (BTCUSDT as shipped; it is copied into the lab's
    volume on its first start) and `agentModel` in `lab.trial.json`. Changing the
@@ -511,12 +511,14 @@ simulated variants of the same USDT pair on live prices: `rules` (±8%), `wide`
 3. Start it: `scripts/build.sh`, then `scripts/start.sh lab`. The container
    restarts itself after a lost price feed. Without Docker,
    `npm run lab -- --matrix lab.trial.json --live-data` works too, but you must
-   restart it yourself. Held coin and the trial's progress are kept either way.
+   restart it yourself. After a host reboot, run `scripts/start.sh lab` again:
+   the boot unit leaves the lab out on purpose. Held coin and the trial's progress are kept either way.
 4. Read it: `docker compose exec lab node /opt/sisyphus/dist/lab.js --report`.
    The verdict appears at day 90, or day 120 if there are too few cycles.
 
 To run the first two variants without any AI, delete the `agent` entry from
-`lab.trial.json` before the first start.
+`lab.trial.json` before the first start. `env/lab.env` must still exist, but can
+be empty.
 
 **Try it without keys**: set `"shadowMode": true` in `gridbot.config.json` and use
 any dummy values for the Binance env vars — shadow mode runs the full engine

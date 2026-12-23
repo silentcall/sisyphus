@@ -224,6 +224,26 @@ test("manual rotate and rerange plans come only from a fresh persisted scan", ()
   store.close();
 });
 
+test("an open imported SELL refuses a manual re-range while the engine still runs", () => {
+  const store = freshStore();
+  scan(store);
+  store.recordPendingNew({
+    clientOrderId: "manual-sell-1",
+    symbol: "LINKUSDT",
+    side: "SELL",
+    generation: 0,
+    level: 0,
+    price: "9",
+    origQty: "1",
+    pairClientOrderId: null,
+  });
+  for (const bounds of [{}, { lowerBound: 8, upperBound: 9 }]) {
+    const req = { kind: "rerange", toSymbol: "LINKUSDT", ...bounds } as const;
+    assert.match(refusal(prepareManualRotation(req, store, config, NOW)), /imported sell order/);
+  }
+  store.close();
+});
+
 test("manual rotation failures are mapped to the closed web reason set", () => {
   const empty = freshStore();
   assert.deepEqual(prepareManualRotation({ kind: "rotate", toSymbol: "ADAUSDT" }, empty, config, NOW), {

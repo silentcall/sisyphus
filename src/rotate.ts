@@ -108,6 +108,15 @@ function clearRotation(store: GridStore): void {
 /** Stops the machine WITHOUT clearing state — resolve, then rerun to resume. */
 export class RotationStop extends Error {}
 
+/** Refused before anything is cancelled: reconcile will not invent an owner for
+ *  an imported SELL's coin, so the machine would stop with it unprotected. */
+export function importedSellRefusal(ids: readonly string[]): string {
+  return (
+    `imported sell order(s) still open: ${ids.join(", ")} — ` +
+    "their coin has no recorded BUY, so it could not be re-placed; wait for them to fill"
+  );
+}
+
 /** disposeInventory sold SOME but not all of the target quantity — carries
  *  the true remainder so the caller can persist it instead of resubmitting
  *  the original (already-partially-sold) amount on the next attempt. */
@@ -492,6 +501,10 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
           "rotation refused before cancel-all; import or remove them, then resume",
       );
     }
+    const imported = store
+      .sellsWithoutSourceBuy(plan.fromSymbol)
+      .filter((id) => exchangeOpen.some((o) => o.clientOrderId === id));
+    if (imported.length > 0) throw new RotationStop(importedSellRefusal(imported));
     // This refusal covers only the snapshot above. Binance has no atomic
     // "verify ownership then cancel all" operation, so an order placed after
     // openOrders returns but before cancelOpenOrders is not checked here.
@@ -914,6 +927,12 @@ async function main(): Promise<void> {
       return;
     }
 
+    const imported = store.sellsWithoutSourceBuy(config.symbol);
+    if (imported.length > 0) {
+      out(importedSellRefusal(imported));
+      process.exitCode = 1;
+      return;
+    }
     const inventoryQty = inventoryQtyFromOpenSells(store.openOrders());
     const unrealized = new RiskMonitor(config, store).unrealized(0); // cost basis only; mark needs no price here
     if (unrealized.costQuote > config.maxRotateInventoryQuote && !dispose) {

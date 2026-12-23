@@ -60,6 +60,7 @@ import {
   executeRotation,
   makeRotateDeps,
   planFromScan,
+  importedSellRefusal,
   rerangeFromScan,
   RotationStop,
   type RotationPlan,
@@ -552,12 +553,20 @@ export type ManualRotationPreparation =
 
 export function prepareManualRotation(
   req: { kind: "rotate" | "rerange"; toSymbol: string; lowerBound?: number; upperBound?: number },
-  store: Pick<GridStore, "latestScanRows">,
+  store: Pick<GridStore, "latestScanRows" | "sellsWithoutSourceBuy">,
   config: Pick<GridBotConfig, "shadowMode" | "symbol" | "scanIntervalHours">,
   nowMs: number,
 ): ManualRotationPreparation {
   if (config.shadowMode) {
     return { ok: false, reason: "shadow mode cannot rotate", detail: "shadow mode has no real orders" };
+  }
+  const imported = store.sellsWithoutSourceBuy(config.symbol);
+  if (imported.length > 0) {
+    return {
+      ok: false,
+      reason: "an imported sell order is still open; wait for it to fill",
+      detail: importedSellRefusal(imported),
+    };
   }
   try {
     return { ok: true, plan: manualRotationPlan(req, store, config, nowMs) };
@@ -714,18 +723,21 @@ export class ShadowGateway implements OrderGateway {
   readonly #onReport: (r: ExecutionReport) => void;
   readonly #onEvent: (message: string) => void;
   #nextId = 1;
-  #nextTradeId = 1;
+  #nextTradeId: number;
   #lastBid = 0;
   #lastAsk = 0;
 
   constructor(opts: {
     symbol: string;
     feePctPerSide: number;
+    /** From GridStore.nextTradeId: ids must stay unique across restarts. */
+    firstTradeId: number;
     onReport: (r: ExecutionReport) => void;
     onEvent?: (message: string) => void;
   }) {
     this.#symbol = opts.symbol;
     this.#feePctPerSide = opts.feePctPerSide;
+    this.#nextTradeId = opts.firstTradeId;
     this.#onReport = opts.onReport;
     this.#onEvent = opts.onEvent ?? (() => {});
   }
@@ -1062,6 +1074,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (config.shadowMode) {
     shadowGateway = new ShadowGateway({
       symbol: config.symbol,
+      firstTradeId: store.nextTradeId(config.symbol),
       feePctPerSide: config.feePctPerSide,
       onReport: (r) => void engine.onExecutionReport(r),
       onEvent: (m) => onEvent("shadow", m),
@@ -1997,6 +2010,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       // The scan report goes to the log, not the dashboard's stdout.
       scan: () => performScan(config, store, (s) => logger.line("scan", s), rest),
       requestRotation: (req) => {
+        const imported = store.sellsWithoutSourceBuy(config.symbol);
+        if (imported.length > 0) return importedSellRefusal(imported);
         if (req.kind === "rerange") {
           // Review 2026-09-22: the checks a manual re-range gets. The restart
           // loads the saved file with these bounds; if that config cannot start

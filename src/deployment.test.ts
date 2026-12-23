@@ -94,6 +94,8 @@ test("the lab service holds no exchange key and restarts after a stale feed", ()
   const compose = read("compose.yaml");
   const lab = serviceBlock(compose, "lab");
   assert.match(lab, /^ {4}restart: on-failure$/m);
+  // A required env_file outside a profile would fail `docker compose up -d` at boot for every service.
+  assert.match(lab, /^ {4}profiles: \[lab\]$/m);
   assert.match(lab, /dist\/lab\.js[\s\S]*--live-data/);
   assert.match(lab, /env_file:\n\s*- env\/lab\.env\n(?!\s*- env)/);
   assert.match(lab, /- sisyphus-lab:\/var\/lib\/sisyphus/);
@@ -398,6 +400,7 @@ test("the build helper always stamps, because all services share one image tag",
   assert.equal(tags.length, 4, "every service shares one tag");
   const start = read("scripts/start.sh");
   assert.match(start, /scripts\/build\.sh/, "start.sh points operators at the stamping helper");
+  assert.match(start, /missing env\/lab\.env.*Never put a Binance key there/);
   assert.match(start, /de-stamps the shared sisyphus:local tag/, "and says why a bare build is wrong");
 });
 

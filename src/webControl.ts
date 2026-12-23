@@ -545,6 +545,7 @@ export type RotationRefusalReason =
   | "the latest scan could not derive a current-symbol range"
   | "the latest scan data is invalid"
   | "the chosen range is not valid"
+  | "an imported sell order is still open; wait for it to fill"
   | "the latest scan's range would not start now";
 
 /** 24.3b: a re-range may carry the operator's own range; both bounds or none. */

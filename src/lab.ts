@@ -239,6 +239,7 @@ export function createInstances(opts: CreateInstancesOptions): LabInstance[] {
     discardShadowOrders(store, config.symbol, opts.filters, (m) => onEvent("shadow", m), nowFn());
     const gateway = new ShadowGateway({
       symbol: config.symbol,
+      firstTradeId: store.nextTradeId(config.symbol),
       feePctPerSide: config.feePctPerSide,
       onReport: (r) => void engineRef?.onExecutionReport(r),
       onEvent: (m) => onEvent("shadow", m),
