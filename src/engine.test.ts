@@ -1509,6 +1509,19 @@ test("would-match rejection retries deterministically and logs the reprice", asy
   store.close();
 });
 
+test("price above the whole grid: every level except the top gets a BUY", async () => {
+  const { engine, store, gateway } = build();
+  await engine.start(60100, 60101);
+  assert.deepEqual(
+    gateway.placed.map((p) => `${p.side} ${p.price}`),
+    engine.levels
+      .slice(0, -1)
+      .reverse()
+      .map((price) => `BUY ${price}`),
+  );
+  store.close();
+});
+
 test("no placeable level -> PENDING_PAIR, placed later from a tick", async () => {
   const { engine, store, gateway, alerts } = build();
   await engine.start(59499, 59501);

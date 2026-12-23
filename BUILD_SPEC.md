@@ -2416,3 +2416,15 @@ agent (items 4 to 8).
 - A rotation or re-range is refused while an imported SELL with no recorded BUY
   is open, before the engine stops and again before cancel-all. Its coin has no
   BUY to carry across, so cancelling it would leave it unprotected.
+
+## Amendment 2026-12-23c — No buy at the top level (clarifies Section 2)
+
+Approved by the operator. Section 2 pairs every BUY at level `i` with a SELL at
+`i+1`. The top level has no `i+1`, so no BUY is placed there. With the price just
+above the range the engine used to place one, sell it at the same price and lose
+both fees. "Every level strictly below current price" now means every level that
+has one above it. At most `numGrids` buys rest, which is what the capital check
+already assumes. A top-level BUY already resting from an older version is left
+alone.
+
+Build order: 86.

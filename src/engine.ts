@@ -1671,7 +1671,9 @@ export class Engine {
     if (!(bid > 0)) return;
     this.#recordGenerationStart();
 
-    for (let level = this.levels.length - 1; level >= 0; level--) {
+    // Never the top level: it has no level above to sell at, so its lot would be
+    // sold at the price it was bought at and lose both fees.
+    for (let level = this.levels.length - 2; level >= 0; level--) {
       if (this.#halted || this.#userStreamGapEpoch !== null || this.#quarantined) return;
       const price = Number(this.levels[level]);
       if (price >= bid) continue;
