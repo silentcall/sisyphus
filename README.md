@@ -799,7 +799,8 @@ docker compose run --rm -T trend sell-all
 - It stops for good at -50% of its own money. With half of your money in it, that is
   a quarter of the total. After any stop, only a new `start` lets it trade again.
 - After a stop-loss it waits 7 days, even if you run `start` again.
-- `sell-all` first waits for an hourly run that is still busy, up to an hour. Keep it open.
+- `sell-all` first waits for an hourly run that is still busy, up to an hour. Keep it open;
+  Ctrl-C cancels it while it waits.
   If it then fails but says "It has stopped", the next hourly run sells the BTC. Without
   those words nothing was stopped: run it again, or sell on Binance yourself.
 - Do not run Sisyphus live on the same account: its `flatten` cancels every BTCUSDT

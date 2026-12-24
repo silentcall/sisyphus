@@ -1,10 +1,14 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { BinanceApiError, type RequestParams } from "./binanceRest.js";
+import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { checkStart, takeTurn, Trend } from "./trend.js";
 import { formatTrend, loadTrend, type TrendState } from "./trendState.js";
 
@@ -518,6 +522,28 @@ test("trend: sell-all waits for a busy hourly run; other commands and real error
   const run = await turn("run", Infinity);
   assert.equal(run.tries, 1);
   assert.match(run.got, /^another trend command is running/);
+});
+
+test("trend: Ctrl-C cancels a sell-all that is still waiting for its turn", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "trend-"));
+  const lock = acquireDatabaseLock("trend.json", { cwd });
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./trend.js", import.meta.url)), "sell-all"], {
+    cwd,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  try {
+    let text = "";
+    for await (const chunk of child.stderr) {
+      if (!text.includes("Waiting") && String(chunk).includes("Waiting")) child.kill("SIGINT");
+      text += String(chunk);
+    }
+    if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+    assert.equal(child.exitCode, 130);
+    assert.match(text, /Cancelled\. NOTHING WAS STOPPED OR SOLD/);
+  } finally {
+    child.kill("SIGKILL");
+    lock.release();
+  }
 });
 
 test("trend: a damaged record is refused, a missing one is null", () => {

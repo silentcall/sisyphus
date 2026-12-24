@@ -460,7 +460,7 @@ export async function takeTurn<T>(
       }
       if (waited === 0) {
         tell(
-          "An hourly check is still running. Waiting for it to finish. NOTHING IS STOPPED YET: keep this open.",
+          "An hourly check is still running. Waiting for it to finish. NOTHING IS STOPPED YET: keep this open, or press Ctrl-C to cancel.",
         );
       }
       await sleep(2000);
@@ -479,7 +479,16 @@ async function main(args: readonly string[]): Promise<void> {
   if (!start && !((command === "run" || command === "sell-all") && args.length === 1)) throw new Error(USAGE);
 
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  // Node is the container's first process, where Ctrl-C does nothing unless it is handled. Only while
+  // waiting: once the command has its turn, a sale must not be cut off halfway.
+  const cancel = (): void => {
+    console.error("Cancelled. NOTHING WAS STOPPED OR SOLD.");
+    process.exit(130);
+  };
+  process.on("SIGINT", cancel).on("SIGTERM", cancel);
   const lock = await takeTurn(command, () => acquireDatabaseLock(TREND_FILE), sleep, console.error);
+  await new Promise((r) => setImmediate(r)); // deliver a Ctrl-C that came during the last try
+  process.off("SIGINT", cancel).off("SIGTERM", cancel);
   const keys = loadCredentials({ telegramEnabled: true });
   const rest = new BinanceRest({ useTestnet: false, apiKey: keys.apiKey, apiSecret: keys.apiSecret });
   const alerts = new TelegramAlerts({
