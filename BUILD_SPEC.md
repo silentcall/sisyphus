@@ -2534,8 +2534,9 @@ decided to skip the testnet run. This covers `src/trend.ts` only. Sisyphus keeps
   stop, MARKET sell of the BTC it bought. At most one buy per signal day.
 - An order is recorded before it is sent, and booked from Binance's own trade list.
   While its result is unknown, nothing else is ordered.
-- After a stop-loss: no buy for 7 days, also after a new `start`. BTC that a sale leaves
-  over gets its stop-loss back at once. At -50% of its own money, after `sell-all`,
+- After a stop-loss: no buy for 7 days, also after a new `start`. A sale is
+  tried 3 times; BTC still left over gets its stop-loss back in the same run. While BTC may
+  be unprotected, each step keeps trying for 3 minutes, not until the next hourly run. At -50% of its own money, after `sell-all`,
   or when its BTC is missing: stopped until a new `start`. It never adds to a losing
   position.
 - `sell-all` records the stop before it contacts Binance, so a failure cannot lose it.

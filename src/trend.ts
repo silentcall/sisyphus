@@ -24,8 +24,11 @@ const STOP_AT = 0.75;
  *  periods, while 35% hit 14 of them in ordinary bad spells. */
 const LOSS_LIMIT = 0.5;
 const STOP_ID = "trend-stop-";
-/** After this long, "order does not exist" means it never arrived. */
-const LOST_AFTER_MS = 120_000;
+/** After this long, "order does not exist" means it never arrived. A buy waits longer than one
+ *  run looks for it, so it is never repeated in the same run; unsold BTC cannot wait that long. */
+const LOST_AFTER_MS = { buy: 300_000, sell: 120_000 };
+/** How long one step keeps trying while BTC may be unprotected. The next run is an hour away. */
+const KEEP_TRYING_MS = 180_000;
 const DONE = new Set(["FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED"]);
 
 const round8 = (n: number): number => Math.max(0, Math.round(n * 1e8) / 1e8);
@@ -143,20 +146,32 @@ export class Trend {
     );
   }
 
-  /** Find out what became of the last market order. Throws while nobody knows. */
-  async #settle(cause = ""): Promise<void> {
-    for (let i = 0; this.s.pending; i++) {
+  /** Find out what became of the last market order: false if it never arrived. Throws while nobody knows. */
+  async #settle(cause = ""): Promise<boolean> {
+    const until = this.d.now() + KEEP_TRYING_MS;
+    while (this.s.pending) {
       const p = this.s.pending;
-      const order = await this.#order(p.id);
-      if (order && DONE.has(order.status)) {
-        const wait = p.wait ? { waitUntil: this.d.now() + 7 * DAY_MS } : {};
-        return this.#book(order, { pending: null, ...wait }, p.day);
+      try {
+        const order = await this.#order(p.id);
+        if (order && DONE.has(order.status)) {
+          const wait = p.wait ? { waitUntil: this.d.now() + 7 * DAY_MS } : {};
+          await this.#book(order, { pending: null, ...wait }, p.day);
+          return true;
+        }
+        if (!order && this.d.now() - p.at > LOST_AFTER_MS[p.day === undefined ? "sell" : "buy"]) {
+          this.#save({ pending: null });
+          return false;
+        }
+      } catch (e) {
+        if (this.s.pending === null) throw e; // the answer is known, but could not be saved
+        cause = (e as Error).message;
       }
-      if (!order && this.d.now() - p.at > LOST_AFTER_MS) return this.#save({ pending: null });
-      if (i === 5)
+      if (this.d.now() >= until) {
         throw new Error(`the result of an order is not known yet; checking again next run. ${cause}`);
+      }
       await this.d.sleep(2000);
     }
+    return true;
   }
 
   async #market(params: Record<string, string>, extra: { day?: string; wait?: true }): Promise<void> {
@@ -174,13 +189,14 @@ export class Trend {
       });
     } catch (e) {
       // Binance said no and shows no such order: nothing was traded.
-      if (placementRefusal(e) !== null || (saidNo(e) && (await this.#order(id)) === null)) {
+      const absent = async (): Promise<boolean> => (await this.#order(id).catch(() => undefined)) === null;
+      if (placementRefusal(e) !== null || (saidNo(e) && (await absent()))) {
         this.#save({ pending: null });
         throw e;
       }
       cause = (e as Error).message;
     }
-    await this.#settle(cause);
+    if (!(await this.#settle(cause))) throw new Error(`an order never reached Binance. ${cause}`);
   }
 
   /** Book the stop-loss order if it is no longer resting. */
@@ -195,36 +211,68 @@ export class Trend {
     if (filled) this.d.say("That was the stop-loss. No new buy for 7 days.");
   }
 
+  /** Return only with a stop-loss resting on Binance, or nothing left to protect. */
   async #ensureStop(): Promise<void> {
-    if (this.s.stop !== null || this.s.stopAt === null) return;
-    let last = "";
-    for (let i = 0; i < 3; i++) {
-      // Also finds one that was placed although its answer got lost.
-      const found = await openStop(this.d.rest);
-      if (found !== null) return this.#save({ stop: found });
-      const id = `${STOP_ID}${this.d.now()}-${i}`;
+    // One id for every try: Binance refuses a second open order with the same one.
+    const id = `${STOP_ID}${this.d.now()}`;
+    const until = this.d.now() + KEEP_TRYING_MS;
+    for (;;) {
+      let resting: string | null;
       try {
-        await this.d.rest.signed("POST", "/api/v3/order", {
-          symbol: SYMBOL,
-          side: "SELL",
-          type: "STOP_LOSS",
-          quantity: floorToStep(this.s.coin, this.f.stepSize),
-          stopPrice: floorToStep(this.s.stopAt, this.f.tickSize),
-          newClientOrderId: id,
-        });
-        this.#save({ stop: id });
-        return this.d.say(`The stop-loss at ${usd(this.s.stopAt)} is on Binance.`);
+        await this.#syncStop();
+        if (this.s.stop !== null || this.s.stopAt === null) return;
+        // Also finds one that was placed although its answer got lost.
+        resting = await openStop(this.d.rest);
+        if (resting === null) {
+          await this.d.rest.signed("POST", "/api/v3/order", {
+            symbol: SYMBOL,
+            side: "SELL",
+            type: "STOP_LOSS",
+            quantity: floorToStep(this.s.coin, this.f.stepSize),
+            stopPrice: floorToStep(this.s.stopAt, this.f.tickSize),
+            newClientOrderId: id,
+          });
+          resting = id;
+        }
       } catch (e) {
-        last = (e as Error).message;
-        await this.d.sleep(2000);
+        if (this.d.now() >= until) {
+          const state =
+            this.s.stop === null
+              ? `NO STOP-LOSS IS SET for ${this.s.coin} BTC.`
+              : `It is not known whether the stop-loss for ${this.s.coin} BTC is still on Binance.`;
+          throw new Error(`${state} Trying again next run. ${(e as Error).message}`, { cause: e });
+        }
+        await this.d.sleep(5000);
+        continue;
       }
+      this.#save({ stop: resting });
+      return this.d.say(`The stop-loss at ${usd(this.s.stopAt)} is on Binance.`);
     }
-    const found = await openStop(this.d.rest);
-    if (found !== null) return this.#save({ stop: found });
-    throw new Error(`NO STOP-LOSS IS SET for ${this.s.coin} BTC. Trying again next run. ${last}`);
   }
 
+  /** Sell everything. If that fails, end with the stop-loss back on Binance. */
   async #sell(wait?: true): Promise<void> {
+    let why = "";
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) await this.d.sleep(2000);
+      try {
+        await this.#trySell(wait);
+        if (this.s.stopAt === null) return;
+        why = "part of the BTC is still unsold.";
+      } catch (e) {
+        why = (e as Error).message;
+      }
+      // It may have sold: no second order, and no stop-loss for BTC that may be gone.
+      if (this.s.pending !== null) throw new Error(why);
+    }
+    await this.#ensureStop().catch((e: unknown) => {
+      why += ` ${(e as Error).message}`;
+    });
+    if (this.s.stopAt !== null)
+      throw new Error(`could not sell ${this.s.coin} BTC; trying again next run. ${why}`);
+  }
+
+  async #trySell(wait?: true): Promise<void> {
     const id = this.s.stop ?? (await openStop(this.d.rest));
     if (id !== null) {
       this.#save({ stop: id });
@@ -235,22 +283,12 @@ export class Trend {
         if (!(e instanceof BinanceApiError && e.binanceCode === -2011)) throw e;
       }
       await this.#syncStop();
-      if (this.s.stop !== null)
-        throw new Error("the stop-loss order could not be cancelled, so nothing was sold");
+      if (this.s.stop !== null) throw new Error("the stop-loss order could not be cancelled.");
     }
     if (this.s.stopAt === null) return;
     const { free } = (await balances(this.d.rest)).BTC;
     const quantity = floorToStep(Math.min(this.s.coin, free), this.f.stepSize);
-    try {
-      await this.#market({ side: "SELL", quantity }, wait ? { wait } : {});
-    } catch (e) {
-      // Nothing was sold: put the protection back before reporting it.
-      if (this.s.pending === null) await this.#ensureStop().catch(() => {});
-      throw e;
-    }
-    // A market order can end without selling everything: protect the rest at once.
-    await this.#ensureStop();
-    if (this.s.stopAt !== null) throw new Error(`${this.s.coin} BTC is still unsold. Trying again next run.`);
+    await this.#market({ side: "SELL", quantity }, wait ? { wait } : {});
   }
 
   /** Bring the record in line with what happened on Binance since the last run. */
@@ -415,9 +453,12 @@ async function main(args: readonly string[]): Promise<void> {
   try {
     lock = acquireDatabaseLock(TREND_FILE);
   } catch (e) {
-    throw new Error(`another trend command may be running; try again in a minute (${(e as Error).message})`, {
-      cause: e,
-    });
+    throw new Error(
+      `another trend command may be running; try again in a few minutes (${(e as Error).message})`,
+      {
+        cause: e,
+      },
+    );
   }
   const keys = loadCredentials({ telegramEnabled: true });
   const rest = new BinanceRest({ useTestnet: false, apiKey: keys.apiKey, apiSecret: keys.apiSecret });

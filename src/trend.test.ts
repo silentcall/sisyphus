@@ -315,7 +315,8 @@ test("trend: BTC left over from a partial sale gets its stop-loss back at once",
     await t.run();
     t.x.up = false;
     const fill = t.x.fill.bind(t.x);
-    t.x.fill = (o, _qty, price) => (part > 0 ? fill(o, part, price) : undefined);
+    let fills = part > 0 ? 1 : 0;
+    t.x.fill = (o, _qty, price) => (fills-- > 0 ? fill(o, part, price) : undefined);
     await assert.rejects(t.run(), /still unsold/);
     assert.deepEqual(
       t.x.resting().map((o) => o.origQty),
@@ -325,6 +326,77 @@ test("trend: BTC left over from a partial sale gets its stop-loss back at once",
     await t.run();
     assert.equal(t.state().stopAt, null);
     assert.equal(t.x.resting().length, 0);
+  }
+});
+
+/** Make the next matching requests fail, as a dropped connection or a slow Binance would. */
+function failing(
+  x: Exchange,
+  match: (method: string, path: string, p: RequestParams) => boolean,
+  times: number,
+) {
+  const signed = x.signed;
+  x.signed = async (method, path, p = {}) => {
+    if (times > 0 && match(method, path, p)) {
+      times -= 1;
+      throw new BinanceApiError(0, null, "network error", path);
+    }
+    return signed(method, path, p);
+  };
+}
+
+test("trend: a slow or failing answer after a buy does not leave the BTC without a stop-loss", async () => {
+  for (const path of ["/api/v3/order", "/api/v3/myTrades", "/api/v3/openOrders"]) {
+    const t = await setup();
+    failing(t.x, (m, p) => m === "GET" && p === path, 8);
+    await t.run();
+    assert.equal(t.x.resting().length, 1, path);
+    assert.equal(t.x.placed("BUY").length, 1);
+  }
+  // Binance lists the trade late.
+  const u = await setup();
+  const signed = u.x.signed;
+  let late = 8;
+  u.x.signed = async (m, path, p = {}) =>
+    path === "/api/v3/myTrades" && late-- > 0 ? [] : signed(m, path, p);
+  await u.run();
+  assert.equal(u.x.resting().length, 1);
+});
+
+test("trend: a lost request during a sale ends sold or protected, in the same run", async () => {
+  const cases: [string, (m: string, path: string, p: RequestParams) => boolean][] = [
+    ["the cancel", (m) => m === "DELETE"],
+    ["reading the stop", (m, path) => m === "GET" && path === "/api/v3/order"],
+    ["the sale", (m, _p, p) => m === "POST" && p["type"] === "MARKET"],
+    ["its trades", (_m, path) => path === "/api/v3/myTrades"],
+  ];
+  for (const [name, match] of cases) {
+    for (const times of [1, 8]) {
+      const t = await setup();
+      await t.run();
+      t.x.up = false;
+      // Only from the cancel on: before it, the stop-loss is still resting.
+      const signed = t.x.signed;
+      let armed = false;
+      t.x.signed = async (m, path, p = {}) => {
+        if (m === "DELETE" && !armed) {
+          armed = true;
+          failing(t.x, match, times);
+          return t.x.signed(m, path, p);
+        }
+        return signed(m, path, p);
+      };
+      const before = t.x.now;
+      await t.run().catch(() => {});
+      assert.ok(t.x.now - before < 3_600_000 + 15 * 60_000, "well before the next run");
+      const sold = t.state().stopAt === null;
+      assert.ok(sold || t.x.resting().length === 1, `${name}, ${times} times`);
+      assert.equal(t.state().pending, null, name);
+      t.x.signed = signed;
+      await t.run();
+      assert.equal(t.state().stopAt, null, "sold by the next run at the latest");
+      assert.ok(Math.abs(t.x.btc.free + t.x.btc.locked) < 1e-5);
+    }
   }
 });
 
