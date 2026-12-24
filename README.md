@@ -745,6 +745,65 @@ uses the server's time zone, so 00:05 UTC is 08:05 in Malaysia:
 A failed check sends CHECK FAILED instead of a signal. No message at all by
 00:15 UTC means the server, cron or Telegram is down: look at the chart yourself.
 
+## Trend trader: automatic buying and selling with real money
+
+`trend` buys BTC on START, puts a stop-loss order on Binance at 25% below the buy
+price, and sells everything it bought on CLOSE. **It trades on the live exchange;
+there is no testnet mode.** It is separate from Sisyphus: own key, own record, and
+market orders. The grid track stays in Binance's own bot, run by hand.
+
+1. On Binance, create a **new** API key: Spot trading on, withdrawals and everything
+   else off, restricted to the server's IP address. Do not reuse Sisyphus's key.
+2. Put it in `env/trend.env` (gitignored), then `chmod 600 env/trend.env`:
+
+   ```sh
+   BINANCE_API_KEY=...
+   BINANCE_API_SECRET=...
+   TELEGRAM_BOT_TOKEN=...
+   TELEGRAM_CHAT_ID=...
+   ```
+
+   Compose reads every service's file, so create the others if they are missing:
+   `touch env/live.env env/canary.env env/paper.env` leaves existing ones unchanged.
+
+3. Start it with the USDT it may trade. This checks the key, your balance and both
+   order types with Binance's order check, which places nothing. Trading begins with
+   the first `run`:
+
+   ```sh
+   docker compose run --rm -T trend start 100
+   ```
+
+4. Schedule it every hour, and the daily message from the same service, so that the
+   message knows what the trader holds. The ping goes to a watchdog such as
+   healthchecks.io, which messages you when it stops arriving (set it to 1 hour, with
+   2 hours of grace):
+
+   ```sh
+   7 * * * * cd /opt/sisyphus && /usr/bin/docker compose run --rm -T trend run >> /var/log/sisyphus-trend.log 2>&1 && curl -fsS -m 10 --retry 3 https://hc-ping.com/YOUR-ID > /dev/null
+   # Server clock in UTC
+   5 0 * * * cd /opt/sisyphus && /usr/bin/docker compose run --rm -T --entrypoint node trend /opt/sisyphus/dist/gridSignal.js >> /var/log/sisyphus-grid-signal.log 2>&1
+   ```
+
+   Then record the grid track in the same volume too:
+   `docker compose run --rm -T --entrypoint node trend /opt/sisyphus/dist/tracks.js ...`
+
+To see what it holds, or to sell everything it bought and stop:
+
+```sh
+docker compose run --rm -T trend
+docker compose run --rm -T trend sell-all
+```
+
+- It never spends more than you gave it, and never sells BTC it did not buy.
+- It stops for good at -50% of its own money. With half of your money in it, that is
+  a quarter of the total. After any stop, only a new `start` lets it trade again.
+- After a stop-loss it waits 7 days.
+- Do not run Sisyphus live on the same account: its `flatten` cancels every BTCUSDT
+  order, this stop-loss included. Turn off Simple Earn's Auto-Subscribe, which moves
+  USDT out of Spot.
+- Without Docker: `npm run trend -- start 100`.
+
 ## Security posture
 
 - Credentials via environment variables only — never logged, never stored in the database, never in error messages.

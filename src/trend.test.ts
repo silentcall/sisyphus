@@ -1,0 +1,393 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { BinanceApiError, type RequestParams } from "./binanceRest.js";
+import { checkStart, loadFilters, Trend } from "./trend.js";
+import { formatTrend, loadTrend, type TrendState } from "./trendState.js";
+
+const DAY = 86_400_000;
+const T0 = Date.UTC(2026, 11, 24, 0, 5);
+const refuse = (code: number, msg: string, status = 400) =>
+  new BinanceApiError(status, code, msg, "/api/v3/order");
+
+interface FakeOrder {
+  orderId: number;
+  clientOrderId: string;
+  status: string;
+  side: string;
+  type: string;
+  origQty: number;
+  executedQty: string;
+  trades: { qty: string; quoteQty: string; commission: string; commissionAsset: string }[];
+}
+
+/** A small Binance: balances, market orders, one kind of resting order, 0.1% fee in the received coin. */
+class Exchange {
+  now = T0;
+  price = 100_000;
+  /** Whether the last closed days are above the average. */
+  up = true;
+  usdt = { free: 1000, locked: 0 };
+  btc = { free: 0, locked: 0 };
+  orders: FakeOrder[] = [];
+  /** Runs before a placement: throw to refuse it; return "lost" to place it but lose the answer. */
+  onPlace: (p: RequestParams) => "lost" | void = () => {};
+  key: Record<string, boolean> = {
+    enableWithdrawals: false,
+    ipRestrict: true,
+    enableReading: true,
+    enableSpotAndMarginTrading: true,
+    enableMargin: false,
+    enableFutures: false,
+    enableVanillaOptions: false,
+    permitsUniversalTransfer: false,
+    enableInternalTransfer: false,
+  };
+  klinesFail = false;
+
+  fill(o: FakeOrder, qty: number, price: number): void {
+    const buy = o.side === "BUY";
+    const quote = qty * price;
+    const from = o.type === "STOP_LOSS" ? "locked" : "free";
+    if (buy) {
+      this.usdt.free -= quote;
+      this.btc.free += qty * 0.999;
+    } else {
+      this.btc[from] -= qty;
+      this.usdt.free += quote * 0.999;
+    }
+    o.executedQty = String(Number(o.executedQty) + qty);
+    o.trades.push({
+      qty: String(qty),
+      quoteQty: String(quote),
+      commission: String((buy ? qty : quote) * 0.001),
+      commissionAsset: buy ? "BTC" : "USDT",
+    });
+  }
+  resting = () => this.orders.filter((o) => o.status === "NEW");
+  placed = (side: string, type = "MARKET") => this.orders.filter((o) => o.side === side && o.type === type);
+  triggerStop(): void {
+    const o = this.resting()[0]!;
+    this.fill(o, o.origQty, this.price);
+    o.status = "FILLED";
+  }
+
+  exchangeInfo = async (): Promise<unknown> => ({
+    symbols: [
+      {
+        symbol: "BTCUSDT",
+        status: "TRADING",
+        orderTypes: ["LIMIT", "MARKET", "STOP_LOSS"],
+        quoteOrderQtyMarketAllowed: true,
+        filters: [
+          { filterType: "PRICE_FILTER", tickSize: "0.01", minPrice: "0.01", maxPrice: "1000000" },
+          { filterType: "LOT_SIZE", stepSize: "0.00001", minQty: "0.00001", maxQty: "9000" },
+          { filterType: "NOTIONAL", minNotional: "5" },
+        ],
+      },
+    ],
+  });
+
+  klines = async (_s: string, interval: string): Promise<unknown> => {
+    if (this.klinesFail) throw new BinanceApiError(0, null, "network error", "/api/v3/klines");
+    if (interval === "1m") return [[this.now, "1", "1", "1", String(this.price)]];
+    const today = Math.floor(this.now / DAY) * DAY;
+    return Array.from({ length: 53 }, (_, i) => {
+      const close = i === 52 ? this.price : i >= 49 ? (this.up ? 110 : 90) : 100;
+      return [today - (52 - i) * DAY, "1", "1", "1", String(close)];
+    });
+  };
+
+  signed = async (method: string, path: string, p: RequestParams = {}): Promise<unknown> => {
+    if (path === "/sapi/v1/account/apiRestrictions") return this.key;
+    if (path === "/api/v3/order/test") return {};
+    if (path === "/api/v3/account") {
+      const row = (asset: string, b: { free: number; locked: number }) => ({
+        asset,
+        free: b.free.toFixed(8),
+        locked: b.locked.toFixed(8),
+      });
+      return { balances: [row("USDT", this.usdt), row("BTC", this.btc)] };
+    }
+    if (path === "/api/v3/openOrders") return this.resting();
+    if (path === "/api/v3/myTrades") return this.orders.find((o) => o.orderId === p["orderId"])!.trades;
+    assert.equal(path, "/api/v3/order");
+    if (method === "POST") {
+      const answer = this.onPlace(p);
+      const o: FakeOrder = {
+        orderId: this.orders.length + 1,
+        clientOrderId: String(p["newClientOrderId"]),
+        status: "NEW",
+        side: String(p["side"]),
+        type: String(p["type"]),
+        origQty: Number(p["quantity"] ?? 0),
+        executedQty: "0",
+        trades: [],
+      };
+      if (o.side === "SELL" && o.origQty > this.btc.free + 1e-9) {
+        throw refuse(-2010, "Account has insufficient balance for requested action.");
+      }
+      this.orders.push(o);
+      if (o.type === "MARKET") {
+        const qty =
+          o.side === "BUY" ? Math.floor((Number(p["quoteOrderQty"]) / this.price) * 1e5) / 1e5 : o.origQty;
+        this.fill(o, qty, this.price);
+        o.status = "FILLED";
+      } else {
+        this.btc.free -= o.origQty;
+        this.btc.locked += o.origQty;
+      }
+      if (answer === "lost") throw new BinanceApiError(0, null, "outcome unknown", path);
+      return o;
+    }
+    const found = this.orders.find((o) => o.clientOrderId === p["origClientOrderId"]);
+    if (!found) throw refuse(-2013, "Order does not exist.");
+    if (method === "DELETE") {
+      if (found.status !== "NEW") throw refuse(-2011, "Unknown order sent.");
+      found.status = "CANCELED";
+      const left = found.origQty - Number(found.executedQty);
+      this.btc.locked -= left;
+      this.btc.free += left;
+    }
+    return found;
+  };
+}
+
+async function setup(money = 500) {
+  const x = new Exchange();
+  let saved: TrendState = await checkStart(x, null, money, x.now);
+  const said: string[] = [];
+  /** A fresh object from the saved record each time, as a new process would be. */
+  const load = async () =>
+    new Trend(
+      {
+        rest: x,
+        save: (s) => (saved = structuredClone(s)),
+        say: (t) => said.push(t),
+        now: () => x.now,
+        sleep: async (ms) => void (x.now += ms),
+      },
+      structuredClone(saved),
+      await loadFilters(x),
+    );
+  return {
+    x,
+    said,
+    state: () => saved,
+    run: async (hours = 1) => {
+      x.now += hours * 3_600_000;
+      await (await load()).run();
+    },
+    sellAll: async () => (await load()).sellAll(),
+  };
+}
+
+test("trend: buys once on the signal, protects it, and sells only its own BTC on CLOSE", async () => {
+  const t = await setup();
+  t.x.btc.free = 0.5; // the operator's own BTC
+  for (let i = 0; i < 5; i++) await t.run();
+  assert.equal(t.x.placed("BUY").length, 1);
+  assert.ok(Math.abs(t.x.usdt.free - 500) < 1.01, "never more than the 500 it was given");
+  assert.deepEqual(
+    t.x.resting().map((o) => [o.type, o.origQty]),
+    [["STOP_LOSS", 0.00499]],
+  );
+  assert.equal(t.state().stopAt, 75_000);
+  t.x.up = false;
+  t.x.price = 120_000;
+  for (let i = 0; i < 3; i++) await t.run();
+  assert.equal(t.x.placed("SELL").length, 1);
+  assert.equal(t.x.resting().length, 0);
+  assert.ok(t.x.btc.free >= 0.5 && t.x.btc.free < 0.50001, "the operator's BTC is untouched");
+  assert.ok(Math.abs(t.state().cash - (t.x.usdt.free - 500)) < 0.01, "the record matches the account");
+  assert.match(t.said.join("\n"), /Bought[^]*stop-loss at 75,000 is on Binance[^]*Sold/);
+});
+
+test("trend: a lost answer or a crash never leads to a second order", async () => {
+  const t = await setup();
+  t.x.onPlace = (p) => (p["side"] === "BUY" ? "lost" : undefined);
+  await t.run();
+  await t.run();
+  assert.equal(t.x.placed("BUY").length, 1);
+  assert.equal(t.x.resting().length, 1);
+
+  // Sent, but Binance does not show it for a while: wait, then book it.
+  const u = await setup();
+  const signed = u.x.signed;
+  let hidden = true;
+  u.x.signed = async (m, path, p = {}) => {
+    if (hidden && m === "GET" && path === "/api/v3/order") throw refuse(-2013, "Order does not exist.");
+    return signed(m, path, p);
+  };
+  await assert.rejects(u.run(), /not known yet/);
+  assert.notEqual(u.state().pending, null);
+  hidden = false;
+  await u.run();
+  assert.equal(u.x.placed("BUY").length, 1);
+  assert.equal(u.x.resting().length, 1, "and it is protected");
+  assert.equal(u.state().pending, null);
+});
+
+test("trend: a refused order is tried again; one that never arrived too", async () => {
+  for (const error of [
+    refuse(-2010, "Account has insufficient balance for requested action."),
+    refuse(-1013, "Filter failure: NOTIONAL"),
+    new BinanceApiError(0, null, "network error", "/api/v3/order"),
+  ]) {
+    const t = await setup();
+    t.x.onPlace = () => {
+      throw error;
+    };
+    await assert.rejects(t.run());
+    assert.equal(t.x.orders.length, 0);
+    t.x.onPlace = () => {};
+    await t.run();
+    assert.equal(t.x.placed("BUY").length, 1);
+  }
+});
+
+test("trend: the stop-loss sells, waits 7 days, and then follows the signal again", async () => {
+  const t = await setup();
+  await t.run();
+  t.x.price = 74_900;
+  t.x.triggerStop();
+  await t.run();
+  assert.equal(t.state().stopAt, null);
+  assert.match(t.said.join("\n"), /That was the stop-loss/);
+  await t.run(24 * 7 - 1);
+  assert.equal(t.x.placed("BUY").length, 1);
+  await t.run(2);
+  assert.equal(t.x.placed("BUY").length, 2);
+});
+
+test("trend: a stop-loss that vanished is put back; a price already through it is sold", async () => {
+  const t = await setup();
+  await t.run();
+  const cancel = () =>
+    t.x.signed("DELETE", "/api/v3/order", { origClientOrderId: t.x.resting()[0]!.clientOrderId });
+  await cancel();
+  await t.run();
+  assert.equal(t.x.resting().length, 1);
+  await cancel();
+  t.x.price = 70_000;
+  await t.run();
+  assert.equal(t.x.placed("SELL").length, 1);
+  assert.ok(t.state().waitUntil > t.x.now + 6 * DAY, "counts as a stop-loss");
+});
+
+test("trend: failing to protect the BTC is loud, and a lost stop answer does not place two", async () => {
+  const t = await setup();
+  t.x.onPlace = (p) => {
+    if (p["type"] === "STOP_LOSS") throw refuse(-1013, "Filter failure: X");
+  };
+  await assert.rejects(t.run(), /NO STOP-LOSS IS SET/);
+  t.x.klinesFail = true;
+  t.x.onPlace = (p) => (p["type"] === "STOP_LOSS" ? "lost" : undefined);
+  await assert.rejects(t.run(), /network error/);
+  assert.equal(t.x.resting().length, 1, "protected even without a signal");
+  t.x.klinesFail = false;
+  await t.run();
+  assert.equal(t.x.placed("SELL", "STOP_LOSS").length, 1);
+});
+
+test("trend: a refused sale puts the stop-loss back", async () => {
+  const t = await setup();
+  await t.run();
+  t.x.up = false;
+  t.x.onPlace = (p) => {
+    if (p["type"] === "MARKET") throw refuse(-2010, "This action is disabled on this account.");
+  };
+  await assert.rejects(t.run(), /disabled/);
+  assert.equal(t.x.resting().length, 1);
+  t.x.onPlace = () => {};
+  await t.run();
+  assert.equal(t.state().stopAt, null);
+});
+
+test("trend: a stop-loss that sold part before the cancel is booked, and the rest sold", async () => {
+  const t = await setup();
+  await t.run();
+  const stop = t.x.resting()[0]!;
+  t.x.up = false;
+  const signed = t.x.signed;
+  t.x.signed = async (m, path, p = {}) => {
+    if (m === "DELETE") t.x.fill(stop, 0.002, 90_000);
+    return signed(m, path, p);
+  };
+  await t.run();
+  assert.equal(t.x.placed("SELL")[0]!.origQty, 0.00299);
+  assert.equal(t.state().stopAt, null);
+  assert.ok(Math.abs(t.state().cash - (t.x.usdt.free - 500)) < 0.01);
+});
+
+test("trend: the loss limit and sell-all sell and end it; missing BTC ends it too", async () => {
+  const t = await setup();
+  await t.run();
+  await t.sellAll();
+  assert.equal(t.x.resting().length, 0);
+  await t.run(48);
+  assert.equal(t.x.placed("BUY").length, 1, "stays stopped");
+  assert.match(formatTrend(t.state(), t.x.now), /holds no BTC.*STOPPED: you ran sell-all/);
+
+  const u = await setup();
+  await u.run();
+  u.x.price = 49_000; // jumped over the stop, which has not traded yet
+  await u.run();
+  assert.match(u.said.join("\n"), /LOSS LIMIT REACHED/);
+  assert.equal(u.state().stopAt, null);
+  await u.run(24 * 30);
+  assert.equal(u.x.placed("BUY").length, 1);
+
+  const v = await setup();
+  await v.run();
+  await v.x.signed("DELETE", "/api/v3/order", { origClientOrderId: v.x.resting()[0]!.clientOrderId });
+  v.x.btc.free = 0;
+  await v.run();
+  assert.match(v.said.join("\n"), /sold or moved outside/);
+  await v.run(48);
+  assert.equal(v.x.placed("BUY").length, 1);
+  assert.equal(v.x.placed("SELL").length, 0);
+});
+
+test("trend: it does not buy with less money than recorded, or in a WAIT", async () => {
+  const t = await setup();
+  t.x.usdt.free = 300;
+  await assert.rejects(t.run(), /only 300 USDT is free/);
+  t.x.usdt.free = 1000;
+  t.x.up = false;
+  await t.run();
+  assert.equal(t.x.orders.length, 0);
+});
+
+test("trend: start refuses an unsafe key, too little money or an open position", async () => {
+  const t = await setup();
+  const start = (old: TrendState | null = null, money = 500) => checkStart(t.x, old, money, T0);
+  await assert.rejects(start(null, 19), /at least 20/);
+  await assert.rejects(start(null, 5000), /only 1,000 USDT/);
+  for (const [name, value, message] of [
+    ["enableWithdrawals", true, /withdrawals OFF/],
+    ["ipRestrict", false, /IP address/],
+    ["enableFutures", true, /nothing else/],
+  ] as const) {
+    const before = t.x.key;
+    t.x.key = { ...before, [name]: value };
+    await assert.rejects(start(), message);
+    t.x.key = before;
+  }
+  await t.run();
+  await assert.rejects(start(t.state()), /sell-all first/);
+  await assert.rejects(start(null, 100), /still open on Binance/, "even when its record was lost");
+});
+
+test("trend: a damaged record is refused, a missing one is null", () => {
+  const dir = mkdtempSync(join(tmpdir(), "trend-"));
+  const file = join(dir, "trend.json");
+  assert.equal(loadTrend(file), null);
+  for (const bad of ["", "null", "{}", "[]", '{"cash":1}']) {
+    writeFileSync(file, bad);
+    assert.throws(() => loadTrend(file), /damaged/, bad);
+  }
+});

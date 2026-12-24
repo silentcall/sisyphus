@@ -22,11 +22,12 @@ import {
   type TrackName,
   type Tracks,
 } from "./tracks.js";
+import { formatTrend, loadTrend } from "./trendState.js";
 
 const DAY_MS = 86_400_000;
 const AVERAGE_DAYS = 50;
 /** Today and the two days before it each need a full average. */
-const DAYS_NEEDED = AVERAGE_DAYS + 2;
+export const DAYS_NEEDED = AVERAGE_DAYS + 2;
 
 export type Signal = "START" | "KEEP RUNNING" | "CLOSE" | "WAIT";
 
@@ -80,6 +81,8 @@ export function formatGridSignal(
   /** Null when the position check could not run. */
   checks: Partial<Record<TrackName, PositionCheck>> | null,
   nowMs: number,
+  /** What the trend trader reports, when it runs: then nobody should buy that track by hand. */
+  auto: string | null = null,
 ): string {
   const usd = (n: number): string => Math.round(n).toLocaleString("en-US");
   const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -96,6 +99,9 @@ export function formatGridSignal(
   };
 
   const advice = (name: TrackName): string => {
+    if (name === "trend" && auto !== null && !tracks?.trend) {
+      return `automatic, do nothing. It ${auto}.${limit ? " To close it, run: trend sell-all" : ""}`;
+    }
     if (!tracks) {
       return running
         ? "your record could not be read. Check on Binance what you have open before buying."
@@ -142,6 +148,8 @@ export interface GridSignalDeps {
   klines: () => Promise<unknown>;
   hourly: () => Promise<unknown>;
   tracks: () => Tracks;
+  /** Null when the trend trader was never started. */
+  auto: () => string | null;
   send: (text: string) => Promise<boolean>;
   nowMs: number;
   log: (message: string) => void;
@@ -168,7 +176,14 @@ export async function runGridSignal(deps: GridSignalDeps): Promise<boolean> {
       checks = null;
       deps.log(`position check failed: ${(e as Error).message}`);
     }
-    text = formatGridSignal(signal, tracks, checks, deps.nowMs);
+    let auto: string | null;
+    try {
+      auto = deps.auto();
+    } catch (e) {
+      checked = false;
+      auto = `could not be read (${(e as Error).message})`;
+    }
+    text = formatGridSignal(signal, tracks, checks, deps.nowMs, auto);
   } catch (e) {
     checked = false;
     text = `BTC signal: CHECK FAILED (${(e as Error).message}). Look at the chart yourself today.`;
@@ -192,6 +207,10 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     klines: () => rest.klines(SYMBOL, "1d", DAYS_NEEDED + 1),
     hourly: () => rest.klines(SYMBOL, "1h", 1000),
     tracks: loadTracks,
+    auto: () => {
+      const trend = loadTrend();
+      return trend && formatTrend(trend, Date.now());
+    },
     send: (text) => alerts.send(text),
     nowMs: Date.now(),
     log: (m) => console.log(m),

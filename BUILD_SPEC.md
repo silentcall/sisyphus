@@ -2520,3 +2520,25 @@ Sections 2 and 3 reads it.
   record cannot be read, the message never says to buy.
 
 Build order: 90. Position check and results log.
+
+## Amendment 2026-12-24b — Trend trader (real money, no testnet run)
+
+The operator asked for the trend track to trade by itself, on the live exchange, and
+decided to skip the testnet run. This covers `src/trend.ts` only. Sisyphus keeps
+`useTestnet: true`, Section 2 and its `LIMIT_MAKER`-only rule.
+
+- Own API key, state file, volume and compose service. It shares no ledger or order
+  with Sisyphus.
+- START or KEEP RUNNING with nothing held: one MARKET buy of its own cash, then a
+  `STOP_LOSS` order at 75% of the average buy price. Any other signal: cancel the
+  stop, MARKET sell of the BTC it bought. At most one buy per signal day.
+- An order is recorded before it is sent, and booked from Binance's own trade list.
+  While its result is unknown, nothing else is ordered.
+- After a stop-loss: no buy for 7 days. At -50% of its own money, after `sell-all`,
+  or when its BTC is missing: stopped until a new `start`. It never adds to a losing
+  position.
+- `start` refuses a key that can withdraw, is not tied to an IP address or can do more
+  than Spot. `/api/v3/order/test` checks both orders without placing them.
+- Runs hourly from cron. Exit 1 on any problem, so an outside watchdog also reports it.
+
+Build order: 91. Trend trader.

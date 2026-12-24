@@ -66,6 +66,17 @@ test("grid signal: nothing open", () => {
   assert.match(text, /Grid: wait until 2026-12-25/);
 });
 
+test("grid signal: with the trend trader running, nobody is told to buy that track by hand", () => {
+  const text = formatGridSignal(signal(up), emptyTracks(), {}, NOW, "holds no BTC");
+  assert.match(text, /Trend: automatic, do nothing\. It holds no BTC/);
+  assert.match(text, /Grid: you may start/);
+  assert.match(
+    formatGridSignal(signal(down), held(), { trend: ok, grid: ok }, NOW, "holds no BTC"),
+    /Trend: CLOSE IT/,
+    "a position recorded by hand still gets its advice",
+  );
+});
+
 test("grid signal: open tracks are left, reset, closed or reported as stopped", () => {
   assert.equal(say(up, held()).match(/leave it alone/g)?.length, 2);
   assert.match(say(up, held(), { ...ok, aboveRange: true }), /Grid: RESET IT.*above 1,400/);
@@ -96,6 +107,7 @@ test("grid signal: bad data or a dead channel is reported, never read as a signa
       },
       hourly: async () => o.hourly ?? hours,
       tracks: o.tracks ?? (() => held()),
+      auto: () => null,
       send: async (t) => (sent.push(t), o.delivered ?? true),
       nowMs: NOW,
       log: () => {},

@@ -11,7 +11,7 @@ function read(path: string): string {
   return readFileSync(join(root, path), "utf8");
 }
 
-function serviceBlock(compose: string, name: "live" | "canary" | "paper" | "lab"): string {
+function serviceBlock(compose: string, name: "live" | "canary" | "paper" | "lab" | "trend"): string {
   const marker = `  ${name}:\n`;
   const start = compose.indexOf(marker);
   assert.notEqual(start, -1, `${name} service exists`);
@@ -102,6 +102,19 @@ test("the lab service holds no exchange key and restarts after a stale feed", ()
   assert.doesNotMatch(lab, /ports:/);
   for (const name of ["live", "canary", "paper"] as const) {
     assert.doesNotMatch(serviceBlock(compose, name), /^\s*- (?:env\/lab\.env|sisyphus-lab)/m);
+  }
+});
+
+test("the trend trader has its own key and state, and never starts with the other services", () => {
+  const compose = read("compose.yaml");
+  const trend = serviceBlock(compose, "trend");
+  assert.match(trend, /^ {4}profiles: \[trend\]/m);
+  assert.match(trend, /^ {4}restart: "no"$/m, "an hourly job must not loop on failure");
+  assert.match(trend, /env_file:\n\s*- env\/trend\.env\n(?!\s*- env)/);
+  assert.match(trend, /- sisyphus-trend:\/var\/lib\/sisyphus/);
+  assert.doesNotMatch(trend, /ports:/);
+  for (const name of ["live", "canary", "paper", "lab"] as const) {
+    assert.doesNotMatch(serviceBlock(compose, name), /^\s*- (?:env\/trend\.env|sisyphus-trend)/m);
   }
 });
 
@@ -397,7 +410,7 @@ test("the build helper always stamps, because all services share one image tag",
   // A bare `docker compose build` stamps "unknown" over the shared tag, which
   // de-stamps live as well; the scripts must not recommend it.
   const tags = compose.match(/image: sisyphus:local/g) ?? [];
-  assert.equal(tags.length, 4, "every service shares one tag");
+  assert.equal(tags.length, 5, "every service shares one tag");
   const start = read("scripts/start.sh");
   assert.match(start, /scripts\/build\.sh/, "start.sh points operators at the stamping helper");
   assert.match(start, /missing env\/lab\.env.*Never put a Binance key there/);

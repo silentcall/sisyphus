@@ -151,7 +151,41 @@ services:
         max-size: 10m
         max-file: "3"
 
+  # Trend trader (Amendment 2026-12-24b): trades REAL money on the daily signal.
+  # Not a service that stays up: cron runs `docker compose run --rm -T trend run`
+  # every hour. env/trend.env holds its own key, never Sisyphus's.
+  trend:
+    profiles: [trend] # same reason as lab: a missing env file must not block live
+    build:
+      context: .
+      target: runtime
+      args:
+        SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
+    image: sisyphus:local
+    entrypoint: ["node", "/opt/sisyphus/dist/trend.js"]
+    command: []
+    restart: "no"
+    env_file:
+      - env/trend.env
+    volumes:
+      - sisyphus-trend:/var/lib/sisyphus
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
 volumes:
+  sisyphus-trend:
   sisyphus-lab:
   sisyphus-live:
   sisyphus-canary:
