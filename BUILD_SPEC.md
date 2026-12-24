@@ -2511,10 +2511,11 @@ Sections 2 and 3 reads it.
   BTC price is refused.
 - **Position check**, in the daily message: reset the grid after 24 hourly closes in
   a row above its upper limit, only while the signal is START or KEEP RUNNING; report
-  a stop-loss price that was reached; hold a 7-day wait per track after a stop.
+  a stop-loss price that was reached, and say to close the track if it did not sell; hold a 7-day wait per track after a stop.
 - **Results log:** the operator enters the total weekly. It is compared with the
   starting money and with holding BTC. At -35% the message says to close both tracks
-  and stop for good, until a new `start`.
+  and stop for good, until a new `start`. Money added or taken out moves the
+  comparison in proportion, so earlier losses still count.
 - If only the position check fails, the signal still goes out with a warning. If the
   record cannot be read, the message never says to buy.
 

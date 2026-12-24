@@ -78,6 +78,27 @@ test("tracks: results compare with holding, and the loss limit latches until a n
   assert.equal(valueIsDue(open, NOW + 10 * DAY + 1), true);
 });
 
+test("tracks: money added or taken out neither resets the loss limit nor counts as a result", () => {
+  let t = run(emptyTracks(), "start 1000");
+  t = run(t, "value 700");
+  t = run(t, "add 100 800");
+  assert.match(formatResult(t), /Total 800 .*-30\.0%[^]*at 743/);
+  assert.equal(lossLimitHit(run(t, "value 743")), null);
+  assert.equal(lossLimitHit(run(t, "value 742", 58_000, NOW + DAY)), NOW + DAY);
+  t = run(t, "take 400 400");
+  assert.match(formatResult(t), /Total 400 .*-30\.0%[^]*at 371/);
+  assert.equal(lossLimitHit(t), null, "taking money out is not a loss");
+  assert.deepEqual(parseTracks(JSON.stringify(t)), t);
+  const hit = run(run(t, "value 300"), "add 1000 1300", 58_000, NOW + DAY);
+  assert.equal(lossLimitHit(hit), NOW, "adding money does not clear a limit that was reached");
+  for (const line of ["add 100", "add 0 800", "add 900 800", "add 800 800", "take 100 0", "take -5 800"]) {
+    assert.throws(() => run(t, line), Error, line);
+  }
+  assert.throws(() => run(emptyTracks(), "add 100 800"), /starting money first/);
+  const log = [...t.log, { at: 1, value: 100, btc: 1, flow: 100 }];
+  assert.throws(() => parseTracks(JSON.stringify({ ...t, log })), /damaged/);
+});
+
 test("tracks: position check sees the stop and a full day above the range", () => {
   const top = Math.floor(NOW / HOUR) * HOUR;
   /** Closes for the last hours, newest last, plus the hour still open. */

@@ -717,6 +717,8 @@ npm run tracks -- open grid 46400 81200 43500    # lower, upper, stop-loss
 npm run tracks -- close grid                     # you closed it
 npm run tracks -- stop grid                      # its stop-loss sold it: 7-day wait
 npm run tracks -- value 950                      # total value, once a week
+npm run tracks -- add 100 800                    # you added 100; the total is now 800
+npm run tracks -- take 100 700                   # you took out 100; the total is now 700
 npm run tracks                                   # show what is recorded
 ```
 
@@ -728,8 +730,9 @@ docker compose run --rm --no-deps -T --entrypoint node canary /opt/sisyphus/dist
 
 The daily message then also says when to reset the grid (24 hours above its upper
 limit), when a stop-loss price was reached, and when the 7-day wait ends. `value`
-compares your total with just holding BTC and says to stop for good at -35%. After
-adding or taking out money, run `start` again. It only knows what you record.
+compares your total with just holding BTC and says to stop for good at -35%. Use
+`add` or `take` when you move money, so earlier losses still count; `start` again
+forgets them. It only knows what you record.
 
 Schedule it a few minutes after 00:00 UTC, when the daily candle closes. Cron
 uses the server's time zone, so 00:05 UTC is 08:05 in Malaysia:

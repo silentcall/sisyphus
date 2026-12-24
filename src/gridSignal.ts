@@ -114,7 +114,7 @@ export function formatGridSignal(
     if (check && check.stoppedAt !== null) {
       return (
         `the stop-loss price ${usd(open.stop)} was reached on ${day(check.stoppedAt)}. ` +
-        `Check on Binance that it sold, then record: stop ${name}`
+        `Check on Binance that it sold. IF IT DID NOT SELL, CLOSE IT NOW. Then record: stop ${name}`
       );
     }
     if (limit !== null || !running) return "CLOSE IT and sell the coin.";

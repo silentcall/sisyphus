@@ -34,8 +34,9 @@ export interface Tracks {
   grid: OpenTrack | null;
   /** After a stop-loss: no new start before this time. */
   waitUntil: Record<TrackName, number>;
-  /** Total value over time; `start` marks the money everything after is compared with. */
-  log: { at: number; value: number; btc: number; start?: true }[];
+  /** Total value over time. `start` begins a fresh count; `flow` is money added (+) or
+   *  taken out (-), already included in that entry's value. */
+  log: { at: number; value: number; btc: number; start?: true; flow?: number }[];
 }
 
 export const emptyTracks = (): Tracks => ({
@@ -73,6 +74,7 @@ export function parseTracks(text: string): Tracks {
     !NAMES.every((n) => Number.isFinite(t.waitUntil?.[n])) ||
     !Array.isArray(t.log) ||
     !t.log.every((e) => positive(e?.at) && positive(e.btc) && Number.isFinite(e.value) && e.value >= 0) ||
+    !t.log.every((e) => e.flow === undefined || (Number.isFinite(e.flow) && e.value > Math.max(0, e.flow))) ||
     (t.log.length > 0 && !(t.log[0]!.start && t.log.every((e) => !e.start || e.value > 0)))
   ) {
     throw bad;
@@ -119,10 +121,20 @@ export function checkPosition(track: OpenTrack, hours: readonly Candle[], nowMs:
 const sinceStart = (t: Tracks): Tracks["log"] =>
   t.log.slice(t.log.reduce((at, e, i) => (e.start ? i : at), 0));
 
+/**
+ * What each total since `start` is compared with. Money added or taken out moves it
+ * in proportion, so it is neither profit nor loss and earlier losses still count.
+ */
+function comparedWith(log: Tracks["log"]): number[] {
+  let base = log[0]?.value ?? 0;
+  return log.map((e) => (e.flow === undefined ? base : (base *= e.value / (e.value - e.flow))));
+}
+
 /** The first total at or past the loss limit. A later recovery does not clear it; a new `start` does. */
 export function lossLimitHit(t: Tracks): number | null {
   const log = sinceStart(t);
-  return log.find((e) => e.value <= log[0]!.value * (1 - LOSS_LIMIT))?.at ?? null;
+  const base = comparedWith(log);
+  return log.find((e, i) => e.value <= base[i]! * (1 - LOSS_LIMIT))?.at ?? null;
 }
 
 /** True when a track is open and the total is missing or more than a week old. */
@@ -135,18 +147,24 @@ export function formatResult(t: Tracks): string {
   const [start, last] = [log[0], log.at(-1)];
   if (!start || !last) return "No total recorded yet. Record your starting money with: start AMOUNT";
   const hit = lossLimitHit(t);
+  const base = comparedWith(log).at(-1)!;
   return [
-    `Total ${usd(last.value)} on ${isoDay(last.at)}: ${pct(last.value / start.value - 1)} since ${isoDay(start.at)} (started with ${usd(start.value)})`,
+    `Total ${usd(last.value)} on ${isoDay(last.at)}: ${pct(last.value / base - 1)} since ${isoDay(start.at)} (started with ${usd(start.value)})`,
+    ...(log.some((e) => e.flow !== undefined)
+      ? ["Money you added or took out is not counted as profit or loss."]
+      : []),
     `Just holding BTC: ${pct(last.btc / start.btc - 1)}`,
     hit === null
-      ? `Stop for good at ${usd(start.value * (1 - LOSS_LIMIT))} (-${LOSS_LIMIT * 100}%)`
+      ? `Stop for good at ${usd(base * (1 - LOSS_LIMIT))} (-${LOSS_LIMIT * 100}%)`
       : `LOSS LIMIT REACHED on ${isoDay(hit)}: close both tracks and stop for good.`,
   ].join("\n");
 }
 
 const USAGE = `Usage:
-  start AMOUNT                 your starting money in USDT (again after adding or taking out money)
+  start AMOUNT                 your starting money in USDT (again only to forget all earlier results)
   value AMOUNT                 your total value now, once a week
+  add AMOUNT TOTAL             you added money; TOTAL is your total value after it
+  take AMOUNT TOTAL            you took money out; TOTAL is your total value after it
   open trend STOP              you bought BTC; STOP is your stop-loss price
   open grid LOWER UPPER STOP   you started a grid, with the prices you typed into Binance
   close trend | close grid     you closed it
@@ -170,6 +188,18 @@ export function applyCommand(t: Tracks, args: readonly string[], btc: number, no
       ...t,
       log: [...t.log, { at: nowMs, value, btc, ...(command === "start" ? { start: true } : {}) }],
     };
+  }
+  if (command === "add" || command === "take") {
+    if (rest.length !== 1) throw new Error(USAGE);
+    if (t.log.length === 0) throw new Error("record your starting money first: start AMOUNT");
+    const flow = command === "add" ? amount(name) : -amount(name);
+    const value = amount(rest[0]);
+    if (flow === 0 || !(value > Math.max(0, flow))) {
+      throw new Error(
+        "TOTAL is your total value after the change, so these amounts do not fit; nothing was saved",
+      );
+    }
+    return { ...t, log: [...t.log, { at: nowMs, value, btc, flow }] };
   }
   const track = NAMES.find((n) => n === name);
   if (!track) throw new Error(USAGE);

@@ -74,7 +74,7 @@ test("grid signal: open tracks are left, reset, closed or reported as stopped", 
   assert.equal(say([90, 90, 120], held()).match(/CLOSE IT/g)?.length, 2, "a missed CLOSE still counts");
   assert.match(
     say(down, held(), { stoppedAt: NOW - DAY, aboveRange: false }),
-    /Grid: the stop-loss price 750 was/,
+    /Grid: the stop-loss price 750 was.*IF IT DID NOT SELL, CLOSE IT NOW/,
   );
   const lost = held({ log: [...held().log, { at: NOW, value: 650, btc: 1 }], trend: null });
   assert.match(say(up, lost), /LOSS LIMIT REACHED[^]*Trend: do not start\.[^]*Grid: CLOSE IT/);
