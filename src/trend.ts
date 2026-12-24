@@ -2,7 +2,7 @@
 // (BUILD_SPEC.md Amendment 2026-12-24b). A separate program with its own key and its
 // own record: Sisyphus's grid, ledger and LIMIT_MAKER-only rule are untouched.
 //
-// Run it from cron every hour. Each run brings the account in line with the signal,
+// The control page (trendWeb.ts) runs it every hour. Each run brings the account in line with the signal,
 // so a missed or failed run is repaired by the next one.
 
 import { pathToFileURL } from "node:url";
@@ -338,8 +338,8 @@ export class Trend {
       if (this.s.stop === null && price <= this.s.stopAt) return this.#sell(true);
       return this.#ensureStop();
     }
-    if (!running || this.s.stopped !== null || now < this.s.waitUntil || this.s.boughtDay === signal.day)
-      return;
+    if (!running || this.s.stopped !== null || this.s.paused) return;
+    if (now < this.s.waitUntil || this.s.boughtDay === signal.day) return;
     const { free } = (await balances(this.d.rest)).USDT;
     const quoteOrderQty = floorToStep(this.s.cash, "0.01");
     if (free < Number(quoteOrderQty)) {
@@ -384,7 +384,7 @@ export async function checkStart(
 ): Promise<TrendState> {
   if (!(money >= 20)) throw new Error("the amount must be at least 20 USDT");
   if (old && (old.stopAt !== null || old.pending !== null)) {
-    throw new Error("it still holds BTC or waits for an order; run sell-all first");
+    throw new Error("it still holds BTC or waits for an order; sell everything first (sell-all)");
   }
   const key = ((await rest.signed("GET", CREDENTIAL_RESTRICTION_PATH)) ?? {}) as Record<string, unknown>;
   if (key["enableWithdrawals"] !== false) throw new Error("turn withdrawals OFF for this API key");
@@ -435,8 +435,9 @@ export async function checkStart(
 
 const USAGE = `Usage (REAL money, on your live Binance account):
   start AMOUNT   check everything, then let it trade this much USDT
-  run            one check of the signal; cron runs this every hour
+  run            one check of the signal; the control page does this every hour
   sell-all       sell the BTC it bought and stop
+  pause, resume  stop or allow new buys; what it holds is still protected and sold on CLOSE
   (nothing)      show what it holds`;
 
 /** One command at a time. `sell-all` waits for its turn: an hourly run can be busy for many minutes
@@ -468,48 +469,44 @@ export async function takeTurn<T>(
   }
 }
 
-async function main(args: readonly string[]): Promise<void> {
-  const [command, amount] = args;
-  if (command === undefined) {
-    const s = loadTrend();
-    console.log(`${s ? `Trend trader ${formatTrend(s, Date.now())}` : "Not started."}\n\n${USAGE}`);
-    return;
-  }
-  const start = command === "start" && /^\d+(\.\d+)?$/.test(amount ?? "") && args.length === 2;
-  if (!start && !((command === "run" || command === "sell-all") && args.length === 1)) throw new Error(USAGE);
+export type Command = "start" | "run" | "sell-all" | "pause" | "resume";
 
-  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  // Node is the container's first process, where Ctrl-C does nothing unless it is handled. Only while
-  // waiting: once the command has its turn, a sale must not be cut off halfway.
-  const cancel = (): void => {
-    console.error("Cancelled. NOTHING WAS STOPPED OR SOLD.");
-    process.exit(130);
-  };
-  process.on("SIGINT", cancel).on("SIGTERM", cancel);
-  const lock = await takeTurn(command, () => acquireDatabaseLock(TREND_FILE), sleep, console.error);
-  await new Promise((r) => setImmediate(r)); // deliver a Ctrl-C that came during the last try
-  process.off("SIGINT", cancel).off("SIGTERM", cancel);
-  const keys = loadCredentials({ telegramEnabled: true });
-  const rest = new BinanceRest({ useTestnet: false, apiKey: keys.apiKey, apiSecret: keys.apiSecret });
-  const alerts = new TelegramAlerts({
-    enabled: true,
-    botToken: keys.telegramBotToken,
-    chatId: keys.telegramChatId,
-    retryDelaysMs: [2_000, 10_000],
-    onEvent: (m) => console.error(m),
-  });
-  const send = async (text: string): Promise<boolean> => {
-    console.log(text);
-    return alerts.send(`Trend trader: ${text}`);
-  };
+export interface CommandDeps {
+  rest: TrendDeps["rest"];
+  /** Tells the operator on Telegram; false when it did not arrive. */
+  send: (text: string) => Promise<boolean>;
+  log: (text: string) => void;
+  /** Says that it waits for another command. */
+  tell: (text: string) => void;
+  sleep: (ms: number) => Promise<void>;
+  /** Called when it has its turn. From here on it must not be cut off halfway. */
+  gotTurn: () => void | Promise<void>;
+}
+
+/** One command, from the terminal or the control page. Returns what went wrong, or null; throws
+ *  when nothing was done at all. */
+export async function runCommand(command: Command, amount: number, d: CommandDeps): Promise<string | null> {
+  const lock = await takeTurn(command, () => acquireDatabaseLock(TREND_FILE), d.sleep, d.tell);
   try {
-    if (start) {
-      const state = await checkStart(rest, loadTrend(), Number(amount), Date.now());
-      const ready = `all checks passed. From the next run it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
-      if (!(await send(ready))) {
+    await d.gotTurn();
+    if (command === "start") {
+      const state = await checkStart(d.rest, loadTrend(), amount, Date.now());
+      const ready = `all checks passed. From the next hourly check it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
+      if (!(await d.send(ready))) {
         throw new Error("the Telegram message did not arrive, so it was not started");
       }
-      return saveTrend(state);
+      saveTrend(state);
+      return null;
+    }
+    if (command === "pause" || command === "resume") {
+      const state = loadTrend();
+      if (state === null) throw new Error("not started yet");
+      const next = { ...state, paused: command === "pause" };
+      saveTrend(next);
+      await d.send(
+        `you ${command === "pause" ? "paused" : "resumed"} new buys. It ${formatTrend(next, Date.now())}.`,
+      );
+      return null;
     }
     const said: string[] = [];
     let trend: Trend | null = null;
@@ -521,14 +518,14 @@ async function main(args: readonly string[]): Promise<void> {
         throw new Error(`not started, or ${TREND_FILE} was lost: check Binance, then run start`);
       trend = new Trend(
         {
-          rest,
+          rest: d.rest,
           save: (s) => {
             saveTrend(s);
             recorded = s;
           },
           say: (t) => said.push(t),
           now: Date.now,
-          sleep,
+          sleep: d.sleep,
         },
         state,
       );
@@ -538,22 +535,73 @@ async function main(args: readonly string[]): Promise<void> {
       failure = `PROBLEM: ${(e as Error).message}`;
       if (command === "sell-all" && recorded?.stopped) {
         failure +=
-          "\nIt has stopped and buys no more, but may still hold BTC. The next hourly run tries again to sell it.";
+          "\nIt has stopped and buys no more, but may still hold BTC. The next check tries again to sell it.";
       }
     }
     // The same problem is sent once a day, not every hour.
     const warning = failure && `${new Date().toISOString().slice(0, 10)} ${failure}`;
     const repeated = warning !== null && trend?.s.warned === warning;
-    if (failure !== null && repeated) console.log(failure);
+    if (failure !== null && repeated) d.log(failure);
     const text = [...said, ...(failure !== null && !repeated ? [failure] : [])].join("\n");
-    const delivered = text === "" || (await send(text));
+    const delivered = text === "" || (await d.send(text));
     if (trend && warning !== null && !repeated && delivered) saveTrend({ ...trend.s, warned: warning });
-    // Exit 1 also stops the cron line's ping, so the outside watchdog speaks up.
-    if (failure !== null || !delivered) process.exitCode = 1;
-    if (trend) console.log(formatTrend(trend.s, Date.now()));
+    if (trend) d.log(formatTrend(trend.s, Date.now()));
+    return failure ?? (delivered ? null : "PROBLEM: a Telegram message did not arrive");
   } finally {
     lock.release();
   }
+}
+
+async function main(args: readonly string[]): Promise<void> {
+  const [command, amount] = args;
+  if (command === undefined) {
+    const s = loadTrend();
+    console.log(`${s ? `Trend trader ${formatTrend(s, Date.now())}` : "Not started."}\n\n${USAGE}`);
+    return;
+  }
+  const start = command === "start" && /^\d+(\.\d+)?$/.test(amount ?? "") && args.length === 2;
+  const plain = ["run", "sell-all", "pause", "resume"].includes(command) && args.length === 1;
+  if (!start && !plain) throw new Error(USAGE);
+
+  // Node can be a container's first process, where Ctrl-C does nothing unless it is handled. Only while
+  // waiting: once the command has its turn, a sale must not be cut off halfway.
+  const cancel = (): void => {
+    console.error("Cancelled. NOTHING WAS STOPPED OR SOLD.");
+    process.exit(130);
+  };
+  process.on("SIGINT", cancel).on("SIGTERM", cancel);
+  const { rest, alerts } = connect();
+  const problem = await runCommand(command as Command, Number(amount), {
+    rest,
+    send: async (text) => {
+      console.log(text);
+      return alerts.send(`Trend trader: ${text}`);
+    },
+    log: console.log,
+    tell: console.error,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    gotTurn: async () => {
+      await new Promise((r) => setImmediate(r)); // deliver a Ctrl-C that came during the last try
+      process.off("SIGINT", cancel).off("SIGTERM", cancel);
+    },
+  });
+  // Exit 1 also stops a cron line's ping, so the outside watchdog speaks up.
+  if (problem !== null) process.exitCode = 1;
+}
+
+/** The live exchange and Telegram, with the keys from the environment. */
+export function connect(): { rest: BinanceRest; alerts: TelegramAlerts } {
+  const keys = loadCredentials({ telegramEnabled: true });
+  return {
+    rest: new BinanceRest({ useTestnet: false, apiKey: keys.apiKey, apiSecret: keys.apiSecret }),
+    alerts: new TelegramAlerts({
+      enabled: true,
+      botToken: keys.telegramBotToken,
+      chatId: keys.telegramChatId,
+      retryDelaysMs: [2_000, 10_000],
+      onEvent: (m) => console.error(m),
+    }),
+  };
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

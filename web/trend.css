@@ -1,0 +1,253 @@
+/* Trend trader page. Tokens, buttons, fields, cards and chart lines come from
+   app.css; this file holds only what that page does not have. */
+
+.trend-name {
+  margin: 0;
+}
+
+/* The page opens with a sentence, because the trader has one state at a time. */
+.headline {
+  margin: 0.6rem 0 0;
+  font-size: clamp(2rem, 7vw, 3.4rem);
+  font-weight: 680;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+
+.headline-warn,
+.headline-alarm {
+  width: fit-content;
+  padding: 0.15em 0.35em 0.2em;
+  border-radius: var(--radius);
+}
+
+.headline-warn {
+  background: var(--warn);
+  color: var(--on-warn);
+}
+
+.headline-alarm {
+  background: var(--alarm);
+  color: var(--on-alarm);
+}
+
+.headline-detail {
+  margin: 0.55rem 0 0;
+  max-width: 65ch;
+  font-size: 1.05rem;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.notice {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.desk {
+  display: grid;
+  gap: 1.1rem;
+  align-items: start;
+}
+
+.market-line {
+  margin: 0.3rem 0 0.8rem;
+  color: var(--text-dim);
+}
+
+.line-legend {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.2rem;
+  margin: 0 0 0.6rem;
+  padding: 0;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+
+.line-legend li::before {
+  content: "";
+  display: inline-block;
+  width: 1.4rem;
+  margin-right: 0.45rem;
+  vertical-align: middle;
+  border-top: 2px solid var(--live);
+}
+
+.line-legend .key-average::before {
+  border-top: 2px dashed var(--text-faint);
+}
+
+.line-legend .key-stop::before {
+  border-top: 2px dotted var(--alarm);
+}
+
+.chart-stop {
+  stroke: var(--alarm);
+  stroke-width: 2;
+  stroke-dasharray: 2 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-cursor {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-tag-left {
+  right: auto;
+  left: 0.35rem;
+}
+
+.chart-tag-strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.chart-dates {
+  display: flex;
+  justify-content: space-between;
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  color: var(--text-faint);
+}
+
+.table-short {
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.facts {
+  margin: 0.8rem 0 0;
+}
+
+.facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--slab-hover);
+}
+
+.facts dt {
+  color: var(--text-dim);
+}
+
+.facts dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}
+
+.actions .button {
+  flex: 1 1 9rem;
+}
+
+.actions .button-alarm {
+  flex-basis: 100%;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  margin: 1rem 0 0;
+}
+
+.confirm .stack {
+  margin: 0;
+}
+
+.stack .confirm-body {
+  margin: 0;
+}
+
+.hint {
+  margin: 0.8rem 0 0;
+  font-size: 0.86rem;
+  color: var(--text-dim);
+}
+
+.stack .hint {
+  margin: 0;
+}
+
+.advice {
+  margin: 0.8rem 0 0;
+  max-width: 65ch;
+}
+
+.advice p {
+  margin: 0.25rem 0 0;
+}
+
+.card > .notice {
+  margin-top: 0.8rem;
+}
+
+.history-row {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--slab-hover);
+}
+
+.history-row:last-child {
+  border-bottom: none;
+}
+
+.history-text {
+  margin: 0.1rem 0 0;
+  font-size: 0.9rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+dialog.confirm {
+  display: none;
+  border: none;
+  color: var(--text);
+  margin: auto;
+  width: min(32rem, calc(100vw - 2rem));
+}
+
+dialog.confirm[open] {
+  display: block;
+}
+
+dialog.confirm::backdrop {
+  background: var(--scrim);
+}
+
+@media (min-width: 64rem) {
+  .desk {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 1.35rem;
+  }
+
+  .desk-chart {
+    grid-column: span 8;
+  }
+
+  .desk-trader,
+  .desk-grid,
+  .desk-results,
+  .desk-history {
+    grid-column: span 4;
+  }
+
+  .desk-history .rows {
+    max-height: 34rem;
+    overflow-y: auto;
+  }
+}

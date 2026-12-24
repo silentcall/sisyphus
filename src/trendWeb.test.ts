@@ -1,0 +1,327 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+import { acquireDatabaseLock } from "./exclusiveLock.js";
+import { GridStore } from "./state.js";
+import { loadTracks } from "./tracks.js";
+import { loadTrend, saveTrend, TREND_FILE, type TrendState } from "./trendState.js";
+import { chartPoints, Desk, handlePage, headline, nextCheck, watchdogPing } from "./trendWeb.js";
+import { WebAuth } from "./webAuth.js";
+import { createGuardedServer } from "./webServer.js";
+
+const web = resolve(import.meta.dirname, "..", "web");
+process.chdir(mkdtempSync(join(tmpdir(), "trend-web-"))); // trend.json and tracks.json live here
+
+const DAY = 86_400_000;
+const PASSWORD = "a-long-test-password-0123456789-abcdef";
+const idle: TrendState = {
+  startedAt: 1,
+  money: 100,
+  cash: 100,
+  coin: 0,
+  stopAt: null,
+  stop: null,
+  pending: null,
+  boughtDay: "",
+  waitUntil: 0,
+  stopped: null,
+  warned: "",
+};
+const holding: TrendState = { ...idle, cash: 0, coin: 0.001, stopAt: 75_000, stop: "trend-stop-1" };
+
+const servers: Server[] = [];
+after(() => servers.forEach((s) => s.close()));
+
+/** A desk whose Binance serves prices but refuses every signed request. */
+function desk(o: { now?: number; store?: GridStore; pricesDown?: boolean } = {}) {
+  const told: string[] = [];
+  let pings = 0;
+  const x = { now: o.now ?? Date.now(), pricesDown: o.pricesDown ?? false };
+  const store = o.store ?? new GridStore(":memory:");
+  const d = new Desk({
+    rest: {
+      exchangeInfo: async () => {
+        throw new Error("Binance is down");
+      },
+      signed: async () => {
+        throw new Error("Binance is down");
+      },
+      klines: async (_s, interval, limit) => {
+        if (x.pricesDown) throw new Error("Binance is down");
+        const size = interval === "1d" ? DAY : interval === "1h" ? DAY / 24 : 60_000;
+        const last = Math.floor(x.now / size) * size;
+        return Array.from({ length: limit ?? 1 }, (_, i) => [
+          last - ((limit ?? 1) - 1 - i) * size,
+          "100000",
+          "100000",
+          "100000",
+          "100000",
+        ]);
+      },
+    },
+    store,
+    send: async (text) => told.push(text) > 0,
+    now: () => x.now,
+    sleep: () => new Promise((r) => setTimeout(r, 5)),
+    ping: async () => void pings++,
+  });
+  return { d, x, store, told, pings: () => pings };
+}
+
+async function page(d: ReturnType<typeof desk>) {
+  const auth = new WebAuth({ store: d.store, token: PASSWORD, alert: async () => true });
+  const server = createGuardedServer(
+    (req) => handlePage({ desk: d.d, store: d.store, auth, staticDir: web, indexPath: "/trend.html" }, req),
+    (_req, e) => assert.fail(e as Error),
+  );
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { "X-Requested-With": "sisyphus-web", Cookie: "" };
+  const post = async (path: string, body: unknown, h: Record<string, string> = headers) => {
+    const res = await fetch(base + path, { method: "POST", headers: h, body: JSON.stringify(body) });
+    return { status: res.status, error: ((await res.json()) as { error?: string }).error, res };
+  };
+  const login = await post("/api/login", { token: PASSWORD });
+  headers.Cookie = login.res.headers.get("set-cookie")!.split(";")[0]!;
+  return { base, headers, post, act: (body: unknown) => post("/api/do", body) };
+}
+
+const until = async (ok: () => boolean): Promise<void> => {
+  for (let i = 0; !ok(); i++) {
+    assert.ok(i < 400, "waited too long");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+const outcome = (d: Desk) => d.status()["outcome"] as { problem: string | null } | null;
+const job = (d: Desk) => d.status()["job"] as { waiting: boolean } | null;
+const reset = (s?: TrendState): void => {
+  rmSync(TREND_FILE, { force: true });
+  rmSync("tracks.json", { force: true });
+  if (s) saveTrend(s);
+};
+
+test("trend page: money actions are refused by the server without the right password", async () => {
+  reset({ ...holding, paused: true });
+  const p = await page(desk());
+  for (const body of [
+    { action: "sell-all" },
+    { action: "start", args: ["50"] },
+    { action: "resume" },
+    { action: "record", args: ["start", "50"] },
+  ]) {
+    const { status, error } = await p.act({ ...body, password: "" });
+    assert.equal(status, 403, JSON.stringify(body));
+    assert.match(error!, /Nothing was done/);
+  }
+  assert.deepEqual(loadTrend(), { ...holding, paused: true });
+  assert.equal(existsSync("tracks.json"), false);
+  // The fifth wrong one locks it, also for the right password.
+  assert.equal((await p.act({ action: "sell-all", password: "wrong" })).status, 403);
+  assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 429);
+  assert.equal(loadTrend()!.stopped, null);
+});
+
+test("trend page: nothing is served or done without a session, or from another site", async () => {
+  reset(idle);
+  const p = await page(desk());
+  assert.equal((await fetch(`${p.base}/api/status`)).status, 401);
+  assert.equal((await fetch(`${p.base}/api/history`)).status, 401);
+  const noCookie = { "X-Requested-With": "sisyphus-web" };
+  assert.equal((await p.post("/api/do", { action: "pause" }, noCookie)).status, 401);
+  assert.equal((await p.post("/api/do", { action: "pause" }, { Cookie: p.headers.Cookie })).status, 403);
+  assert.equal(loadTrend()!.paused, undefined);
+  const root = await fetch(p.base);
+  assert.match(await root.text(), /<title>Trend trader<\/title>/);
+  assert.match(root.headers.get("content-security-policy")!, /script-src 'self'/);
+});
+
+test("trend page: pause and resume change only that, and are told on Telegram", async () => {
+  reset(holding);
+  const t = desk();
+  const p = await page(t);
+  assert.equal((await p.act({ action: "pause" })).status, 202);
+  await until(() => job(t.d) === null);
+  assert.deepEqual(loadTrend(), { ...holding, paused: true });
+  assert.equal((await p.act({ action: "resume", password: PASSWORD })).status, 202);
+  await until(() => job(t.d) === null);
+  assert.deepEqual(loadTrend(), { ...holding, paused: false });
+  assert.match(t.told.join("\n"), /paused new buys[^]*resumed new buys/);
+});
+
+test("trend page: a sale waits for a busy check, can be cancelled, and otherwise goes ahead", async () => {
+  reset(holding);
+  const t = desk();
+  const p = await page(t);
+  let lock = acquireDatabaseLock(TREND_FILE);
+  assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 202);
+  await until(() => job(t.d)?.waiting === true);
+  assert.equal((await p.act({ action: "pause" })).status, 409, "one command at a time");
+  assert.equal((await p.act({ action: "cancel" })).status, 202);
+  await until(() => job(t.d) === null);
+  lock.release();
+  assert.match(outcome(t.d)!.problem!, /NOTHING WAS STOPPED OR SOLD/);
+  assert.equal(loadTrend()!.stopped, null);
+  assert.equal((await p.act({ action: "cancel" })).status, 409);
+
+  lock = acquireDatabaseLock(TREND_FILE);
+  await p.act({ action: "sell-all", password: PASSWORD });
+  await until(() => job(t.d)?.waiting === true);
+  lock.release();
+  await until(() => job(t.d) === null);
+  assert.equal(loadTrend()!.stopped, "you ran sell-all", "stopped although Binance is down");
+  assert.match(outcome(t.d)!.problem!, /The next check tries again to sell it/);
+});
+
+test("trend page: a restart while a sale waits says on Telegram that nothing was sold", async () => {
+  reset(holding);
+  const t = desk();
+  const lock = acquireDatabaseLock(TREND_FILE);
+  t.d.command("sell-all");
+  await until(() => job(t.d)?.waiting === true);
+  await t.d.stop();
+  lock.release();
+  assert.match(t.told.join("\n"), /service is restarting.*NOTHING WAS STOPPED OR SOLD/);
+  assert.equal(loadTrend()!.stopped, null);
+  assert.equal(t.d.command("sell-all"), false, "a sale begun now would be cut off");
+});
+
+test("trend page: the same problem goes out once a day, not every 5 minutes", async () => {
+  reset();
+  writeFileSync(TREND_FILE, "{"); // damaged: the record itself cannot remember what was sent
+  const t = desk({ now: Date.UTC(2026, 11, 24, 3, 20) });
+  const problems = async (now: number): Promise<number> => {
+    t.x.now = now;
+    t.d.tick();
+    await until(() => !(t.d.status()["check"] as { running: boolean }).running);
+    return t.told.filter((m) => m.includes("PROBLEM")).length;
+  };
+  assert.equal(await problems(t.x.now), 1);
+  assert.equal(await problems(t.x.now + 5 * 60_000), 1);
+  assert.equal(await problems(t.x.now + DAY), 2);
+  reset();
+});
+
+test("trend page: a failed check is shown, retried in 5 minutes and not pinged", async () => {
+  reset(holding);
+  const t = desk({ now: Date.UTC(2026, 11, 24, 3, 20) });
+  const check = async () => {
+    t.d.tick();
+    await until(() => !(t.d.status()["check"] as { running: boolean }).running);
+    return t.d.status()["check"] as { next: number; last: { problem: string | null } };
+  };
+  const failed = await check();
+  assert.match(failed.last.problem!, /Binance is down/);
+  assert.equal(failed.next, t.x.now + 5 * 60_000);
+  assert.equal((t.d.status()["headline"] as { tone: string }).tone, "alarm");
+  assert.equal(t.pings(), 0);
+  reset(); // not started: the check has nothing to do, and the service is alive
+  t.x.now = failed.next;
+  const good = await check();
+  assert.equal(good.last.problem, null);
+  assert.equal(good.next, Date.UTC(2026, 11, 24, 4, 7));
+  assert.equal(t.pings(), 1);
+});
+
+test("trend page: the daily message goes out once a day, also after a restart", async () => {
+  reset();
+  const store = new GridStore(":memory:");
+  const run = async (now: number): Promise<number> => {
+    const t = desk({ now, store });
+    t.d.tick();
+    await until(() => !(t.d.status()["check"] as { running: boolean }).running);
+    return t.told.filter((m) => m.startsWith("BTC signal")).length;
+  };
+  const midnight = Date.UTC(2026, 11, 24);
+  assert.equal(await run(midnight + 60_000), 0, "the daily candle may not be there yet");
+  assert.equal(await run(midnight + 8 * 60_000), 1);
+  assert.equal(await run(midnight + 9 * 60_000), 0);
+  assert.equal(await run(midnight + DAY + 8 * 60_000), 1);
+});
+
+test("trend page: a hand-run grid and totals are recorded; bad amounts save nothing", async () => {
+  reset();
+  const p = await page(desk());
+  const record = (...args: string[]) => p.act({ action: "record", args, password: PASSWORD });
+  assert.equal((await record("open", "grid", "80000", "140,000", "75000")).status, 200);
+  assert.equal(loadTracks().grid!.upper, 140_000);
+  assert.equal((await record("start", "1000")).status, 200);
+  const bad = await record("value", "1e9");
+  assert.equal(bad.status, 400);
+  assert.match(bad.error!, /plain amounts/);
+  assert.equal((await record("open", "trend", "75000")).status, 400, "that track is automatic");
+  assert.equal(loadTracks().log.length, 1);
+  assert.equal((await p.act({ action: "start", args: ["-5"], password: PASSWORD })).status, 400);
+});
+
+test("trend page: a damaged record is an alarm, never 'not started'", async () => {
+  reset();
+  writeFileSync(TREND_FILE, "{");
+  const s = desk().d.status();
+  assert.equal(s["unreadable"], true);
+  assert.equal((s["headline"] as { title: string }).title, "Check Binance yourself");
+  reset();
+});
+
+test("trend page: the headline names the most urgent thing", () => {
+  const title = (s: TrendState | null, problem: string | null = null) =>
+    headline(s, null, problem, 1000).title;
+  assert.equal(title(null), "Not started");
+  assert.equal(title(idle), "Waiting to buy");
+  assert.equal(title(holding), "Holding BTC");
+  assert.equal(title({ ...holding, stop: null }, "x"), "Your BTC has no stop-loss");
+  assert.equal(title(holding, "x"), "The last check failed");
+  assert.equal(title({ ...holding, stopped: "x" }), "Stopped, but still holding BTC");
+  assert.equal(title({ ...idle, stopped: "x", paused: true }), "Stopped");
+  assert.equal(title({ ...idle, paused: true }), "New buys are paused");
+  assert.equal(title({ ...idle, waitUntil: 2000 }), "Waiting after a stop-loss");
+  const signal = {
+    signal: "START",
+    day: "2026-12-23",
+    close: 2,
+    average: 1,
+    firstCloseAbove: false,
+  } as const;
+  assert.equal(headline(idle, signal, null, 0).title, "Buying at the next check");
+  assert.equal(headline({ ...idle, boughtDay: signal.day }, signal, null, 0).title, "Waiting to buy");
+});
+
+test("trend page: check times, chart averages and the watchdog address", () => {
+  const hour = 3_600_000;
+  assert.equal(nextCheck(10 * hour), 10 * hour + 7 * 60_000);
+  assert.equal(nextCheck(10 * hour + 7 * 60_000), 11 * hour + 7 * 60_000);
+  const candles = Array.from({ length: 52 }, (_, i) => ({
+    openTime: i * DAY,
+    open: 0,
+    high: 0,
+    low: 0,
+    close: i,
+    volume: 0,
+  }));
+  const points = chartPoints(candles);
+  assert.deepEqual(
+    points.map((x) => [x.close, x.average]),
+    [
+      [49, 24.5],
+      [50, 25.5],
+      [51, 26.5],
+    ],
+  );
+  assert.equal(watchdogPing(" "), null);
+  assert.throws(() => watchdogPing("http://example.com/x"), /https/);
+});
+
+test("trend page: its files fit the strict CSP and each other", () => {
+  const read = (f: string) => readFileSync(join(web, f), "utf8");
+  const html = read("trend.html");
+  const js = read("trend.js");
+  assert.doesNotMatch(html, /\sstyle=|<style|\son\w+=|<script>/);
+  assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+  const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
+  for (const [, id] of js.matchAll(/\$\("([^"]+)"\)/g)) assert.ok(ids.has(id), `#${id} is not on the page`);
+});

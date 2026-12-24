@@ -152,8 +152,8 @@ services:
         max-file: "3"
 
   # Trend trader (Amendment 2026-12-24b): trades REAL money on the daily signal.
-  # Not a service that stays up: cron runs `docker compose run --rm -T trend run`
-  # every hour. env/trend.env holds its own key, never Sisyphus's.
+  # Stays up: checks every hour, sends the daily message and serves the control page.
+  # env/trend.env holds its own key, never Sisyphus's.
   trend:
     profiles: [trend] # same reason as lab: a missing env file must not block live
     build:
@@ -162,11 +162,17 @@ services:
       args:
         SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
     image: sisyphus:local
-    entrypoint: ["node", "/opt/sisyphus/dist/trend.js"]
+    entrypoint: ["/usr/bin/tini", "--", "node", "/opt/sisyphus/dist/trendWeb.js"]
     command: []
-    restart: "no"
+    restart: unless-stopped # also after a reboot: nobody sells on CLOSE while it is down
+    stop_grace_period: 20m # an order that is under way finishes first
     env_file:
       - env/trend.env
+    environment:
+      WEB_CONTROL_BIND_ADDRESS: "0.0.0.0"
+      WEB_TRUST_PROXY_GATEWAY: "true"
+    ports:
+      - "127.0.0.1:8790:8790"
     volumes:
       - sisyphus-trend:/var/lib/sisyphus
     read_only: true

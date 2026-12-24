@@ -24,6 +24,8 @@ export interface TrendState {
   boughtDay: string;
   /** After a stop-loss: no new buy before this time. */
   waitUntil: number;
+  /** The operator paused new buys. What it holds keeps its stop-loss and is still sold on CLOSE. */
+  paused?: boolean;
   /** Why it no longer trades. Only a new `start` clears it. */
   stopped: string | null;
   /** The last warning sent, so an hourly failure is not an hourly message. */
@@ -56,6 +58,7 @@ export function loadTrend(path = TREND_FILE): TrendState | null {
     !textOrNull(s.stop) ||
     !textOrNull(s.stopped) ||
     !(s.pending === null || (typeof s.pending?.id === "string" && amount(s.pending.at))) ||
+    !(s.paused === undefined || typeof s.paused === "boolean") ||
     typeof s.boughtDay !== "string" ||
     typeof s.warned !== "string"
   ) {
@@ -77,6 +80,7 @@ export function formatTrend(s: TrendState, nowMs: number): string {
     ...(s.waitUntil > nowMs
       ? [`no buy before ${new Date(s.waitUntil).toISOString().slice(0, 16).replace("T", " ")} UTC`]
       : []),
+    ...(s.paused ? ["new buys are paused"] : []),
     ...(s.stopped === null ? [] : [`STOPPED: ${s.stopped}`]),
   ].join("; ");
 }

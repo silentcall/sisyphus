@@ -734,7 +734,8 @@ compares your total with just holding BTC and says to stop for good at -35%. Use
 `add` or `take` when you move money, so earlier losses still count; `start` again
 forgets them. It only knows what you record.
 
-Schedule it a few minutes after 00:00 UTC, when the daily candle closes. Cron
+The trend trader's page (next section) sends this message and keeps this record itself.
+Without it, schedule the message a few minutes after 00:00 UTC, when the daily candle closes. Cron
 uses the server's time zone, so 00:05 UTC is 08:05 in Malaysia:
 
 ```sh
@@ -754,45 +755,60 @@ market orders. The grid track stays in Binance's own bot, run by hand.
 
 1. On Binance, create a **new** API key: Spot trading on, withdrawals and everything
    else off, restricted to the server's IP address. Do not reuse Sisyphus's key.
-2. Put it in `env/trend.env` (gitignored), then `chmod 600 env/trend.env`:
+2. Put it in `env/trend.env` (gitignored), then `chmod 600 env/trend.env`. The page's
+   password is `WEB_CONTROL_TOKEN`, 32 characters or more: make one with
+   `openssl rand -hex 32` and save it in your phone's and browser's password manager.
+   `WATCHDOG_URL` is optional but recommended: a ping address from a service such as
+   healthchecks.io, which messages you when the hourly check stops arriving (set it to
+   1 hour, with 2 hours of grace):
 
    ```sh
    BINANCE_API_KEY=...
    BINANCE_API_SECRET=...
    TELEGRAM_BOT_TOKEN=...
    TELEGRAM_CHAT_ID=...
+   WEB_CONTROL_TOKEN=...
+   WATCHDOG_URL=https://hc-ping.com/YOUR-ID
    ```
 
    Compose reads every service's file, so create the others if they are missing:
    `touch env/live.env env/canary.env env/paper.env` leaves existing ones unchanged.
 
-3. Start it with the USDT it may trade. This checks the key, your balance and both
-   order types with Binance's order check, which places nothing. Trading begins with
-   the first `run`:
+3. Build it and start the page. Nothing trades yet:
 
    ```sh
-   docker compose run --rm -T trend start 100
+   scripts/build.sh trend
+   docker compose up -d trend
    ```
 
-4. Schedule it every hour, and the daily message from the same service, so that the
-   message knows what the trader holds. The ping goes to a watchdog such as
-   healthchecks.io, which messages you when it stops arriving (set it to 1 hour, with
-   2 hours of grace):
+4. Make the page reachable from your own devices only, through Tailscale. Never use
+   `tailscale funnel`, and do not open port 8790 in the server's firewall:
 
    ```sh
-   7 * * * * cd /opt/sisyphus && /usr/bin/docker compose run --rm -T trend run >> /var/log/sisyphus-trend.log 2>&1 && curl -fsS -m 10 --retry 3 https://hc-ping.com/YOUR-ID > /dev/null
-   # Server clock in UTC
-   5 0 * * * cd /opt/sisyphus && /usr/bin/docker compose run --rm -T --entrypoint node trend /opt/sisyphus/dist/gridSignal.js >> /var/log/sisyphus-grid-signal.log 2>&1
+   sudo tailscale serve --bg --https=8445 http://127.0.0.1:8790
+   tailscale serve status
    ```
 
-   Then record the grid track in the same volume too:
-   `docker compose run --rm -T --entrypoint node trend /opt/sisyphus/dist/tracks.js ...`
+5. Open the address it shows, sign in, and press **Start trading** with 20 to 50 USDT.
+   This checks the key, your balance and both order types with Binance's order check,
+   which places nothing. Trading begins at the next hourly check.
 
-To see what it holds, or to sell everything it bought and stop:
+The page stays up and does the hourly check and the daily message itself, so no cron
+lines are needed; remove any you had for `trend` or `gridSignal.js`. After a failed
+check it tries again in 5 minutes. On the page you can check now, pause or resume new
+buys, change the amount, sell everything, record the Binance grid and your weekly total,
+and read the history. Starting, resuming, selling everything and restarting the count of
+your results ask for the password again; 5 wrong ones lock that address out for 15 minutes.
+
+- The page never shows or changes the API key, and it cannot run Binance's own grid bot.
+- Signing in to Sisyphus's own page on the same server signs you out here, and the
+  other way round: browsers share cookies between ports.
+
+If the page is not reachable, the same commands work on the server:
 
 ```sh
-docker compose run --rm -T trend
-docker compose run --rm -T trend sell-all
+docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js
+docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js sell-all
 ```
 
 - It never spends more than you gave it, and never sells BTC it did not buy.
@@ -801,12 +817,12 @@ docker compose run --rm -T trend sell-all
 - After a stop-loss it waits 7 days, even if you run `start` again.
 - `sell-all` first waits for an hourly run that is still busy, up to an hour. Keep it open;
   Ctrl-C cancels it while it waits.
-  If it then fails but says "It has stopped", the next hourly run sells the BTC. Without
+  If it then fails but says "It has stopped", the next check sells the BTC. Without
   those words nothing was stopped: run it again, or sell on Binance yourself.
 - Do not run Sisyphus live on the same account: its `flatten` cancels every BTCUSDT
   order, this stop-loss included. Turn off Simple Earn's Auto-Subscribe, which moves
   USDT out of Spot.
-- Without Docker: `npm run trend -- start 100`.
+- Without Docker: `npm run trend-page`, and `npm run trend -- sell-all` for the commands.
 
 ## Security posture
 

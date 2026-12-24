@@ -294,10 +294,10 @@ export interface WebAuthDeps {
   limiter?: LoginLimiter;
 }
 
-export type LoginResult =
-  | { ok: true; sessionId: string; expiresAtMs: number }
-  | { ok: false; reason: "locked"; retryAfterMs: number }
-  | { ok: false; reason: "bad-token" };
+export type TokenRefusal =
+  { ok: false; reason: "locked"; retryAfterMs: number } | { ok: false; reason: "bad-token" };
+export type VerifyResult = { ok: true } | TokenRefusal;
+export type LoginResult = { ok: true; sessionId: string; expiresAtMs: number } | TokenRefusal;
 
 export interface Session {
   hashedId: string;
@@ -346,6 +346,22 @@ export class WebAuth {
    */
   async login(presentedToken: string, ip: string): Promise<LoginResult> {
     const now = this.#now();
+    const checked = this.verify(presentedToken, ip, "login");
+    if (!checked.ok) return checked;
+    const sessionId = randomBytes(32).toString("hex");
+    this.#store.addWebSession(sha256Hex(sessionId), ip, now);
+    this.#store.pruneWebSessions(now - this.#ttlMs);
+    this.#store.addEvent("web-auth", `login from ${ip}`, now);
+    // 21.3's tripwire. Deliberately not awaited into the failure path: a
+    // Telegram outage must not lock the operator out of their own bot.
+    this.#alertQuietly(`web UI: login from ${ip} at ${new Date(now).toISOString()}`);
+    return { ok: true, sessionId, expiresAtMs: now + this.#ttlMs };
+  }
+
+  /** Checks the token, with the same lockout for a sign-in and for a sensitive action:
+   *  a stolen session must not get unlimited guesses at the token. */
+  verify(presentedToken: string, ip: string, what: string): VerifyResult {
+    const now = this.#now();
     const state = this.#limiter.check(ip, now);
     if (state.locked) {
       // `lockedUntil` in the limiter already records that this lockout was
@@ -359,7 +375,7 @@ export class WebAuth {
       const after = this.#limiter.recordFailure(ip, now);
       this.#store.addEvent(
         "web-auth",
-        `failed login from ${ip}` + (after.locked ? " — IP now locked out" : ""),
+        `failed ${what} from ${ip}` + (after.locked ? " — IP now locked out" : ""),
         now,
       );
       // A newly triggered lockout is worth waking the operator for: it means
@@ -374,14 +390,7 @@ export class WebAuth {
     }
 
     this.#limiter.reset(ip);
-    const sessionId = randomBytes(32).toString("hex");
-    this.#store.addWebSession(sha256Hex(sessionId), ip, now);
-    this.#store.pruneWebSessions(now - this.#ttlMs);
-    this.#store.addEvent("web-auth", `login from ${ip}`, now);
-    // 21.3's tripwire. Deliberately not awaited into the failure path: a
-    // Telegram outage must not lock the operator out of their own bot.
-    this.#alertQuietly(`web UI: login from ${ip} at ${new Date(now).toISOString()}`);
-    return { ok: true, sessionId, expiresAtMs: now + this.#ttlMs };
+    return { ok: true };
   }
 
   /**

@@ -2546,3 +2546,24 @@ decided to skip the testnet run. This covers `src/trend.ts` only. Sisyphus keeps
 - Runs hourly from cron. Exit 1 on any problem, so an outside watchdog also reports it.
 
 Build order: 91. Trend trader.
+
+## Amendment 2026-12-24c — Control page for the trend trader
+
+The operator wants to control the trend trader from a web page on their server, private
+through Tailscale, with the password asked again for sensitive actions. This covers
+`src/trendWeb.ts` and `web/trend.*`. Sisyphus's own page keeps its behaviour.
+
+- One service stays up and replaces the cron lines of 2026-12-24b: a check every hour at
+  minute 7 and at start-up, a retry 5 minutes after a failed one, the daily message once
+  after the first check that follows 00:07 UTC, and a ping to `WATCHDOG_URL` after each good check.
+- The page uses the same commands, lock and record as `npm run trend`. It has Section 21's
+  sign-in, lockout, CSRF header, security headers and login alert (shared code).
+- Asked again for the password, checked by the server with the same lockout: start (also a
+  changed amount), resume, sell everything, and restarting the count of results.
+  Not asked: check now, pause, recording the hand-run grid and totals.
+- New: pause. No new buy; what it holds keeps its stop-loss and is still sold on CLOSE.
+- Sell everything waits for a running check, says that nothing is stopped yet, and can be
+  cancelled until it has its turn. A sale that could not start is also reported on Telegram.
+- The page never shows, takes or changes an API key. It listens on 127.0.0.1:8790 of the host only.
+
+Build order: 92. Control page for the trend trader.

@@ -36,6 +36,7 @@
     "digest": "npm run build && node --env-file-if-exists=.env dist/weeklyDigest.js",
     "grid-signal": "npm run build && node --env-file-if-exists=.env dist/gridSignal.js",
     "trend": "npm run build --silent && node --env-file-if-exists=env/trend.env dist/trend.js",
+    "trend-page": "npm run build --silent && node --env-file-if-exists=env/trend.env dist/trendWeb.js",
     "tracks": "npm run build --silent && node dist/tracks.js",
     "lint": "eslint .",
     "format": "prettier --write .",

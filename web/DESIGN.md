@@ -1,5 +1,15 @@
 # Sisyphus control panel design
 
+## 2026-12-24 Trend trader page (`trend.html`)
+
+A second page for a second program, on the same tokens and components. The trend
+trader is in one state at a time, so the page opens with that state as a sentence
+("Holding BTC", "Waiting to buy") instead of a price; only a state that needs the
+operator is filled. The one chart is the strategy itself: the price against its
+50-day average, with the stop-loss. The three lines differ by dash as well as colour,
+and the day under the pointer is also written out below. Checked in headless
+Chromium at 1360 and 390 wide, light and dark.
+
 ## 2026-09-17 Section 24 stage 2 — set up like a mature bot
 
 Grid settings gained two buttons. "Use suggested range" fills the range from

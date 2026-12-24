@@ -181,6 +181,7 @@ async function setup(money = 500) {
     x,
     said,
     state: () => saved,
+    pause: (paused: boolean) => void (saved = { ...saved, paused }),
     run: async (hours = 1) => {
       x.now += hours * 3_600_000;
       await load().run();
@@ -491,7 +492,7 @@ test("trend: start refuses an unsafe key, too little money or an open position",
     t.x.key = before;
   }
   await t.run();
-  await assert.rejects(start(t.state()), /sell-all first/);
+  await assert.rejects(start(t.state()), /sell everything first/);
   await assert.rejects(start(null, 100), /still open on Binance/, "even when its record was lost");
 });
 
@@ -529,6 +530,13 @@ test("trend: Ctrl-C cancels a sell-all that is still waiting for its turn", asyn
   const lock = acquireDatabaseLock("trend.json", { cwd });
   const child = spawn(process.execPath, [fileURLToPath(new URL("./trend.js", import.meta.url)), "sell-all"], {
     cwd,
+    env: {
+      ...process.env,
+      BINANCE_API_KEY: "k",
+      BINANCE_API_SECRET: "s",
+      TELEGRAM_BOT_TOKEN: "t",
+      TELEGRAM_CHAT_ID: "c",
+    },
     stdio: ["ignore", "ignore", "pipe"],
   });
   try {
@@ -554,4 +562,25 @@ test("trend: a damaged record is refused, a missing one is null", () => {
     writeFileSync(file, bad);
     assert.throws(() => loadTrend(file), /damaged/, bad);
   }
+});
+
+test("trend: a pause blocks new buys only; what it holds is protected and still sold", async () => {
+  const t = await setup();
+  t.pause(true);
+  await t.run();
+  assert.equal(t.x.placed("BUY").length, 0);
+  assert.match(formatTrend(t.state(), t.x.now), /new buys are paused/);
+  t.pause(false);
+  await t.run();
+  assert.equal(t.x.placed("BUY").length, 1);
+  t.pause(true);
+  t.x.resting()[0]!.status = "CANCELED"; // the stop-loss vanished
+  t.x.btc = { free: t.x.btc.free + t.x.btc.locked, locked: 0 };
+  await t.run();
+  assert.equal(t.x.resting().length, 1, "the stop-loss is put back while paused");
+  t.x.up = false;
+  await t.run(24);
+  assert.equal(t.x.placed("SELL").length, 1);
+  assert.equal(t.state().stopAt, null);
+  assert.equal(t.state().paused, true);
 });

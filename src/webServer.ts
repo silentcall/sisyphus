@@ -22,7 +22,14 @@ import { extname, join, resolve, sep } from "node:path";
 
 import { ledgerEnvironment, type GridStore } from "./state.js";
 import type { DashboardModel } from "./ui.js";
-import { clearedSessionCookie, hasCsrfHeader, sessionCookie, WebAuth, SESSION_TTL_MS } from "./webAuth.js";
+import {
+  clearedSessionCookie,
+  hasCsrfHeader,
+  sessionCookie,
+  WebAuth,
+  SESSION_TTL_MS,
+  type Session,
+} from "./webAuth.js";
 import {
   runControlAction,
   webConfigPayload,
@@ -351,7 +358,18 @@ export function statusPayload(
   };
 }
 
-export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): Promise<WebResponse> {
+export interface GuardDeps {
+  auth: WebAuth;
+  staticDir: string;
+  /** What "/" serves; index.html unless set. */
+  indexPath?: string;
+  secureCookies?: boolean;
+  trustedProxyPeer?: string;
+}
+
+/** What every control server shares: sign-in, static files, the session check and sign-out.
+ *  Returns the finished response, or the session for the caller's own routes. */
+export async function guard(deps: GuardDeps, req: IncomingMessage): Promise<WebResponse | Session> {
   const secure = deps.secureCookies !== false;
   const method = req.method ?? "GET";
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -388,7 +406,7 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
   // ---- static assets (unauthenticated: the login page must be reachable) --
   if (!path.startsWith("/api/")) {
     if (method !== "GET" && method !== "HEAD") return errorResponse(405, "method not allowed");
-    const file = safeStaticPath(deps.staticDir, path);
+    const file = safeStaticPath(deps.staticDir, path === "/" ? (deps.indexPath ?? path) : path);
     if (file === null) return errorResponse(404, "not found");
     try {
       const content = await readFile(file);
@@ -413,6 +431,16 @@ export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): 
     deps.auth.logout(req.headers.cookie);
     return json(200, { ok: true }, { "Set-Cookie": clearedSessionCookie({ secure }) });
   }
+
+  return session;
+}
+
+export async function handleRequest(deps: WebServerDeps, req: IncomingMessage): Promise<WebResponse> {
+  const session = await guard(deps, req);
+  if ("status" in session) return session;
+  const method = req.method ?? "GET";
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const path = url.pathname;
 
   if (path === "/api/status") {
     if (method !== "GET") return errorResponse(405, "method not allowed");
@@ -663,17 +691,31 @@ export interface ServerTimeouts {
 }
 
 export function createControlServer(deps: WebServerDeps, timeouts: ServerTimeouts = {}): Server {
+  return createGuardedServer(
+    (req) => handleRequest(deps, req),
+    (req, e) => {
+      // Details to the log, never to the client (21.3a).
+      deps.log?.(`web: request failed: ${(e as Error).stack ?? String(e)}`);
+      deps.store.addEvent("web", `request error on ${req.url ?? "?"}`, (deps.now ?? Date.now)());
+    },
+    timeouts,
+  );
+}
+
+export function createGuardedServer(
+  handle: (req: IncomingMessage) => Promise<WebResponse>,
+  onError: (req: IncomingMessage, e: unknown) => void,
+  timeouts: ServerTimeouts = {},
+): Server {
   const server = createServer(
     {
       connectionsCheckingInterval: timeouts.checkIntervalMs ?? CONNECTION_CHECK_INTERVAL_MS,
     },
     (req, res) => {
-      handleRequest(deps, req).then(
+      handle(req).then(
         (r) => writeResponse(res, r),
         (e: unknown) => {
-          // Details to the log, never to the client (21.3a).
-          deps.log?.(`web: request failed: ${(e as Error).stack ?? String(e)}`);
-          deps.store.addEvent("web", `request error on ${req.url ?? "?"}`, (deps.now ?? Date.now)());
+          onError(req, e);
           if (!res.headersSent) writeResponse(res, errorResponse(500, "internal error"));
           else res.end();
         },

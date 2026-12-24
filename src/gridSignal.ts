@@ -25,7 +25,7 @@ import {
 import { formatTrend, loadTrend } from "./trendState.js";
 
 const DAY_MS = 86_400_000;
-const AVERAGE_DAYS = 50;
+export const AVERAGE_DAYS = 50;
 /** Today and the two days before it each need a full average. */
 export const DAYS_NEEDED = AVERAGE_DAYS + 2;
 
@@ -74,73 +74,92 @@ export function gridSignal(candles: readonly Candle[], nowMs: number): GridSigna
   };
 }
 
-export function formatGridSignal(
-  s: GridSignal,
+const usd = (n: number): string => Math.round(n).toLocaleString("en-US");
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/** Prices for a new grid: 20% below to 40% above, stop-loss at -25%. */
+export const gridSettings = (price: number): { lower: number; upper: number; stop: number } => ({
+  lower: Math.round(price * 0.8),
+  upper: Math.round(price * 1.4),
+  stop: Math.round(price * 0.75),
+});
+
+export interface Advice {
+  signal: GridSignal;
   /** Null when the record could not be read: then nobody knows what is open. */
-  tracks: Tracks | null,
+  tracks: Tracks | null;
   /** Null when the position check could not run. */
-  checks: Partial<Record<TrackName, PositionCheck>> | null,
-  nowMs: number,
+  checks: Partial<Record<TrackName, PositionCheck>> | null;
+  nowMs: number;
   /** What the trend trader reports, when it runs: then nobody should buy that track by hand. */
-  auto: string | null = null,
-): string {
-  const usd = (n: number): string => Math.round(n).toLocaleString("en-US");
-  const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
-  const gap = (s.close / s.average - 1) * 100;
+  auto: string | null;
+}
+
+/** What to do with one track today. */
+export function advise(name: TrackName, { signal: s, tracks, checks, nowMs, auto }: Advice): string {
   const running = s.signal === "START" || s.signal === "KEEP RUNNING";
   const limit = tracks && lossLimitHit(tracks);
-  const stop = `stop-loss ${usd(s.close * 0.75)}`;
+  const p = gridSettings(s.close);
   const settings =
-    `Settings at a price of ${usd(s.close)}: lower ${usd(s.close * 0.8)}, upper ${usd(s.close * 1.4)}, ` +
-    `10 grids, ${stop}. Recalculate if the price has moved.`;
-  const start: Record<TrackName, string> = {
-    trend: `you may buy BTC with 50% of your money, ${stop}.`,
-    grid: `you may start a grid with 20% of your money. ${settings}`,
-  };
+    `Settings at a price of ${usd(s.close)}: lower ${usd(p.lower)}, upper ${usd(p.upper)}, ` +
+    `10 grids, stop-loss ${usd(p.stop)}. Recalculate if the price has moved.`;
+  if (name === "trend" && auto !== null && !tracks?.trend) {
+    return `automatic, do nothing. It ${auto}.${limit ? " To close it, sell everything on the control page." : ""}`;
+  }
+  if (!tracks) {
+    return running
+      ? "your record could not be read. Check on Binance what you have open before buying."
+      : "do not start. If you have one open, close it.";
+  }
+  const open = tracks[name];
+  const check = checks?.[name];
+  if (!open) {
+    if (limit !== null) return "do not start.";
+    if (!running)
+      return s.firstCloseAbove ? "do not start yet." : "do not start. If you have one open, close it.";
+    if (tracks.waitUntil[name] > nowMs)
+      return `wait until ${isoDay(tracks.waitUntil[name])} after the stop-loss.`;
+    return name === "trend"
+      ? `you may buy BTC with 50% of your money, stop-loss ${usd(p.stop)}.`
+      : `you may start a grid with 20% of your money. ${settings}`;
+  }
+  if (check && check.stoppedAt !== null) {
+    return (
+      `the stop-loss price ${usd(open.stop)} was reached on ${isoDay(check.stoppedAt)}. ` +
+      `Check on Binance that it sold. IF IT DID NOT SELL, CLOSE IT NOW. Then record it: stop ${name}`
+    );
+  }
+  if (limit !== null || !running) return "CLOSE IT and sell the coin.";
+  if (check?.aboveRange) {
+    return `RESET IT. The price has been above ${usd(open.upper!)} for a day: close it and start a new one. ${settings}`;
+  }
+  return "leave it alone.";
+}
 
-  const advice = (name: TrackName): string => {
-    if (name === "trend" && auto !== null && !tracks?.trend) {
-      return `automatic, do nothing. It ${auto}.${limit ? " To close it, run: trend sell-all" : ""}`;
-    }
-    if (!tracks) {
-      return running
-        ? "your record could not be read. Check on Binance what you have open before buying."
-        : "do not start. If you have one open, close it.";
-    }
-    const open = tracks[name];
-    const check = checks?.[name];
-    if (!open) {
-      if (limit !== null) return "do not start.";
-      if (!running)
-        return s.firstCloseAbove ? "do not start yet." : "do not start. If you have one open, close it.";
-      if (tracks.waitUntil[name] > nowMs)
-        return `wait until ${day(tracks.waitUntil[name])} after the stop-loss.`;
-      return start[name];
-    }
-    if (check && check.stoppedAt !== null) {
-      return (
-        `the stop-loss price ${usd(open.stop)} was reached on ${day(check.stoppedAt)}. ` +
-        `Check on Binance that it sold. IF IT DID NOT SELL, CLOSE IT NOW. Then record: stop ${name}`
-      );
-    }
-    if (limit !== null || !running) return "CLOSE IT and sell the coin.";
-    if (check?.aboveRange) {
-      return `RESET IT. The price has been above ${usd(open.upper!)} for a day: close it and start a new one. ${settings}`;
-    }
-    return "leave it alone.";
-  };
+export function formatGridSignal(
+  s: GridSignal,
+  tracks: Tracks | null,
+  checks: Partial<Record<TrackName, PositionCheck>> | null,
+  nowMs: number,
+  auto: string | null = null,
+): string {
+  const gap = (s.close / s.average - 1) * 100;
+  const limit = tracks && lossLimitHit(tracks);
+  const advice = (name: TrackName): string => advise(name, { signal: s, tracks, checks, nowMs, auto });
 
   return [
     `BTC signal: ${s.signal}`,
     `${s.day} close ${usd(s.close)}, ${AVERAGE_DAYS}-day average ${usd(s.average)} (${gap >= 0 ? "+" : ""}${gap.toFixed(1)}%)`,
     ...(s.firstCloseAbove ? ["First close above the average. One more is needed before starting."] : []),
-    ...(limit !== null ? [`LOSS LIMIT REACHED on ${day(limit)}: close both tracks and stop for good.`] : []),
+    ...(limit !== null
+      ? [`LOSS LIMIT REACHED on ${isoDay(limit)}: close both tracks and stop for good.`]
+      : []),
     `Trend: ${advice("trend")}`,
     `Grid: ${advice("grid")}`,
     ...(checks === null
       ? ["POSITION CHECK FAILED: look at your stop-loss and the grid's upper limit yourself today."]
       : []),
-    ...(tracks && valueIsDue(tracks, nowMs) ? ["Your weekly total is due: value AMOUNT"] : []),
+    ...(tracks && valueIsDue(tracks, nowMs) ? ["Your weekly total is due."] : []),
   ].join("\n");
 }
 

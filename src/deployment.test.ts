@@ -109,10 +109,15 @@ test("the trend trader has its own key and state, and never starts with the othe
   const compose = read("compose.yaml");
   const trend = serviceBlock(compose, "trend");
   assert.match(trend, /^ {4}profiles: \[trend\]/m);
-  assert.match(trend, /^ {4}restart: "no"$/m, "an hourly job must not loop on failure");
+  assert.match(trend, /^ {4}restart: unless-stopped/m, "it must come back after a reboot");
+  assert.match(trend, /^ {4}stop_grace_period: 20m/m, "a sale must not be cut off halfway");
   assert.match(trend, /env_file:\n\s*- env\/trend\.env\n(?!\s*- env)/);
   assert.match(trend, /- sisyphus-trend:\/var\/lib\/sisyphus/);
-  assert.doesNotMatch(trend, /ports:/);
+  assert.deepEqual(
+    trend.match(/^ {6}- "[^"]*:\d+"$/gm),
+    ['      - "127.0.0.1:8790:8790"'],
+    "private port only",
+  );
   for (const name of ["live", "canary", "paper", "lab"] as const) {
     assert.doesNotMatch(serviceBlock(compose, name), /^\s*- (?:env\/trend\.env|sisyphus-trend)/m);
   }
