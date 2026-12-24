@@ -2539,7 +2539,8 @@ decided to skip the testnet run. This covers `src/trend.ts` only. Sisyphus keeps
   be unprotected, each step keeps trying for 3 minutes, not until the next hourly run. At -50% of its own money, after `sell-all`,
   or when its BTC is missing: stopped until a new `start`. It never adds to a losing
   position.
-- `sell-all` records the stop before it contacts Binance, so a failure cannot lose it.
+- `sell-all` waits for a busy hourly run, then records the stop before it contacts Binance,
+  so an exchange failure cannot lose it. If it could not record it, it says so.
 - `start` refuses a key that can withdraw, is not tied to an IP address or has any other
   permission on than reading and Spot, known to this code or not. `/api/v3/order/test` checks both orders without placing them.
 - Runs hourly from cron. Exit 1 on any problem, so an outside watchdog also reports it.

@@ -439,6 +439,35 @@ const USAGE = `Usage (REAL money, on your live Binance account):
   sell-all       sell the BTC it bought and stop
   (nothing)      show what it holds`;
 
+/** One command at a time. `sell-all` waits for its turn: an hourly run can be busy for many minutes
+ *  exactly when Binance is in trouble, and a refused sell-all would stop nothing. */
+export async function takeTurn<T>(
+  command: string,
+  acquire: () => T,
+  sleep: (ms: number) => Promise<void>,
+  tell: (text: string) => void,
+): Promise<T> {
+  for (let waited = 0; ; waited += 2) {
+    try {
+      return acquire();
+    } catch (e) {
+      const why = (e as Error).message;
+      const busy = why.includes("already held");
+      if (command !== "sell-all" || !busy || waited >= 3600) {
+        const notStopped = command === "sell-all" ? "NOTHING WAS STOPPED OR SOLD. " : "";
+        const hint = busy ? "another trend command is running; try again in a few minutes" : "cannot start";
+        throw new Error(`${notStopped}${hint} (${why})`, { cause: e });
+      }
+      if (waited === 0) {
+        tell(
+          "An hourly check is still running. Waiting for it to finish. NOTHING IS STOPPED YET: keep this open.",
+        );
+      }
+      await sleep(2000);
+    }
+  }
+}
+
 async function main(args: readonly string[]): Promise<void> {
   const [command, amount] = args;
   if (command === undefined) {
@@ -449,17 +478,8 @@ async function main(args: readonly string[]): Promise<void> {
   const start = command === "start" && /^\d+(\.\d+)?$/.test(amount ?? "") && args.length === 2;
   if (!start && !((command === "run" || command === "sell-all") && args.length === 1)) throw new Error(USAGE);
 
-  let lock;
-  try {
-    lock = acquireDatabaseLock(TREND_FILE);
-  } catch (e) {
-    throw new Error(
-      `another trend command may be running; try again in a few minutes (${(e as Error).message})`,
-      {
-        cause: e,
-      },
-    );
-  }
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const lock = await takeTurn(command, () => acquireDatabaseLock(TREND_FILE), sleep, console.error);
   const keys = loadCredentials({ telegramEnabled: true });
   const rest = new BinanceRest({ useTestnet: false, apiKey: keys.apiKey, apiSecret: keys.apiSecret });
   const alerts = new TelegramAlerts({
@@ -485,6 +505,7 @@ async function main(args: readonly string[]): Promise<void> {
     const said: string[] = [];
     let trend: Trend | null = null;
     let failure: string | null = null;
+    let recorded: TrendState | null = null as TrendState | null;
     try {
       const state = loadTrend();
       if (state === null)
@@ -492,10 +513,13 @@ async function main(args: readonly string[]): Promise<void> {
       trend = new Trend(
         {
           rest,
-          save: saveTrend,
+          save: (s) => {
+            saveTrend(s);
+            recorded = s;
+          },
           say: (t) => said.push(t),
           now: Date.now,
-          sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          sleep,
         },
         state,
       );
@@ -503,7 +527,7 @@ async function main(args: readonly string[]): Promise<void> {
       if (command === "sell-all") said.push("Everything it bought is sold, and it has stopped.");
     } catch (e) {
       failure = `PROBLEM: ${(e as Error).message}`;
-      if (trend && command === "sell-all") {
+      if (command === "sell-all" && recorded?.stopped) {
         failure +=
           "\nIt has stopped and buys no more, but may still hold BTC. The next hourly run tries again to sell it.";
       }

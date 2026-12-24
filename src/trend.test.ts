@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { BinanceApiError, type RequestParams } from "./binanceRest.js";
-import { checkStart, Trend } from "./trend.js";
+import { checkStart, takeTurn, Trend } from "./trend.js";
 import { formatTrend, loadTrend, type TrendState } from "./trendState.js";
 
 const DAY = 86_400_000;
@@ -489,6 +489,35 @@ test("trend: start refuses an unsafe key, too little money or an open position",
   await t.run();
   await assert.rejects(start(t.state()), /sell-all first/);
   await assert.rejects(start(null, 100), /still open on Binance/, "even when its record was lost");
+});
+
+test("trend: sell-all waits for a busy hourly run; other commands and real errors do not", async () => {
+  const turn = async (command: string, busyFor: number, error = "database lock is already held for x") => {
+    let tries = 0;
+    const told: string[] = [];
+    const acquire = () => {
+      if (tries++ < busyFor) throw new Error(error);
+      return "lock";
+    };
+    const got = await takeTurn(
+      command,
+      acquire,
+      async () => {},
+      (t) => told.push(t),
+    ).catch((e: unknown) => (e as Error).message);
+    return { got, tries, told };
+  };
+  const waited = await turn("sell-all", 400);
+  assert.equal(waited.got, "lock");
+  assert.equal(waited.told.length, 1);
+  assert.match(waited.told[0]!, /NOTHING IS STOPPED YET/);
+  assert.match((await turn("sell-all", Infinity)).got, /^NOTHING WAS STOPPED OR SOLD\. another/);
+  const broken = await turn("sell-all", Infinity, "flock utility unavailable");
+  assert.equal(broken.tries, 1);
+  assert.match(broken.got, /^NOTHING WAS STOPPED OR SOLD\. cannot start/);
+  const run = await turn("run", Infinity);
+  assert.equal(run.tries, 1);
+  assert.match(run.got, /^another trend command is running/);
 });
 
 test("trend: a damaged record is refused, a missing one is null", () => {
