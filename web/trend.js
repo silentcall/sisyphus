@@ -452,7 +452,9 @@ $("ask-form").addEventListener("submit", async (e) => {
   await loadHistory();
 });
 
-const clean = (id) => $(id).value.trim().replaceAll(",", "");
+/** "1,200.50" without its commas. Anything else stays as typed, so that the server refuses "20,50". */
+const plainAmount = (text) => (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(text) ? text.replaceAll(",", "") : text);
+const clean = (id) => plainAmount($(id).value.trim());
 
 $("start-form").addEventListener("submit", (e) => {
   e.preventDefault();

@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { writeFileAtomic } from "./config.js";
+import { BinanceHaltError, type BinanceRest } from "./binanceRest.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import {
   advise,
@@ -57,6 +58,7 @@ const CHECK_AT_MS = 7 * MINUTE_MS;
 const RETRY_MS = 5 * MINUTE_MS;
 const MARKET_MAX_AGE_MS = 30_000;
 const DAILY_META = "dailyMessageSent";
+const DAILY_FAILED_META = "dailyFailuresSent";
 
 export const nextCheck = (now: number): number => {
   const at = Math.floor(now / HOUR_MS) * HOUR_MS + CHECK_AT_MS;
@@ -154,6 +156,35 @@ export function chartPoints(candles: readonly Candle[]): ChartPoint[] {
       average: sum / AVERAGE_DAYS,
     };
   });
+}
+
+/** A BinanceRest refuses for good after an IP ban (418), which is right for one run but not for a
+ *  service that stays up. This one sends nothing until the ban is over, then starts afresh. */
+export function outlastBans(make: () => BinanceRest, now: () => number): TrendDeps["rest"] {
+  let rest = make();
+  let until = 0;
+  const blocked = (): Error =>
+    new Error(
+      `Binance has blocked this server's IP address until ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC, ` +
+        "after too many requests. It tries again after that. If you cannot wait, act on Binance yourself",
+    );
+  const call = async (request: (r: BinanceRest) => Promise<unknown>): Promise<unknown> => {
+    if (now() < until) throw blocked();
+    const used = rest;
+    try {
+      return await request(used);
+    } catch (e) {
+      if (!(e instanceof BinanceHaltError)) throw e;
+      until = Math.max(until, used.banEndsAtMs ?? now() + HOUR_MS);
+      if (rest === used) rest = make();
+      throw blocked();
+    }
+  };
+  return {
+    signed: (...a) => call((r) => r.signed(...a)),
+    exchangeInfo: (...a) => call((r) => r.exchangeInfo(...a)),
+    klines: (...a) => call((r) => r.klines(...a)),
+  };
 }
 
 export interface DeskDeps {
@@ -289,7 +320,8 @@ export class Desk {
     this.#nextCheck = Math.min(this.#nextCheck, this.d.now() + RETRY_MS);
   }
 
-  /** Once a day, after the first check that follows the daily close. False when it went wrong. */
+  /** Once a day, after the first check that follows the daily close. False when it went wrong: then
+   *  the next check tries again, and each kind of failure is told once a day. */
   async #dailyMessage(): Promise<boolean> {
     const now = this.d.now();
     const today = new Date(now).toISOString().slice(0, 10);
@@ -302,10 +334,15 @@ export class Desk {
         const s = loadTrend();
         return s ? formatTrend(s, now) : "has not been started yet";
       },
-      send: async (text) => {
+      send: async (text, checked) => {
+        const before = this.d.store.getMeta(DAILY_FAILED_META) ?? "";
+        const kind = `${today} ${text.split(/[(\n]/)[0]}`; // the signal, or CHECK FAILED
+        if (!checked && before.split("\n").includes(kind)) return true;
         const delivered = await this.d.send(text);
         if (delivered) {
-          this.d.store.setMeta(DAILY_META, today);
+          if (checked) this.d.store.setMeta(DAILY_META, today);
+          else
+            this.d.store.setMeta(DAILY_FAILED_META, before.startsWith(today) ? `${before}\n${kind}` : kind);
           this.note("daily", text);
         }
         return delivered;
@@ -593,7 +630,8 @@ async function main(): Promise<void> {
   }
   const token = validateControlToken(process.env["WEB_CONTROL_TOKEN"]?.trim());
   const ping = watchdogPing(process.env["WATCHDOG_URL"]);
-  const { rest, alerts } = connect();
+  const { alerts } = connect();
+  const rest = outlastBans(() => connect().rest, Date.now);
   acquireDatabaseLock("panel.db"); // held until exit: one page per record
   const store = new GridStore("panel.db");
   synchronizeControlToken(store, token);

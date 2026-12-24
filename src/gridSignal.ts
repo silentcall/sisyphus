@@ -169,7 +169,8 @@ export interface GridSignalDeps {
   tracks: () => Tracks;
   /** Null when the trend trader was never started. */
   auto: () => string | null;
-  send: (text: string) => Promise<boolean>;
+  /** `checked` is false when the check, or part of it, failed. */
+  send: (text: string, checked: boolean) => Promise<boolean>;
   nowMs: number;
   log: (message: string) => void;
 }
@@ -208,7 +209,7 @@ export async function runGridSignal(deps: GridSignalDeps): Promise<boolean> {
     text = `BTC signal: CHECK FAILED (${(e as Error).message}). Look at the chart yourself today.`;
   }
   deps.log(text);
-  const delivered = await deps.send(text);
+  const delivered = await deps.send(text, checked);
   if (!delivered) deps.log("not delivered: check TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and the network");
   return checked && delivered;
 }

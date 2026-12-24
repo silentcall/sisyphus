@@ -5,12 +5,14 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 
+import { BinanceRest } from "./binanceRest.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { GridStore } from "./state.js";
 import { loadTracks } from "./tracks.js";
 import { loadTrend, saveTrend, TREND_FILE, type TrendState } from "./trendState.js";
-import { chartPoints, Desk, handlePage, headline, nextCheck, watchdogPing } from "./trendWeb.js";
+import { chartPoints, Desk, handlePage, headline, nextCheck, outlastBans, watchdogPing } from "./trendWeb.js";
 import { WebAuth } from "./webAuth.js";
 import { createGuardedServer } from "./webServer.js";
 
@@ -242,6 +244,91 @@ test("trend page: the daily message goes out once a day, also after a restart", 
   assert.equal(await run(midnight + 8 * 60_000), 1);
   assert.equal(await run(midnight + 9 * 60_000), 0);
   assert.equal(await run(midnight + DAY + 8 * 60_000), 1);
+});
+
+test("trend page: a failed daily check is told once, and the real signal still follows", async () => {
+  reset();
+  const t = desk({ now: Date.UTC(2026, 11, 24, 0, 8), pricesDown: true });
+  const check = async (): Promise<string[]> => {
+    t.d.tick();
+    await until(() => !(t.d.status()["check"] as { running: boolean }).running);
+    t.x.now += 5 * 60_000;
+    return t.told.map((m) => m.split(/[(\n]/)[0]!.trim());
+  };
+  assert.deepEqual(await check(), ["BTC signal: CHECK FAILED"]);
+  assert.equal((await check()).length, 1, "the same failure is not repeated");
+  t.x.pricesDown = false;
+  writeFileSync("tracks.json", "{"); // the signal is known again, the position check is not
+  assert.deepEqual((await check()).slice(1), ["BTC signal: WAIT"]);
+  assert.match(t.told.at(-1)!, /POSITION CHECK FAILED/);
+  assert.equal((await check()).length, 2);
+  reset();
+  assert.equal((await check()).length, 3);
+  assert.doesNotMatch(t.told.at(-1)!, /FAILED/);
+  assert.equal((await check()).length, 3, "a good one ends the day");
+});
+
+test("trend page: after an IP ban it waits as long as Binance says, then works again", async () => {
+  const x = { now: Date.UTC(2026, 11, 24, 3), status: 418, wait: "120" as string | null, calls: 0 };
+  const rest = outlastBans(
+    () =>
+      new BinanceRest({
+        useTestnet: false,
+        apiKey: "k",
+        apiSecret: "s",
+        nowFn: () => x.now,
+        fetchFn: async () => {
+          x.calls++;
+          return new Response("[]", { status: x.status, headers: x.wait ? { "retry-after": x.wait } : {} });
+        },
+      }),
+    () => x.now,
+  );
+  const ask = () => rest.klines("BTCUSDT", "1d", 1);
+  // Two at once: the one refused by the client itself must not lengthen the wait.
+  const both = await Promise.allSettled([ask(), ask()]);
+  for (const r of both)
+    assert.match(String((r as PromiseRejectedResult).reason), /until 2026-12-24 03:02 UTC/);
+  const { calls } = x;
+  x.status = 200;
+  x.now += 119_000;
+  await assert.rejects(rest.signed("GET", "/api/v3/account"), /blocked/);
+  assert.equal(x.calls, calls, "nothing is sent during the ban");
+  x.now += 1_000;
+  assert.deepEqual(await ask(), []);
+  x.status = 418;
+  x.wait = null;
+  await assert.rejects(rest.exchangeInfo("BTCUSDT"), /until 2026-12-24 04:02 UTC/);
+  x.status = 200;
+  x.now += 3_600_000;
+  assert.deepEqual(await rest.signed("GET", "/api/v3/account"), []);
+});
+
+test("trend page: a decimal comma is refused, never read as a larger amount", async () => {
+  const js = readFileSync(join(web, "trend.js"), "utf8");
+  const code = js.match(/const plainAmount = ([^;]+);/)![1]!;
+  const plain = runInNewContext(code) as (s: string) => string;
+  for (const [typed, sent] of [
+    ["1,200.50", "1200.50"],
+    ["1,234,567", "1234567"],
+    ["50", "50"],
+    ["20,50", "20,50"],
+    ["97,5", "97,5"],
+    ["1,2000", "1,2000"],
+    ["1.200,50", "1.200,50"],
+  ] as const) {
+    assert.equal(plain(typed), sent);
+  }
+  reset();
+  const p = await page(desk());
+  const act = (action: string, ...args: string[]) => p.act({ action, args, password: PASSWORD });
+  assert.equal((await act("record", "start", "700")).status, 200);
+  for (const r of [await act("start", "20,50"), await act("record", "take", "97,50", "700")]) {
+    assert.equal(r.status, 400);
+    assert.match(r.error!, /plain amounts/);
+  }
+  assert.equal(loadTracks().log.length, 1);
+  assert.equal(loadTrend(), null);
 });
 
 test("trend page: a hand-run grid and totals are recorded; bad amounts save nothing", async () => {

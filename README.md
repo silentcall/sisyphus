@@ -795,7 +795,8 @@ market orders. The grid track stays in Binance's own bot, run by hand.
 
 The page stays up and does the hourly check and the daily message itself, so no cron
 lines are needed; remove any you had for `trend` or `gridSignal.js`. After a failed
-check it tries again in 5 minutes. On the page you can check now, pause or resume new
+check it tries again in 5 minutes; if Binance blocks the server for too many requests, it
+waits until the block ends. On the page you can check now, pause or resume new
 buys, change the amount, sell everything, record the Binance grid and your weekly total,
 and read the history. Starting, resuming, selling everything and restarting the count of
 your results ask for the password again; 5 wrong ones lock that address out for 15 minutes.

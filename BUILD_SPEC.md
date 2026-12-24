@@ -2561,6 +2561,9 @@ through Tailscale, with the password asked again for sensitive actions. This cov
 - Asked again for the password, checked by the server with the same lockout: start (also a
   changed amount), resume, sell everything, and restarting the count of results.
   Not asked: check now, pause, recording the hand-run grid and totals.
+- After an IP ban (HTTP 418) it sends nothing until the time Binance gives, or for an hour
+  when it gives none, and then goes on by itself. The daily message counts as sent only when
+  its check worked; a failure is told once and the next check tries again.
 - New: pause. No new buy; what it holds keeps its stop-loss and is still sold on CLOSE.
 - Sell everything waits for a running check, says that nothing is stopped yet, and can be
   cancelled until it has its turn. A sale that could not start is also reported on Telegram.
