@@ -798,7 +798,8 @@ docker compose run --rm -T trend sell-all
 - It never spends more than you gave it, and never sells BTC it did not buy.
 - It stops for good at -50% of its own money. With half of your money in it, that is
   a quarter of the total. After any stop, only a new `start` lets it trade again.
-- After a stop-loss it waits 7 days.
+- After a stop-loss it waits 7 days, even if you run `start` again.
+- If `sell-all` fails, it has still stopped, and the next hourly run sells the BTC.
 - Do not run Sisyphus live on the same account: its `flatten` cancels every BTCUSDT
   order, this stop-loss included. Turn off Simple Earn's Auto-Subscribe, which moves
   USDT out of Spot.

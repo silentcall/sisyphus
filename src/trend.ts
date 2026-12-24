@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { TelegramAlerts } from "./alerts.js";
 import { BinanceApiError, BinanceRest, placementRefusal } from "./binanceRest.js";
 import { loadCredentials } from "./config.js";
-import { CREDENTIAL_RESTRICTION_PATH, deriveCredentialRestriction } from "./credentials.js";
+import { CREDENTIAL_RESTRICTION_PATH } from "./credentials.js";
 import { floorToStep, parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { DAYS_NEEDED, gridSignal } from "./gridSignal.js";
@@ -83,10 +83,11 @@ async function openStop(rest: TrendDeps["rest"]): Promise<string | null> {
 }
 
 export class Trend {
+  /** Loaded by #sync, the first thing every command does on Binance. */
+  f!: SymbolFilters;
   constructor(
     readonly d: TrendDeps,
     public s: TrendState,
-    readonly f: SymbolFilters,
   ) {}
 
   #save(patch: Partial<TrendState>): void {
@@ -247,11 +248,14 @@ export class Trend {
       if (this.s.pending === null) await this.#ensureStop().catch(() => {});
       throw e;
     }
+    // A market order can end without selling everything: protect the rest at once.
+    await this.#ensureStop();
     if (this.s.stopAt !== null) throw new Error(`${this.s.coin} BTC is still unsold. Trying again next run.`);
   }
 
   /** Bring the record in line with what happened on Binance since the last run. */
   async #sync(): Promise<void> {
+    this.f = await loadFilters(this.d.rest);
     await this.#settle();
     // Read before the stop-loss is checked: if it then still rests, this total was complete.
     const { all } = (await balances(this.d.rest)).BTC;
@@ -311,7 +315,8 @@ export class Trend {
 
   /** Sell what this program bought and stop. Nothing else in the account is touched. */
   async sellAll(): Promise<void> {
-    this.#save({ stopped: "you ran sell-all" }); // first: whatever fails below, it buys no more
+    // Before any request to Binance: whatever fails below, it buys no more and the next run sells.
+    this.#save({ stopped: "you ran sell-all" });
     await this.#sync();
     if (this.s.stopAt !== null) await this.#sell();
   }
@@ -343,15 +348,14 @@ export async function checkStart(
   if (old && (old.stopAt !== null || old.pending !== null)) {
     throw new Error("it still holds BTC or waits for an order; run sell-all first");
   }
-  const key = deriveCredentialRestriction(await rest.signed("GET", CREDENTIAL_RESTRICTION_PATH), now, "live");
-  if (key.withdrawalsCompliant !== true) throw new Error("turn withdrawals OFF for this API key");
-  if (key.ipRestrictedCompliant !== true)
-    throw new Error("restrict this API key to your server's IP address");
-  if (key.spotOnlyCompliant === false) {
-    throw new Error(
-      "this API key must allow Spot trading and nothing else (no margin, futures or transfers)",
-    );
-  }
+  const key = ((await rest.signed("GET", CREDENTIAL_RESTRICTION_PATH)) ?? {}) as Record<string, unknown>;
+  if (key["enableWithdrawals"] !== false) throw new Error("turn withdrawals OFF for this API key");
+  if (key["ipRestrict"] !== true) throw new Error("restrict this API key to your server's IP address");
+  if (key["enableSpotAndMarginTrading"] !== true) throw new Error("turn Spot trading on for this API key");
+  // Anything else that is on is refused, also a permission this code has never heard of.
+  const allowed = ["ipRestrict", "enableReading", "enableSpotAndMarginTrading"];
+  const extra = Object.keys(key).filter((k) => key[k] === true && !allowed.includes(k));
+  if (extra.length > 0) throw new Error(`turn off ${extra.join(", ")} for this API key`);
   const f = await loadFilters(rest);
   if ((await openStop(rest)) !== null) {
     throw new Error("a stop-loss from this program is still open on Binance: sell that BTC there first");
@@ -385,7 +389,7 @@ export async function checkStart(
     stop: null,
     pending: null,
     boughtDay: "",
-    waitUntil: 0,
+    waitUntil: old?.waitUntil ?? 0, // starting again does not shorten the wait after a stop-loss
     stopped: null,
     warned: "",
   };
@@ -431,7 +435,8 @@ async function main(args: readonly string[]): Promise<void> {
   try {
     if (start) {
       const state = await checkStart(rest, loadTrend(), Number(amount), Date.now());
-      if (!(await send(`all checks passed. From the next run it trades ${amount} USDT of real money.`))) {
+      const ready = `all checks passed. From the next run it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
+      if (!(await send(ready))) {
         throw new Error("the Telegram message did not arrive, so it was not started");
       }
       return saveTrend(state);
@@ -452,12 +457,15 @@ async function main(args: readonly string[]): Promise<void> {
           sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         },
         state,
-        await loadFilters(rest),
       );
       await (command === "run" ? trend.run() : trend.sellAll());
       if (command === "sell-all") said.push("Everything it bought is sold, and it has stopped.");
     } catch (e) {
       failure = `PROBLEM: ${(e as Error).message}`;
+      if (trend && command === "sell-all") {
+        failure +=
+          "\nIt has stopped and buys no more, but may still hold BTC. The next hourly run tries again to sell it.";
+      }
     }
     // The same problem is sent once a day, not every hour.
     const warning = failure && `${new Date().toISOString().slice(0, 10)} ${failure}`;

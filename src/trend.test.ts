@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { BinanceApiError, type RequestParams } from "./binanceRest.js";
-import { checkStart, loadFilters, Trend } from "./trend.js";
+import { checkStart, Trend } from "./trend.js";
 import { formatTrend, loadTrend, type TrendState } from "./trendState.js";
 
 const DAY = 86_400_000;
@@ -45,6 +45,7 @@ class Exchange {
     enableVanillaOptions: false,
     permitsUniversalTransfer: false,
     enableInternalTransfer: false,
+    enableFixApiTrade: false, // a field the shared credential check does not know
   };
   klinesFail = false;
 
@@ -161,7 +162,7 @@ async function setup(money = 500) {
   let saved: TrendState = await checkStart(x, null, money, x.now);
   const said: string[] = [];
   /** A fresh object from the saved record each time, as a new process would be. */
-  const load = async () =>
+  const load = () =>
     new Trend(
       {
         rest: x,
@@ -171,7 +172,6 @@ async function setup(money = 500) {
         sleep: async (ms) => void (x.now += ms),
       },
       structuredClone(saved),
-      await loadFilters(x),
     );
   return {
     x,
@@ -179,9 +179,9 @@ async function setup(money = 500) {
     state: () => saved,
     run: async (hours = 1) => {
       x.now += hours * 3_600_000;
-      await (await load()).run();
+      await load().run();
     },
-    sellAll: async () => (await load()).sellAll(),
+    sellAll: () => load().sellAll(),
   };
 }
 
@@ -257,6 +257,8 @@ test("trend: the stop-loss sells, waits 7 days, and then follows the signal agai
   await t.run();
   assert.equal(t.state().stopAt, null);
   assert.match(t.said.join("\n"), /That was the stop-loss/);
+  const again = await checkStart(t.x, t.state(), 500, t.x.now);
+  assert.equal(again.waitUntil, t.state().waitUntil, "a new start keeps the wait");
   await t.run(24 * 7 - 1);
   assert.equal(t.x.placed("BUY").length, 1);
   await t.run(2);
@@ -307,6 +309,25 @@ test("trend: a refused sale puts the stop-loss back", async () => {
   assert.equal(t.state().stopAt, null);
 });
 
+test("trend: BTC left over from a partial sale gets its stop-loss back at once", async () => {
+  for (const part of [0, 0.002]) {
+    const t = await setup();
+    await t.run();
+    t.x.up = false;
+    const fill = t.x.fill.bind(t.x);
+    t.x.fill = (o, _qty, price) => (part > 0 ? fill(o, part, price) : undefined);
+    await assert.rejects(t.run(), /still unsold/);
+    assert.deepEqual(
+      t.x.resting().map((o) => o.origQty),
+      [part > 0 ? 0.00299 : 0.00499],
+    );
+    t.x.fill = fill;
+    await t.run();
+    assert.equal(t.state().stopAt, null);
+    assert.equal(t.x.resting().length, 0);
+  }
+});
+
 test("trend: a stop-loss that sold part before the cancel is booked, and the rest sold", async () => {
   const t = await setup();
   await t.run();
@@ -331,6 +352,19 @@ test("trend: the loss limit and sell-all sell and end it; missing BTC ends it to
   await t.run(48);
   assert.equal(t.x.placed("BUY").length, 1, "stays stopped");
   assert.match(formatTrend(t.state(), t.x.now), /holds no BTC.*STOPPED: you ran sell-all/);
+
+  // Binance is down when sell-all is run: it still stops, and the next run sells.
+  const w = await setup();
+  await w.run();
+  const { exchangeInfo } = w.x;
+  w.x.exchangeInfo = async () => {
+    throw new BinanceApiError(503, null, "maintenance", "/api/v3/exchangeInfo");
+  };
+  await assert.rejects(w.sellAll(), /maintenance/);
+  assert.equal(w.state().stopped, "you ran sell-all");
+  w.x.exchangeInfo = exchangeInfo;
+  await w.run();
+  assert.equal(w.state().stopAt, null);
 
   const u = await setup();
   await u.run();
@@ -370,7 +404,10 @@ test("trend: start refuses an unsafe key, too little money or an open position",
   for (const [name, value, message] of [
     ["enableWithdrawals", true, /withdrawals OFF/],
     ["ipRestrict", false, /IP address/],
-    ["enableFutures", true, /nothing else/],
+    ["enableFutures", true, /turn off enableFutures/],
+    ["permitsUniversalTransfer", true, /turn off permitsUniversalTransfer/],
+    ["enableSomethingNew", true, /turn off enableSomethingNew/],
+    ["enableSpotAndMarginTrading", false, /Spot trading/],
   ] as const) {
     const before = t.x.key;
     t.x.key = { ...before, [name]: value };
