@@ -2498,3 +2498,24 @@ Sisyphus trades.
 - Missing, late or invalid candles send CHECK FAILED, never a signal.
 
 Build order: 89. Daily signal.
+
+## Amendment 2026-12-24 — Two tracks by hand: position check and results log
+
+Extends 2026-12-23e. Still no Binance key, no orders, no ledger, and nothing in
+Sections 2 and 3 reads it.
+
+- Two tracks follow the same daily signal: trend (50%, buy on START, sell on CLOSE)
+  and grid (20%, Binance's own Spot Grid). 30% stays in USDT.
+- `npm run tracks` records what the operator opened, closed or was stopped out of,
+  in `tracks.json` in the working directory. A price that does not fit the current
+  BTC price is refused.
+- **Position check**, in the daily message: reset the grid after 24 hourly closes in
+  a row above its upper limit, only while the signal is START or KEEP RUNNING; report
+  a stop-loss price that was reached; hold a 7-day wait per track after a stop.
+- **Results log:** the operator enters the total weekly. It is compared with the
+  starting money and with holding BTC. At -35% the message says to close both tracks
+  and stop for good, until a new `start`.
+- If only the position check fails, the signal still goes out with a warning. If the
+  record cannot be read, the message never says to buy.
+
+Build order: 90. Position check and results log.

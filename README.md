@@ -695,13 +695,41 @@ halts argue the regime filter is earning its keep, and a capture ratio of
 `n/a` means the market offered no reversals at your step — a different
 finding from catching none of the ones it did.
 
-## Daily signal for a grid you run by hand
+## Daily signal for the tracks you run by hand
 
 `npm run grid-signal` checks BTCUSDT's daily closes against their 50-day average
-and sends one Telegram message: START, KEEP RUNNING, CLOSE or WAIT, with the
-range and stop-loss to enter. It is for a Spot Grid you run yourself on Binance.
+and sends one Telegram message: START, KEEP RUNNING, CLOSE or WAIT, and what to
+do with each track. You place every trade yourself on Binance:
+
+- **Trend** (50% of the money): buy BTC on START, sell it all on CLOSE.
+- **Grid** (20%): Binance's own Spot Grid, only between START and CLOSE.
+- The other 30% stays in USDT.
+
 It reads public prices, needs only `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`,
 and places no orders. The trading bot does not use it.
+
+Record what you do with `npm run tracks`, using the prices you typed into Binance:
+
+```sh
+npm run tracks -- start 1000                     # your starting money in USDT
+npm run tracks -- open trend 43500               # stop-loss price
+npm run tracks -- open grid 46400 81200 43500    # lower, upper, stop-loss
+npm run tracks -- close grid                     # you closed it
+npm run tracks -- stop grid                      # its stop-loss sold it: 7-day wait
+npm run tracks -- value 950                      # total value, once a week
+npm run tracks                                   # show what is recorded
+```
+
+With Docker, run it in the canary's volume, where the daily signal reads it:
+
+```sh
+docker compose run --rm --no-deps -T --entrypoint node canary /opt/sisyphus/dist/tracks.js open grid 46400 81200 43500
+```
+
+The daily message then also says when to reset the grid (24 hours above its upper
+limit), when a stop-loss price was reached, and when the 7-day wait ends. `value`
+compares your total with just holding BTC and says to stop for good at -35%. After
+adding or taking out money, run `start` again. It only knows what you record.
 
 Schedule it a few minutes after 00:00 UTC, when the daily candle closes. Cron
 uses the server's time zone, so 00:05 UTC is 08:05 in Malaysia:

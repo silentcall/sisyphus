@@ -1,7 +1,8 @@
-// npm run grid-signal — one Telegram message a day for a BTC grid the operator runs
-// BY HAND on Binance (BUILD_SPEC.md Amendment 2026-12-23e). Reads public daily
-// candles and sends text. It holds no Binance key, places no order, touches no
-// ledger, and nothing in the trading bot reads it.
+// npm run grid-signal — one Telegram message a day for the BTC trend and grid
+// tracks the operator runs BY HAND on Binance (BUILD_SPEC.md Amendments
+// 2026-12-23e and 2026-12-24). Reads public candles and tracks.json, and sends
+// text. It holds no Binance key, places no order, touches no ledger, and nothing
+// in the trading bot reads it.
 //
 // Run from OS cron shortly after 00:00 UTC, when the daily candle closes.
 
@@ -11,8 +12,17 @@ import { TelegramAlerts } from "./alerts.js";
 import { BinanceRest } from "./binanceRest.js";
 import { parseKlines } from "./index.js";
 import type { Candle } from "./regime.js";
+import {
+  checkPosition,
+  loadTracks,
+  lossLimitHit,
+  SYMBOL,
+  valueIsDue,
+  type PositionCheck,
+  type TrackName,
+  type Tracks,
+} from "./tracks.js";
 
-const SYMBOL = "BTCUSDT";
 const DAY_MS = 86_400_000;
 const AVERAGE_DAYS = 50;
 /** Today and the two days before it each need a full average. */
@@ -63,36 +73,75 @@ export function gridSignal(candles: readonly Candle[], nowMs: number): GridSigna
   };
 }
 
-export function formatGridSignal(s: GridSignal): string {
+export function formatGridSignal(
+  s: GridSignal,
+  /** Null when the record could not be read: then nobody knows what is open. */
+  tracks: Tracks | null,
+  /** Null when the position check could not run. */
+  checks: Partial<Record<TrackName, PositionCheck>> | null,
+  nowMs: number,
+): string {
   const usd = (n: number): string => Math.round(n).toLocaleString("en-US");
+  const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
   const gap = (s.close / s.average - 1) * 100;
+  const running = s.signal === "START" || s.signal === "KEEP RUNNING";
+  const limit = tracks && lossLimitHit(tracks);
+  const stop = `stop-loss ${usd(s.close * 0.75)}`;
   const settings =
     `Settings at a price of ${usd(s.close)}: lower ${usd(s.close * 0.8)}, upper ${usd(s.close * 1.4)}, ` +
-    `10 grids, stop-loss ${usd(s.close * 0.75)}. Recalculate if the price has moved.`;
-  const cooldown = "Not within 7 days of a stop-loss.";
-  const advice: Record<Signal, string[]> = {
-    START: ["Two closes in a row above the average: you may start a grid.", settings, cooldown],
-    "KEEP RUNNING": [
-      "Leave a running grid alone. If the price has been above its upper limit for a day, close it and start a new one.",
-      `No grid running? You may start one. ${settings} ${cooldown}`,
-    ],
-    CLOSE: ["Closed below the average: close the grid and sell the coin."],
-    WAIT: [
-      s.firstCloseAbove
-        ? "First close above the average. One more is needed before starting."
-        : "Below the average: do not start.",
-      ...(s.firstCloseAbove ? [] : ["If a grid is still running, close it."]),
-    ],
+    `10 grids, ${stop}. Recalculate if the price has moved.`;
+  const start: Record<TrackName, string> = {
+    trend: `you may buy BTC with 50% of your money, ${stop}.`,
+    grid: `you may start a grid with 20% of your money. ${settings}`,
   };
+
+  const advice = (name: TrackName): string => {
+    if (!tracks) {
+      return running
+        ? "your record could not be read. Check on Binance what you have open before buying."
+        : "do not start. If you have one open, close it.";
+    }
+    const open = tracks[name];
+    const check = checks?.[name];
+    if (!open) {
+      if (limit !== null) return "do not start.";
+      if (!running)
+        return s.firstCloseAbove ? "do not start yet." : "do not start. If you have one open, close it.";
+      if (tracks.waitUntil[name] > nowMs)
+        return `wait until ${day(tracks.waitUntil[name])} after the stop-loss.`;
+      return start[name];
+    }
+    if (check && check.stoppedAt !== null) {
+      return (
+        `the stop-loss price ${usd(open.stop)} was reached on ${day(check.stoppedAt)}. ` +
+        `Check on Binance that it sold, then record: stop ${name}`
+      );
+    }
+    if (limit !== null || !running) return "CLOSE IT and sell the coin.";
+    if (check?.aboveRange) {
+      return `RESET IT. The price has been above ${usd(open.upper!)} for a day: close it and start a new one. ${settings}`;
+    }
+    return "leave it alone.";
+  };
+
   return [
-    `BTC grid: ${s.signal}`,
+    `BTC signal: ${s.signal}`,
     `${s.day} close ${usd(s.close)}, ${AVERAGE_DAYS}-day average ${usd(s.average)} (${gap >= 0 ? "+" : ""}${gap.toFixed(1)}%)`,
-    ...advice[s.signal],
+    ...(s.firstCloseAbove ? ["First close above the average. One more is needed before starting."] : []),
+    ...(limit !== null ? [`LOSS LIMIT REACHED on ${day(limit)}: close both tracks and stop for good.`] : []),
+    `Trend: ${advice("trend")}`,
+    `Grid: ${advice("grid")}`,
+    ...(checks === null
+      ? ["POSITION CHECK FAILED: look at your stop-loss and the grid's upper limit yourself today."]
+      : []),
+    ...(tracks && valueIsDue(tracks, nowMs) ? ["Your weekly total is due: value AMOUNT"] : []),
   ].join("\n");
 }
 
 export interface GridSignalDeps {
   klines: () => Promise<unknown>;
+  hourly: () => Promise<unknown>;
+  tracks: () => Tracks;
   send: (text: string) => Promise<boolean>;
   nowMs: number;
   log: (message: string) => void;
@@ -103,10 +152,26 @@ export async function runGridSignal(deps: GridSignalDeps): Promise<boolean> {
   let text: string;
   let checked = true;
   try {
-    text = formatGridSignal(gridSignal(parseKlines(await deps.klines()), deps.nowMs));
+    const signal = gridSignal(parseKlines(await deps.klines()), deps.nowMs);
+    let tracks: Tracks | null = null;
+    let checks: Partial<Record<TrackName, PositionCheck>> | null = {};
+    // The signal still goes out when only the position check fails: a CLOSE must not be lost.
+    try {
+      tracks = deps.tracks();
+      if (tracks.trend || tracks.grid) {
+        const hours = parseKlines(await deps.hourly());
+        if (tracks.trend) checks.trend = checkPosition(tracks.trend, hours, deps.nowMs);
+        if (tracks.grid) checks.grid = checkPosition(tracks.grid, hours, deps.nowMs);
+      }
+    } catch (e) {
+      checked = false;
+      checks = null;
+      deps.log(`position check failed: ${(e as Error).message}`);
+    }
+    text = formatGridSignal(signal, tracks, checks, deps.nowMs);
   } catch (e) {
     checked = false;
-    text = `BTC grid: CHECK FAILED (${(e as Error).message}). Look at the chart yourself today.`;
+    text = `BTC signal: CHECK FAILED (${(e as Error).message}). Look at the chart yourself today.`;
   }
   deps.log(text);
   const delivered = await deps.send(text);
@@ -125,6 +190,8 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   });
   const ok = await runGridSignal({
     klines: () => rest.klines(SYMBOL, "1d", DAYS_NEEDED + 1),
+    hourly: () => rest.klines(SYMBOL, "1h", 1000),
+    tracks: loadTracks,
     send: (text) => alerts.send(text),
     nowMs: Date.now(),
     log: (m) => console.log(m),
