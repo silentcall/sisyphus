@@ -806,7 +806,8 @@ waits until the block ends.
   bot: a coin, a strategy and its own money. You can check now, pause or resume new buys, change the
   amount, and sell one bot or everything.
 - **New bot** shows the coins, and what the strategy did on the chosen one over the last 12 months
-  next to just holding it. "Trend" is the only strategy for now.
+  next to just holding it. A bot is a "Trend" bot, which buys once, or a "Dip buyer" (50 USDT or more),
+  which makes up to five equal buys as the price falls. In tests the dip buyer fell less and earned less.
 - **By hand** records the grid you run on Binance and your weekly total. **History** lists it all.
   Starting, resuming, selling everything and restarting the count of
   your results ask for the password again; 5 wrong ones lock that address out for 15 minutes.

@@ -44,6 +44,9 @@ let latest = null;
 let timer = null;
 /** The coin on the "New bot" page. */
 let chosen = "BTC";
+/** "trend" or "dip": the strategy on that page. */
+let strategy = "trend";
+const kind = (dip) => (dip ? "dip buyer" : "trend bot");
 
 async function api(path, body) {
   let res;
@@ -320,7 +323,13 @@ const facts = (node, rows) =>
     }),
   );
 
-const NAMES = { start: "Start the bot", "sell-all": "Sell and stop", pause: "Pause", resume: "Resume" };
+const NAMES = {
+  start: "Start the bot",
+  "start-dip": "Start the dip buyer",
+  "sell-all": "Sell and stop",
+  pause: "Pause",
+  resume: "Resume",
+};
 
 function renderOutcomes(s) {
   const lines = [];
@@ -358,6 +367,7 @@ function renderOutcomes(s) {
 
 // ---- home ------------------------------------------------------------------
 
+const ruleOf = (c) => (strategy === "dip" ? c.dip : c.rule);
 const buys = (c) => c.signal === "START" || c.signal === "KEEP RUNNING";
 const holds = (t) => t.unreadable || t.holding || t.pending;
 const moved = (n) => `${n < 0 ? "lost" : "earned"} ${money(Math.abs(n))} USDT`;
@@ -455,7 +465,8 @@ function botCard(asset) {
   const box = el("article", "card bot");
   const head = el("div", "bot-head");
   const result = el("p", "bot-result");
-  head.append(el("h4", "bot-name", `${asset} trend bot`), result);
+  const name = el("h4", "bot-name");
+  head.append(name, result);
   const state = el("p");
   const title = el("strong");
   const detail = el("span");
@@ -472,6 +483,7 @@ function botCard(asset) {
   };
   const card = {
     box,
+    name,
     result,
     state,
     title,
@@ -509,6 +521,7 @@ function renderBot(t, s) {
   const b = cards.get(t.asset);
   const job = s.jobs.find((j) => j.asset === t.asset || j.asset === "");
   const alarm = t.headline.tone === "alarm";
+  b.name.textContent = t.unreadable ? `${t.asset} bot` : `${t.asset} ${kind(t.dip)}`;
   b.title.textContent = `${t.headline.title}.`;
   notice(b.detail, t.headline.detail);
   b.state.className = alarm ? "notice notice-alarm" : "bot-state";
@@ -523,6 +536,7 @@ function renderBot(t, s) {
   if (!t.unreadable) {
     rows.push(["You gave it", `${money(t.money)} USDT`]);
     if (t.value !== null) rows.push(["Worth now", `${money(t.value)} USDT`]);
+    if (t.dip && t.holding) rows.push(["Buys made", `${t.dip.buys} of ${t.dip.most}`]);
     if (t.holding) rows.push(["Holds", `${amountOf(t.coin)} ${t.asset}`]);
     const today = t.points.at(-1);
     if (today) rows.push([`${t.asset} price`, priceOf(today.close)]);
@@ -559,7 +573,7 @@ function renderBots(s) {
     ...finished.map((t) => {
       const row = el("li", "history-row finished-row");
       const [text, className] = resultOf(t);
-      row.append(el("strong", "", `${t.asset} trend bot`), el("span", className, text));
+      row.append(el("strong", "", `${t.asset} ${kind(t.dip)}`), el("span", className, text));
       row.append(
         el(
           "p",
@@ -596,7 +610,11 @@ function renderMarket(s) {
     );
   }
   $("market-line").textContent = market.asset === chosen ? parts.join(" ") : "";
-  $("chosen-title").textContent = `Trend bot on ${chosen}`;
+  const dip = strategy === "dip";
+  $("chosen-title").textContent = `${dip ? "Dip buyer" : "Trend bot"} on ${chosen}`;
+  $("strategy-line").textContent = dip
+    ? `Splits your money into ${s.dip.buys} equal buys. The first comes after two days in a row close above the 50-day average, each next one when the price is ${Math.round(s.dip.gap * 100)}% below the last buy. Sells everything when a day closes below the average, or 25% under the first buy. In our tests it fell less than the trend bot, but also earned less.`
+    : "Buys once, after two days in a row close above the 50-day average. Sells when a day closes below it, or 25% under the price it paid.";
   const facts12 = coins.list.find((c) => c.coin === chosen);
   // Right after another coin is chosen, the curve on hand is still the last one's.
   const ready = facts12 !== undefined && market.asset === chosen && coins.curve.length > 1;
@@ -604,12 +622,15 @@ function renderMarket(s) {
   if (!ready) return;
   const became = (r, fall) => `${money(100 * (1 + r))}, deepest fall ${percent(fall)}`;
   facts($("year-facts"), [
-    ["With this bot, after costs", became(facts12.rule, facts12.ruleFall)],
+    [
+      "With this bot, after costs",
+      dip ? became(facts12.dip, facts12.dipFall) : became(facts12.rule, facts12.ruleFall),
+    ],
     [`Just holding ${chosen}`, became(facts12.year, facts12.fall)],
   ]);
   yearChart.draw({
-    key: chosen,
-    points: coins.curve,
+    key: `${chosen} ${strategy}`,
+    points: coins.curve.map((p) => (dip ? { ...p, rule: p.dip } : p)),
     lines: [
       { pick: (p) => 100 * p.hold, className: "chart-benchmark", tag: "holding" },
       { pick: (p) => 100 * p.rule, className: "chart-equity", tag: "this bot", strong: true },
@@ -635,7 +656,8 @@ function renderCoins(s) {
         : "Today's list is not ready yet. You can already choose BTC."
       : `The most traded coins on Binance, after the close of ${dayName(day)}.` +
         (problem === null ? "" : ` A newer list could not be made: ${problem}.`);
-  const key = JSON.stringify([list, ai, chosen]);
+  const key = JSON.stringify([list, ai, chosen, strategy]);
+  $("rule-head").textContent = strategy === "dip" ? "Dip buyer, 12 months" : "Trend bot, 12 months";
   if ($("coins-rows").dataset.key !== key) {
     $("coins-rows").dataset.key = key;
     const focused = document.activeElement?.name === "coin";
@@ -654,7 +676,7 @@ function renderCoins(s) {
         if (ai?.picks.some((p) => p.coin === c.coin)) label.append(el("span", "coin-tag", "AI pick"));
         head.append(label);
         row.append(head, el("td", "", buys(c) ? "buy" : "wait"));
-        row.append(el("td", colour(c.rule), signed(c.rule)), el("td", colour(c.year), signed(c.year)));
+        row.append(el("td", colour(ruleOf(c)), signed(ruleOf(c))), el("td", colour(c.year), signed(c.year)));
         row.append(el("td", "", volumeOf(c.volume)), el("td", "", percent(c.move)));
         return row;
       }),
@@ -690,7 +712,9 @@ function renderStart(s) {
   const trading = Boolean(mine) && !mine.unreadable && mine.stopped === null;
   const used = s.traders.filter((t) => t.asset !== chosen && !t.over).length;
   $("start-label").textContent = trading ? "New amount in USDT" : "Amount in USDT";
-  $("start-go").textContent = trading ? "Change the amount" : `Start the ${chosen} bot`;
+  $("start-go").textContent = trading
+    ? "Change the amount"
+    : `Start the ${chosen} ${kind(strategy === "dip")}`;
   const blocked =
     mine && holds(mine)
       ? `Your ${chosen} bot holds ${chosen}. Sell that first to change its amount.`
@@ -698,13 +722,28 @@ function renderStart(s) {
         ? `${s.maxCoins} bots are running, which is the most. Stop one first.`
         : null;
   $("start-hint").textContent =
-    blocked ?? "Begin with 20 to 50 USDT for each bot. Add more only after one full buy and sell.";
+    blocked ??
+    (strategy === "dip"
+      ? "Begin with 50 USDT, the least a dip buyer needs. Add more only after one full buy and sell."
+      : "Begin with 20 to 50 USDT for each bot. Add more only after one full buy and sell.");
   $("start-go").disabled = blocked !== null || s.jobs.some((j) => j.asset === chosen || j.asset === "");
+}
+
+for (const radio of document.querySelectorAll("input[name=strategy]")) {
+  radio.addEventListener("change", () => {
+    strategy = radio.value;
+    if (latest) render(latest);
+  });
 }
 
 /** Chooses a coin for a new bot; `write` goes on to the amount. */
 function choose(coin, write = false) {
   chosen = coin;
+  const mine = write && latest?.traders.find((t) => t.asset === coin);
+  if (mine) {
+    strategy = mine.dip ? "dip" : "trend";
+    document.querySelector(`input[name=strategy][value=${strategy}]`).checked = true;
+  }
   if (latest) render(latest);
   if (write) $("start-amount").focus();
   void refresh();
@@ -894,18 +933,21 @@ $("start-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const amount = clean("start-amount");
   const coin = chosen;
+  const dip = strategy === "dip";
   ask({
-    title: `Start the ${coin} bot with ${amount} USDT of real money?`,
+    title: `Start the ${coin} ${kind(dip)} with ${amount} USDT of real money?`,
     lines: [
       "It checks your key, your balance and both order types first.",
-      `It buys ${coin} at the next hourly check if ${coin} is above its average, with a stop-loss 25% below the price.`,
+      dip
+        ? `It spends a fifth on ${coin} at the next hourly check if ${coin} is above its average, and up to four more equal parts if the price falls. Its stop-loss is 25% below the first buy.`
+        : `It buys ${coin} at the next hourly check if ${coin} is above its average, with a stop-loss 25% below the price.`,
       `It sells and stops if it loses half of this amount, or if all running bots together are down ${Math.round(latest.maxLoss * 100)}%.`,
       ...(latest.traders.some((t) => t.asset === coin)
         ? ["The card then counts from zero. What this bot earned or lost before stays in your total."]
         : []),
     ],
-    go: `Start the ${coin} bot`,
-    body: { action: "start", coin, args: [amount] },
+    go: `Start the ${coin} ${kind(dip)}`,
+    body: { action: dip ? "start-dip" : "start", coin, args: [amount] },
     then: () => {
       $("start-form").reset();
       location.hash = "#home";

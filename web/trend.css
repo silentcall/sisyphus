@@ -295,6 +295,19 @@ a.button {
   font-weight: 650;
 }
 
+.strategies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.4rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.strategies legend {
+  padding: 0;
+}
+
 /* The amount and its button are one step. */
 .start-form {
   display: grid;

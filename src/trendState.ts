@@ -39,6 +39,9 @@ export interface TrendState {
   waitUntil: number;
   /** The operator paused new buys. What it holds keeps its stop-loss and is still sold on CLOSE. */
   paused?: boolean;
+  /** Only a dip buyer has this: the USDT of one buy, how many it made for what it holds, and the price
+   *  of the last one. */
+  dip?: { part: number; buys: number; last: number };
   /** Why it no longer trades. Only a new `start` clears it. */
   stopped: string | null;
   /** When all bots together last reached their loss limit. A new start keeps it, for the bots that could
@@ -79,6 +82,7 @@ export function loadTrend(asset: string): TrendState | null {
     !(s.pending === null || (typeof s.pending?.id === "string" && amount(s.pending.at))) ||
     !(s.paused === undefined || typeof s.paused === "boolean") ||
     !(s.limitAt === undefined || amount(s.limitAt)) ||
+    !(s.dip === undefined || [s.dip?.part, s.dip?.buys, s.dip?.last].every(amount)) ||
     typeof s.boughtDay !== "string" ||
     typeof s.warned !== "string"
   ) {
@@ -86,6 +90,10 @@ export function loadTrend(asset: string): TrendState | null {
   }
   return { ...s, asset };
 }
+
+/** A dip buyer makes at most this many buys of equal size, each this far below the last one. */
+export const DIP_BUYS = 5;
+export const DIP_GAP = 0.04;
 
 /** Still trades, or still has something to sell. */
 export const isActive = (s: TrendState): boolean =>
@@ -129,6 +137,7 @@ export function formatTrend(s: TrendState, nowMs: number): string {
     s.stopAt === null
       ? `holds no ${s.asset}, ${usd(s.cash)} USDT`
       : `holds ${formatAmount(s.coin)} ${s.asset}, stop-loss ${formatPrice(s.stopAt)}${s.stop === null ? " NOT SET" : ""}`,
+    ...(s.dip && s.stopAt !== null ? [`${s.dip.buys} of ${DIP_BUYS} buys made`] : []),
     ...(s.pending ? ["an order's result is not known yet"] : []),
     ...(s.waitUntil > nowMs
       ? [`no buy before ${new Date(s.waitUntil).toISOString().slice(0, 16).replace("T", " ")} UTC`]

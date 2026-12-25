@@ -194,9 +194,9 @@ class Exchange {
   };
 }
 
-async function setup(money = 500, asset = "BTC") {
+async function setup(money = 500, asset = "BTC", dip = false) {
   const x = new Exchange(asset);
-  let saved: TrendState = await checkStart(x, asset, null, money, 0, x.now);
+  let saved: TrendState = await checkStart(x, asset, null, money, 0, x.now, dip);
   const said: string[] = [];
   /** A fresh object from the saved record each time, as a new process would be. */
   const load = () =>
@@ -226,6 +226,106 @@ async function setup(money = 500, asset = "BTC") {
     },
   };
 }
+
+test("dip buyer: five equal buys at most, each 4% lower, always under one stop-loss for all of it", async () => {
+  const t = await setup(500, "BTC", true);
+  const covered = () => {
+    assert.equal(t.x.resting().length, 1);
+    assert.equal(t.x.resting()[0]!.origQty, Math.floor(t.state().coin * 1e5 + 1e-6) / 1e5);
+    assert.equal(t.state().stopAt, 75_000, "the stop-loss price stays where the first buy put it");
+  };
+  await t.run();
+  covered();
+  for (const [price, buys] of [
+    [97_000, 1],
+    [96_000, 2],
+    [96_000, 2],
+    [120_000, 2],
+    [92_000, 3],
+    [88_000, 4],
+    [84_000, 5],
+    [80_000, 5],
+  ] as const) {
+    t.x.price = price;
+    await t.run();
+    assert.equal(t.x.placed("BUY").length, buys, `at ${price}`);
+    covered();
+  }
+  const spent = t.x.placed("BUY").map((o) => Number(o.trades[0]!.quoteQty));
+  assert.ok(
+    spent.every((q) => q <= 100 && q > 98),
+    "equal parts, never a bigger one",
+  );
+  assert.ok(t.state().cash >= 0 && Math.abs(t.state().cash - (t.x.usdt.free - 500)) < 0.01);
+  t.x.up = false;
+  await t.run();
+  assert.equal(t.state().stopAt, null);
+  assert.equal(t.x.resting().length, 0);
+  assert.equal(t.x.placed("SELL").length, 1, "all of it is sold at once");
+  t.x.up = true;
+  await t.run(24);
+  assert.deepEqual(t.state().dip!.buys, 1, "the next round begins again with one part");
+  assert.ok(t.state().dip!.part < 100);
+});
+
+test("dip buyer: pause, a stop-loss sale and too little money allow no further buy", async () => {
+  await assert.rejects(setup(49, "BTC", true), /at least 50 USDT/);
+  const t = await setup(500, "BTC", true);
+  await t.run();
+  t.x.price = 95_000;
+  t.pause(true);
+  await t.run();
+  assert.equal(t.x.placed("BUY").length, 1);
+  t.pause(false);
+  t.x.price = 74_000;
+  t.x.triggerStop();
+  await t.run();
+  assert.equal(t.x.placed("BUY").length, 1);
+  assert.equal(t.state().stopAt, null);
+  assert.ok(t.state().waitUntil > t.x.now);
+});
+
+test("dip buyer: a stop-loss that could not grow after a buy is replaced at the next run", async () => {
+  for (const answer of ["refused", "lost"] as const) {
+    const t = await setup(500, "BTC", true);
+    await t.run();
+    t.x.price = 95_000;
+    let broken = true;
+    t.x.onPlace = (p) => {
+      if (p["type"] !== "STOP_LOSS" || !broken) return;
+      if (answer === "lost") return "lost";
+      throw refuse(-1013, "Filter failure");
+    };
+    if (answer === "refused") await assert.rejects(t.run(), /NO STOP-LOSS IS SET/);
+    else await t.run();
+    broken = false;
+    await t.run();
+    assert.equal(t.x.placed("BUY").length, 2, "the buy is not repeated");
+    assert.equal(t.x.resting().length, 1);
+    assert.ok(Math.abs(t.x.resting()[0]!.origQty - t.state().coin) < 1.1e-5);
+  }
+});
+
+test("dip buyer: the old stop-loss sells while the second buy is made; the rest is sold too", async () => {
+  const t = await setup(500, "BTC", true);
+  await t.run();
+  t.x.price = 95_000;
+  t.x.onPlace = (p) => {
+    if (p["side"] !== "BUY") return;
+    t.x.onPlace = () => {};
+    const o = t.x.resting()[0]!;
+    t.x.fill(o, o.origQty, 74_900);
+    o.status = "FILLED";
+  };
+  t.x.price = 95_000;
+  await t.run();
+  t.x.price = 74_000;
+  if (t.x.resting().length > 0) t.x.triggerStop();
+  await t.run();
+  assert.equal(t.state().stopAt, null);
+  assert.ok(t.x.btc.free + t.x.btc.locked < 5e-5, "nothing is left without protection");
+  assert.ok(Math.abs(t.state().cash - (t.x.usdt.free - 500)) < 0.01);
+});
 
 test("trend: buys once on the signal, protects it, and sells only its own BTC on CLOSE", async () => {
   const t = await setup();
@@ -1076,3 +1176,37 @@ test("trend: a pause blocks new buys only; what it holds is protected and still 
   assert.equal(t.state().stopAt, null);
   assert.equal(t.state().paused, true);
 });
+
+test("trend: a stopped bot is sold without a signal", async () => {
+  const t = await setup();
+  await t.run();
+  const signed = t.x.signed;
+  t.x.signed = async (method, path, p) => {
+    if (method === "POST" && p?.["type"] === "MARKET") throw refuse(-1013, "Market is closed.");
+    return signed(method, path, p);
+  };
+  await assert.rejects(t.sellAll(), /could not sell/);
+  t.x.signed = signed;
+  t.x.klinesFail = true;
+  await t.run();
+  assert.equal(t.state().stopAt, null);
+});
+
+test("trend: the shared limit works without the price of a stopped coin, and passes over a missed bot", () =>
+  together(async (x, d) => {
+    const bot = { ...idleBot, cash: 0, coin: 0.001, stopAt: 1, stop: null };
+    saveTrend({ ...bot, asset: "BTC", startedAt: 10 });
+    saveTrend({ ...bot, asset: "SOL", startedAt: 5, stopped: "you ran sell-all", limitAt: 7 });
+    saveTrend({ ...bot, asset: "ADA", startedAt: 6, coin: 0.0001 }); // missed at the limit of 7
+    x.of("BTCUSDT").btc.free = 0.001;
+    const klines = d.rest.klines;
+    d.rest.klines = async (symbol, ...a) => {
+      if (symbol === "SOLUSDT") throw new Error("no such coin");
+      return klines(symbol, ...a);
+    };
+    await assert.rejects(checkTotal(d), /no such coin/, "only the count fails");
+    assert.equal(loadTrend("BTC")!.stopped, null, "ADA's old loss does not stop BTC");
+    x.of("BTCUSDT").price = 50_000;
+    await assert.rejects(checkTotal(d), /no such coin/);
+    assert.match(loadTrend("BTC")!.stopped!, /loss limit/);
+  }));

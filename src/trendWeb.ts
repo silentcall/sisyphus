@@ -66,6 +66,9 @@ import {
 } from "./trend.js";
 import {
   activeAssets,
+  DIP_BUYS,
+  DIP_GAP,
+  formatPrice,
   formatTrends,
   isActive,
   isAsset,
@@ -152,7 +155,10 @@ export function headline(
   if (holding) {
     return {
       title: `Holding ${asset}`,
-      detail: "It sells on a daily close below the average, or at the stop-loss.",
+      detail:
+        (trader.dip
+          ? `It has made ${trader.dip.buys} of ${DIP_BUYS} buys${trader.dip.buys < DIP_BUYS ? ` and makes the next one at ${formatPrice(trader.dip.last * (1 - DIP_GAP))}` : ""}. `
+          : "") + "It sells on a daily close below the average, or at the stop-loss.",
       tone: "ok",
     };
   }
@@ -566,7 +572,7 @@ export class Desk {
     const replaced = [...this.#jobs].filter(
       (j) =>
         command === "sell-all" &&
-        (j.command === "start" || j.command === "resume") &&
+        (j.command.startsWith("start") || j.command === "resume") &&
         (asset === EVERYTHING || j.asset === asset) &&
         this.#cancel(j, REPLACED),
     );
@@ -738,6 +744,7 @@ export class Desk {
         stopSet: s.stop !== null,
         pending: s.pending !== null,
         paused: s.paused === true,
+        dip: s.dip ? { buys: s.dip.buys, most: DIP_BUYS } : null,
         stopped: s.stopped,
         waitUntil: s.waitUntil > now ? s.waitUntil : null,
         value: value instanceof Error ? null : value,
@@ -756,6 +763,7 @@ export class Desk {
       total: this.#total(all, prices, now),
       limit: this.#limit(all, prices),
       maxCoins: MAX_COINS,
+      dip: { buys: DIP_BUYS, gap: DIP_GAP },
       maxLoss: TOTAL_LIMIT,
       check: {
         running: this.#checking,
@@ -905,6 +913,7 @@ export async function handlePage(deps: PageDeps, req: IncomingMessage): Promise<
   // Money starts moving, everything is sold, or earlier results are forgotten: the password again.
   const sensitive =
     action === "start" ||
+    action === "start-dip" ||
     action === "resume" ||
     action === "sell-all" ||
     (action === "record" && args[0] === "start");
@@ -925,12 +934,13 @@ export async function handlePage(deps: PageDeps, req: IncomingMessage): Promise<
       return desk.cancel(Number(args[0]))
         ? json(202, { ok: true })
         : errorResponse(409, "It is no longer waiting, so it cannot be cancelled.");
-    case "start": {
+    case "start":
+    case "start-dip": {
       const amount = Number(args[0]);
       if (!/^\d+(\.\d{1,2})?$/.test(args[0] ?? "") || !(amount > 0)) return errorResponse(400, WRONG_AMOUNT);
       if (coin === undefined || !desk.offers(coin))
         return errorResponse(400, "Choose a coin from today's list. Nothing was started.");
-      return accepted(desk.command("start", coin, amount));
+      return accepted(desk.command(action, coin, amount));
     }
     case "sell-all":
       if (coin === undefined) return accepted(desk.sellEverything());

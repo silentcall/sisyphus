@@ -39,6 +39,14 @@ test("coins: the stop-loss sells at its price, or at the open below it, and then
   assert.ok(Math.abs(at(70, 75) - ((75 / 111) * NET * back - 1)) < 1e-9, "a gap sells at the open");
 });
 
+test("coins: a dip buyer buys equal parts, each 4% below the last, and sells them together", () => {
+  const path = [...Array<number>(52).fill(100), 110, 120, 125, 90];
+  // In at 120 on day 53, once more at the last day's gap to 90, where all is sold. The day after it falls to 111, which reaches 115.2 but not 110.592.
+  const closed = path.map((c, i) => (i === 54 ? candle(i, c, 111, 121) : candle(i, c)));
+  const coin = (0.2 / 120 + 0.2 / 115.2 + 0.2 / 90) * (1 - 0.0015);
+  assert.ok(Math.abs(rulePath(closed, 4, 5).at(-1)! - (0.4 + coin * 90 * (1 - 0.0015))) < 1e-9);
+});
+
 test("coins: young coins and stablecoins are no choice; the open day never counts", () => {
   const now = T0 + 500 * DAY + 1000;
   const make = (n: number, swing: number) =>
@@ -58,7 +66,7 @@ test("coins: young coins and stablecoins are no choice; the open day never count
   assert.equal(f.volume, 5e6);
   assert.ok(f.close <= 105 && f.fall > -0.06);
   assert.equal(f.curve.length, 54, "the start and 53 weeks, today included");
-  assert.deepEqual(f.curve[0], { at: T0 + 135 * DAY, rule: 1, hold: 1 });
+  assert.deepEqual(f.curve[0], { at: T0 + 135 * DAY, rule: 1, dip: 1, hold: 1 });
   const last = f.curve.at(-1)!;
   assert.equal(last.at, T0 + 500 * DAY);
   assert.ok(Math.abs(last.hold - 1 - f.year) < 1e-12 && Math.abs(last.rule - 1 - f.rule) < 1e-12);
@@ -107,6 +115,8 @@ const fact: CoinFacts = {
   fall: -0.4,
   rule: 0.2,
   ruleFall: -0.1,
+  dip: 0,
+  dipFall: 0,
   curve: [],
 };
 

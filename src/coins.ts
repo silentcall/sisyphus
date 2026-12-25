@@ -7,7 +7,7 @@ import { AVERAGE_DAYS, DAYS_NEEDED, gridSignal, type Signal } from "./gridSignal
 import { parseKlines } from "./index.js";
 import { askOpenAi, type OpenAiCall } from "./openai.js";
 import type { Candle } from "./regime.js";
-import { isAsset, symbolOf } from "./trendState.js";
+import { DIP_BUYS, DIP_GAP, isAsset, symbolOf } from "./trendState.js";
 
 const DAY_MS = 86_400_000;
 const YEAR = 365;
@@ -41,22 +41,34 @@ export interface CoinFacts {
   fall: number;
   rule: number;
   ruleFall: number;
-  /** What 1 USDT became over those 12 months, once a week: with the rule, and just held. */
-  curve: { at: number; rule: number; hold: number }[];
+  /** The same for a dip buyer. */
+  dip: number;
+  dipFall: number;
+  /** What 1 USDT became over those 12 months, once a week: with the rule, as a dip buyer, and just held. */
+  curve: { at: number; rule: number; dip: number; hold: number }[];
 }
 
 const mean = (x: readonly number[]): number => x.reduce((a, b) => a + b, 0) / x.length;
 
-/** The trader's own rule on past closed days: what 1 USDT was worth after each of them. */
-export function rulePath(closed: readonly Candle[], days = YEAR): number[] {
+/** The trader's own rule on past closed days: what 1 USDT was worth after each of them. The trend bot
+ *  buys once with all of it, a dip buyer in up to DIP_BUYS equal parts. */
+export function rulePath(closed: readonly Candle[], days = YEAR, parts = 1): number[] {
   const path: number[] = [];
-  let [cash, coin, stop, waitUntil] = [1, 0, 0, 0];
+  let [cash, coin, stop, waitUntil, part, buys, last] = [1, 0, 0, 0, 0, 0, 0];
+  const buy = (price: number): void => {
+    coin += (part / price) * (1 - COST);
+    cash -= part;
+    buys++;
+    last = price;
+  };
   const sell = (price: number): void => {
-    cash = coin * price * (1 - COST);
+    cash += coin * price * (1 - COST);
     coin = 0;
   };
   for (let i = closed.length - days; i < closed.length; i++) {
     const c = closed[i]!;
+    while (coin > 0 && buys < parts && c.low <= last * (1 - DIP_GAP))
+      buy(Math.min(c.open, last * (1 - DIP_GAP)));
     if (coin > 0 && c.low <= stop) {
       sell(Math.min(c.open, stop));
       waitUntil = i + STOP_WAIT_DAYS;
@@ -65,8 +77,8 @@ export function rulePath(closed: readonly Candle[], days = YEAR): number[] {
     const running = signal === "START" || signal === "KEEP RUNNING";
     if (coin > 0 && !running) sell(c.close);
     else if (coin === 0 && running && i >= waitUntil) {
-      coin = (cash / c.close) * (1 - COST);
-      cash = 0;
+      [part, buys] = [cash / parts, 0];
+      buy(c.close);
       stop = c.close * STOP_AT;
     }
     path.push(cash + coin * c.close);
@@ -100,8 +112,9 @@ export function coinFacts(
   const s = gridSignal(closed, nowMs);
   const before = closed.at(-1 - YEAR)!;
   const path = rulePath(closed);
+  const dips = rulePath(closed, YEAR, DIP_BUYS);
   const curve = last
-    .map((c, i) => ({ at: c.openTime + DAY_MS, rule: path[i]!, hold: c.close / before.close }))
+    .map((c, i) => ({ at: c.openTime + DAY_MS, rule: path[i]!, dip: dips[i]!, hold: c.close / before.close }))
     .filter((_, i) => (YEAR - 1 - i) % 7 === 0);
   return {
     coin,
@@ -115,7 +128,9 @@ export function coinFacts(
     fall: deepestFall(last.map((c) => c.close)),
     rule: path.at(-1)! - 1,
     ruleFall: deepestFall([1, ...path]),
-    curve: [{ at: before.openTime + DAY_MS, rule: 1, hold: 1 }, ...curve],
+    dip: dips.at(-1)! - 1,
+    dipFall: deepestFall([1, ...dips]),
+    curve: [{ at: before.openTime + DAY_MS, rule: 1, dip: 1, hold: 1 }, ...curve],
   };
 }
 

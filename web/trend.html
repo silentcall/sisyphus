@@ -131,7 +131,7 @@
                 <tr>
                   <th scope="col">Coin</th>
                   <th scope="col">Today</th>
-                  <th scope="col">This bot, 12 months</th>
+                  <th id="rule-head" scope="col"></th>
                   <th scope="col">Price, 12 months</th>
                   <th scope="col">Traded per day</th>
                   <th scope="col">Usual daily move</th>
@@ -144,10 +144,12 @@
 
         <section class="card new-chosen" aria-labelledby="chosen-title">
           <h2 id="chosen-title" class="section-title"></h2>
-          <p class="card-line">
-            Buys after two days in a row close above the 50-day average. Sells when a day closes below it, or
-            25% under the price it paid.
-          </p>
+          <fieldset class="strategies">
+            <legend class="field-label">Strategy</legend>
+            <label class="coin-pick"><input type="radio" name="strategy" value="trend" checked />Trend</label>
+            <label class="coin-pick"><input type="radio" name="strategy" value="dip" />Dip buyer</label>
+          </fieldset>
+          <p id="strategy-line" class="card-line"></p>
           <p id="market-line" class="card-line"></p>
           <div id="year" hidden>
             <h3 class="year-title">What 100 USDT became in the last 12 months</h3>
@@ -164,7 +166,7 @@
           </form>
           <p class="hint">
             Past results do not promise future ones. Coins usually fall together, so more bots protect you
-            less than it seems. A dip buyer and an automatic grid are planned as further strategies.
+            less than it seems.
           </p>
         </section>
 

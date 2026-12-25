@@ -2713,3 +2713,37 @@ New bot, and on phones the pages in a bar at the bottom.
 
 Build order: 96. The limit, the count and the page as above. The dip buyer (97) and the automatic grid
 (98) follow after going back to the operator.
+
+## Amendment 2026-12-25e — The dip buyer
+
+The operator handed over the remaining decisions of this plan on 2026-12-25 ("U owned everything").
+Item 5 of Amendment 2026-12-25c still binds: equal buys, a fixed maximum, an uptrend, a stop-loss.
+
+**The rule.** The bot's money is split into 5 equal parts. The first is spent when the trend bot would buy.
+Each next one is spent when an hourly check finds the price 4% or more below the last buy, one buy per
+check. Everything is sold on a daily close below the average, or by one stop-loss order 25% under the
+**first** buy. There is no profit target. At least 50 USDT, so that no part is too small to protect.
+
+**Why this one.** 37 rules were tested with hourly prices of 8 coins since 2018, after costs, in 12-month
+periods that start every two months. Average / worst tenth of the periods, in percent:
+
+| Rule                            | Periods ending to 2022 | From 2023 |
+| ------------------------------- | ---------------------- | --------- |
+| Trend bot                       | 228 / -49              | 30 / -50  |
+| **5 buys, 4% apart, no target** | 97 / -19               | 8 / -18   |
+| 5 buys, 4% apart, sell at +6%   | 19 / -26               | 2 / -29   |
+| 3 buys, 4% apart, sell at +12%  | 52 / -35               | 6 / -37   |
+
+Selling at a small profit cut the gains and kept the losses. The dip buyer has no edge over the trend bot:
+it risks less because less of its money is used. The page says that it earned less.
+
+**What is new for the money.** After each further buy the stop-loss order must cover more coin. The old
+order stays until the buy is booked, then it is cancelled and one for everything is placed at the same
+price. Any check that finds an order for too little replaces it, so a crash in between is repaired.
+A coin has one bot at a time, whatever its strategy; the shared limit counts both alike.
+
+**From the review of 96, fixed with this:** a stopped bot is sold without waiting for a signal; with a full
+disk the message says that nothing was stopped or sold; a stopped coin without a price, or a bot that an
+earlier limit missed, no longer affects the shared limit of the others.
+
+Build order: 97. The dip buyer. Then: 98. Automatic grid in an uptrend.
