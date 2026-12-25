@@ -320,8 +320,16 @@ dialog.confirm::backdrop {
     grid-column: 1 / span 8;
   }
 
+  .desk-chart {
+    grid-row: 1;
+  }
+
+  .desk-coins {
+    grid-row: 2;
+  }
+
   .desk-trader {
-    grid-column: span 4;
+    grid-column: 9 / span 4;
     grid-row: 1 / span 2;
   }
 
