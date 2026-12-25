@@ -2740,6 +2740,8 @@ it risks less because less of its money is used. The page says that it earned le
 **What is new for the money.** After each further buy the stop-loss order must cover more coin. The old
 order stays until the buy is booked, then it is cancelled and one for everything is placed at the same
 price. Any check that finds an order for too little replaces it, so a crash in between is repaired.
+BNB is refused: Binance takes other bots' fees from it, and a stop-loss for several buys could then be
+refused. When losses leave parts too small for a stop-loss of 5 USDT, the bot stops and says so.
 A coin has one bot at a time, whatever its strategy; the shared limit counts both alike.
 
 **From the review of 96, fixed with this:** a stopped bot is sold without waiting for a signal; with a full

@@ -270,6 +270,7 @@ test("dip buyer: five equal buys at most, each 4% lower, always under one stop-l
 
 test("dip buyer: pause, a stop-loss sale and too little money allow no further buy", async () => {
   await assert.rejects(setup(49, "BTC", true), /at least 50 USDT/);
+  await assert.rejects(setup(500, "BNB", true), /cannot trade BNB/);
   const t = await setup(500, "BTC", true);
   await t.run();
   t.x.price = 95_000;
@@ -1210,3 +1211,23 @@ test("trend: the shared limit works without the price of a stopped coin, and pas
     await assert.rejects(checkTotal(d), /no such coin/);
     assert.match(loadTrend("BTC")!.stopped!, /loss limit/);
   }));
+
+test("dip buyer: it stops when losses leave too little for buys that a stop-loss can protect", async () => {
+  const t = await setup(50, "BTC", true);
+  t.x.price = 100_000;
+  for (let i = 0; i < 8 && t.state().stopped === null; i++) {
+    t.x.up = true;
+    for (const price of [100_000, 95_000, 91_000, 87_000, 83_000]) {
+      t.x.price = price;
+      await t.run(24);
+      assert.ok(t.state().stopped !== null || t.x.resting().length === 1, "never held without a stop-loss");
+    }
+    if (t.x.resting().length === 0) break;
+    t.x.price = 75_000;
+    t.x.triggerStop();
+    await t.run();
+    t.x.now += 8 * DAY;
+  }
+  assert.match(t.state().stopped!, /too little/);
+  assert.equal(t.state().stopAt, null);
+});

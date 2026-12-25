@@ -157,7 +157,7 @@ export function headline(
       title: `Holding ${asset}`,
       detail:
         (trader.dip
-          ? `It has made ${trader.dip.buys} of ${DIP_BUYS} buys${trader.dip.buys < DIP_BUYS ? ` and makes the next one at ${formatPrice(trader.dip.last * (1 - DIP_GAP))}` : ""}. `
+          ? `It has made ${trader.dip.buys} of ${DIP_BUYS} buys${trader.dip.buys < DIP_BUYS && !trader.paused && trader.waitUntil <= now ? ` and makes the next one at ${formatPrice(trader.dip.last * (1 - DIP_GAP))}` : ""}. `
           : "") + "It sells on a daily close below the average, or at the stop-loss.",
       tone: "ok",
     };
@@ -508,7 +508,9 @@ export class Desk {
   }
 
   #coins(): CoinList | null {
-    return JSON.parse(this.d.store.getMeta(COINS_META) ?? "null") as CoinList | null;
+    const list = JSON.parse(this.d.store.getMeta(COINS_META) ?? "null") as CoinList | null;
+    // One from before the dip buyer lacks its numbers: make it anew.
+    return list?.coins.some((c) => (c as Partial<CoinFacts>).dip === undefined) ? null : list;
   }
   #picks(): PastPick[] {
     return JSON.parse(this.d.store.getMeta(PICKS_META) ?? "[]") as PastPick[];

@@ -424,6 +424,10 @@ export class Trend {
     if (now < this.s.waitUntil || this.s.boughtDay === signal.day) return;
     if (!this.s.dip) return this.#buy(this.s.cash, signal.day);
     const part = Number(floorToStep(this.s.cash / DIP_BUYS, "0.01"));
+    if (part * STOP_AT < this.f.minNotional * 1.1) {
+      this.#save({ stopped: `${usd(this.s.cash)} USDT is too little for ${DIP_BUYS} buys with a stop-loss` });
+      return this.d.say(`I have stopped: ${this.s.stopped}. Start again with at least 50 USDT.`);
+    }
     this.#save({ dip: { part, buys: 0, last: price } });
     await this.#buy(part, signal.day);
   }
@@ -479,6 +483,9 @@ export async function checkStart(
   dip = false,
 ): Promise<TrendState> {
   if (!(money >= 20)) throw new Error("the amount must be at least 20 USDT");
+  // Another bot's fee can take a little of the BNB, and then a stop-loss for several buys is refused.
+  if (dip && asset === "BNB")
+    throw new Error("a dip buyer cannot trade BNB, because Binance takes fees from it");
   // Binance takes no order under 5 USDT, and a part must still be worth that at its stop-loss.
   if (dip && money < 50) {
     throw new Error(`a dip buyer needs at least 50 USDT, because it makes up to ${DIP_BUYS} buys`);
