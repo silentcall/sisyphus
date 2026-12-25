@@ -231,13 +231,6 @@ a.button {
   cursor: pointer;
 }
 
-/* The whole row chooses the coin. */
-.coin-pick::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-}
-
 .coin-pick input {
   width: 1.15rem;
   height: 1.15rem;
@@ -261,7 +254,7 @@ a.button {
 }
 
 .coins-table tbody tr {
-  position: relative;
+  cursor: pointer;
 }
 
 .coins-table tbody th,

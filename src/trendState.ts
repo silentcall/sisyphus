@@ -41,6 +41,8 @@ export interface TrendState {
   paused?: boolean;
   /** Why it no longer trades. Only a new `start` clears it. */
   stopped: string | null;
+  /** When all bots together reached their loss limit, if that is why it stopped. */
+  limitAt?: number;
   /** The last warning sent, so an hourly failure is not an hourly message. */
   warned: string;
 }
@@ -75,6 +77,7 @@ export function loadTrend(asset: string): TrendState | null {
     !textOrNull(s.stopped) ||
     !(s.pending === null || (typeof s.pending?.id === "string" && amount(s.pending.at))) ||
     !(s.paused === undefined || typeof s.paused === "boolean") ||
+    !(s.limitAt === undefined || amount(s.limitAt)) ||
     typeof s.boughtDay !== "string" ||
     typeof s.warned !== "string"
   ) {

@@ -2700,8 +2700,11 @@ Amendment 2026-12-25c where they differ.
 - **The count.** `bots.json` keeps one result per bot, by coin and start. A bot that ended keeps its final
   result, and none can count twice after a restart. The count goes on after the limit was reached.
 - If the limit or the count cannot be worked out, Telegram says so once a day.
-- A sale that waits for its turn cancels other waiting commands only when its turn comes, so that a
-  pause is not lost when the sale is cancelled.
+- A sale cancels a waiting start or resume at once, so that neither holds it up. It cancels a waiting
+  pause only when its own turn comes, so that the pause is not lost when the sale is cancelled.
+- **After the limit.** Each bot's record keeps when the limit stopped it. A bot that could not be stopped
+  then, for example because the disk was full, is stopped at the next check. One started since is not.
+- **A new count,** also after `bots.json` was deleted, begins at zero for the bots that are there.
 
 The page is tighter: names and scale beside the chart lines, facts in columns, no second price chart on
 New bot, and on phones the pages in a bar at the bottom.

@@ -407,8 +407,8 @@ export class Trend {
   }
 
   /** Before any request to Binance: whatever fails after this, it buys no more and the next run sells. */
-  stop(why: string): void {
-    this.#save({ stopped: why });
+  stop(why: string, limitAt?: number): void {
+    this.#save({ stopped: why, ...(limitAt === undefined ? {} : { limitAt }) });
   }
 
   /** Sell what this program bought. Nothing else in the account is touched. */
@@ -595,6 +595,7 @@ async function sell(
   assets: readonly string[],
   d: CommandDeps,
   why = "you ran sell-all",
+  limitAt?: number,
 ): Promise<Map<string, string | null>> {
   const sales = assets.map((asset) => {
     const sale = {
@@ -606,7 +607,7 @@ async function sell(
     };
     try {
       Object.assign(sale, open(asset, d));
-      sale.trend!.stop(why);
+      sale.trend!.stop(why, limitAt);
       sale.stopped = true;
     } catch (e) {
       sale.problem = (e as Error).message;
@@ -655,10 +656,16 @@ export async function checkTotal(d: CommandDeps): Promise<string | null> {
     const prices = await pricesOf(d.rest, states);
     const problems: string[] = [];
     // First, and without the count: the limit must also work when bots.json cannot be read or written.
-    if (sharedLimit(states, prices).reached) {
-      const trading = states.filter((s) => s.stopped === null).map((s) => s.asset);
+    const { reached } = sharedLimit(states, prices);
+    // Whatever still runs from before an earlier limit could not be stopped then, and must not go on now
+    // that the others are gone. It keeps that earlier time, so a bot started since then is left alone.
+    const limitAt = reached ? Date.now() : Math.max(0, ...states.map((s) => s.limitAt ?? 0));
+    const over = states
+      .filter((s) => s.stopped === null && (reached || s.startedAt < limitAt))
+      .map((s) => s.asset);
+    if (over.length > 0) {
       const why = `all bots together reached their loss limit of -${TOTAL_LIMIT * 100}%`;
-      problems.push(...[...(await sell(trading, d, why)).values()].filter((p) => p !== null));
+      problems.push(...[...(await sell(over, d, why, limitAt)).values()].filter((p) => p !== null));
     }
     try {
       const now = Date.now();

@@ -382,8 +382,8 @@ test("trend page: a damaged record is an alarm, never 'not started'", async () =
 });
 
 test("trend page: the shared limit stops the bots, and without its count the check fails", async () => {
-  const old = { earned: -10, held: 5, btc: 1, ended: true };
-  const mine = { earned: 0, held: 0, btc: 200_000, ended: false };
+  const old = { earned: -10, held: 5, from: 100, btc: 1, ended: true };
+  const mine = { earned: 0, held: 0, from: 100, btc: 200_000, ended: false };
   const problem = (d: Desk) => (d.status().check as { last: { problem: string | null } }).last.problem;
   // Waiting to buy with 100 of its 100 USDT; an earlier bot lost 10. BTC is at 100,000.
   reset(idle);
@@ -449,11 +449,14 @@ test("trend page: a pause survives a sale that was cancelled, and never follows 
     const waiting = () => (d.status().jobs as { asset: string; id: number }[]).length;
     const lock = acquireDatabaseLock(TREND_FILE);
     assert.equal(d.command("pause", "BTC"), true);
+    assert.equal(d.command("start", "ETH", 50), true);
     assert.equal(d.sellEverything(), true);
     await until(() => waiting() === 2);
+    assert.equal(job(d, "ETH"), null, "a start gives way at once");
     if (cancel) {
       assert.equal(d.cancel(job(d, "")!.id as number), true);
       await until(() => waiting() === 1);
+      assert.match(outcome(d, "")!.problem!, /NOTHING WAS STOPPED OR SOLD\. ETH: start was cancelled too\.$/);
     }
     lock.release();
     await until(() => waiting() === 0);
@@ -569,7 +572,8 @@ test("trend page: coins are checked and reported apart; selling everything leave
   assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 202);
   assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 409, "already on its way");
   assert.equal(job(t.d, "")!.command, "sell-all");
-  assert.equal(job(t.d)!.command, "start", "they wait too, because the sale can still be cancelled");
+  await until(() => job(t.d) === null); // nothing has let go of the lock yet
+  assert.equal(job(t.d, "ETH")!.command, "pause", "a pause waits on: the sale can still be cancelled");
   busy.release();
   await until(() => job(t.d, "") === null && job(t.d) === null && job(t.d, "ETH") === null);
   for (const asset of ["BTC", "ETH", "SOL"]) {

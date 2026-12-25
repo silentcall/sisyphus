@@ -640,6 +640,8 @@ function renderCoins(s) {
     $("coins-rows").replaceChildren(
       ...list.map((c) => {
         const row = el("tr", c.coin === chosen ? "chosen" : "");
+        // The whole row chooses the coin; a click on the label does so by itself.
+        row.addEventListener("click", (e) => e.target.closest("label") ?? row.querySelector("input").click());
         const head = el("th");
         head.scope = "row";
         const label = el("label", "coin-pick");

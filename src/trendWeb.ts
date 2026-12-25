@@ -294,6 +294,8 @@ interface Job {
   /** Waits for a check or another command: nothing is changed, stopped or sold yet. */
   waiting: boolean;
   cancelled: string | null;
+  /** For a sale: the waiting commands it cancelled, in words. */
+  replaced: string[];
 }
 
 /** What the operator recorded, in words. */
@@ -558,6 +560,14 @@ export class Desk {
         ? j.command === "sell-all" && j.asset === asset
         : j.asset === asset || j.asset === EVERYTHING;
     if (this.#stopping || [...this.#jobs].some(clash)) return false;
+    // A start that already waits would go first and hold up the sale. A pause is quick: see #run.
+    const replaced = [...this.#jobs].filter(
+      (j) =>
+        command === "sell-all" &&
+        (j.command === "start" || j.command === "resume") &&
+        (asset === EVERYTHING || j.asset === asset) &&
+        this.#cancel(j, REPLACED),
+    );
     const job: Job = {
       id: ++this.#lastJob,
       command,
@@ -565,6 +575,7 @@ export class Desk {
       at: this.d.now(),
       waiting: true,
       cancelled: null,
+      replaced: replaced.map((j) => `${j.asset}: ${j.command} was cancelled too.`),
     };
     this.#jobs.add(job);
     this.#outcomes.delete(asset);
@@ -587,13 +598,13 @@ export class Desk {
         await this.d.sleep(ms);
         if (job.cancelled === null) return;
         const nothing = command === "sell-all" ? "NOTHING WAS STOPPED OR SOLD." : "Nothing was changed.";
-        throw new Error(`Cancelled (${job.cancelled}). ${nothing}`);
+        throw new Error([`Cancelled (${job.cancelled}). ${nothing}`, ...job.replaced].join(" "));
       },
       () => {
         job.waiting = false;
         if (command !== "sell-all") return;
-        // What still waits must not follow the sale, least of all a start. Not earlier: the sale itself
-        // can be cancelled until now, and then a pause must still happen.
+        // What still waits must not follow the sale. A pause not earlier: the sale itself can be
+        // cancelled until now, and then the pause must still happen.
         for (const j of this.#jobs)
           if (j.command !== "sell-all" && (asset === EVERYTHING || j.asset === asset))
             this.#cancel(j, REPLACED);

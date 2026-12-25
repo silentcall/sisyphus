@@ -25,7 +25,8 @@ export interface TotalPoint {
 interface BotResult {
   earned: number;
   held: number;
-  /** The BTC price when it started. */
+  /** What it had, and the BTC price, when this count first saw it: normally at its start. */
+  from: number;
   btc: number;
   /** It sold everything and stopped: this result is final. */
   ended: boolean;
@@ -65,7 +66,7 @@ export function loadTotal(): Total | null {
     typeof t.bots !== "object" ||
     t.bots === null ||
     !Object.values(t.bots).every(
-      (b) => numbers(b?.earned, b?.held, b?.btc) && b.btc > 0 && typeof b.ended === "boolean",
+      (b) => numbers(b?.earned, b?.held, b?.from, b?.btc) && b.btc > 0 && typeof b.ended === "boolean",
     ) ||
     !Array.isArray(t.log) ||
     !t.log.every((p) => numbers(p?.at, p?.earned, p?.held))
@@ -110,17 +111,19 @@ export function sharedLimit(
 export const inBots = (states: readonly TrendState[], prices: Prices): number =>
   sum(states.filter(isActive).map((s) => worth(s, prices)));
 
-/** Brings the results of these bots up to date. */
+/** Brings the results of these bots up to date. One it has not seen before begins at zero. */
 export function count(t: Total | null, states: readonly TrendState[], prices: Prices, nowMs: number): Total {
   const bots = { ...t?.bots };
   for (const s of states) {
     const old = bots[idOf(s)];
     if (old?.ended) continue;
     const now = priceOf(prices, "BTC");
-    const btc = old?.btc ?? now;
+    const has = worth(s, prices);
+    const { from, btc } = old ?? { from: has, btc: now };
     bots[idOf(s)] = {
-      earned: worth(s, prices) - s.money,
-      held: s.money * (now / btc - 1),
+      earned: has - from,
+      held: from * (now / btc - 1),
+      from,
       btc,
       ended: !isActive(s),
     };

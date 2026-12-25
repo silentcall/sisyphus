@@ -754,6 +754,12 @@ test("trend: every bot counts once in the total, next to its own money in BTC", 
   near(pointOf(t, 5).earned, -20);
   near(pointOf(count(t, [sold], at(150), 6), 6).earned, -20);
   near(pointOf(count(t, [again], at(150), 6), 6).earned, -20);
+  // The file was deleted: a new count begins at zero for the bots that are there, running or not.
+  let fresh = count(null, [sold, bot("BTC", 3, 80, 60)], at(150), 7);
+  assert.deepEqual(pointOf(fresh, 7), { at: 7, earned: 0, held: 0 });
+  fresh = count(fresh, [sold, bot("BTC", 3, 80, 54)], at(135), 8);
+  near(pointOf(fresh, 8).earned, -6);
+  near(pointOf(fresh, 8).held, -6);
 });
 
 test("trend: the shared limit looks only at the bots that run now", () => {
@@ -782,7 +788,7 @@ test("trend: the total keeps every check for three days and one a day before tha
   const hour = 3_600_000;
   let t: Total = { since: 0, bots: {}, log: [] };
   for (let h = 0; h <= 10 * 24; h++) {
-    t = withPoint({ ...t, bots: { x: { earned: h, held: 0, btc: 1, ended: true } } }, h * hour);
+    t = withPoint({ ...t, bots: { x: { earned: h, held: 0, from: 0, btc: 1, ended: true } } }, h * hour);
   }
   assert.deepEqual(
     t.log.slice(0, 9).map((p) => p.at / hour),
@@ -933,6 +939,33 @@ test("trend: at the shared loss limit every bot sells and stops, also when the t
     assert.equal(x.log.length, orders, "it does not sell what has already stopped again");
     await assert.rejects(runCommand("start", "SOL", 50, d), /bots\.json is damaged/);
     assert.match(loadTrend("SOL")!.stopped!, /all bots together/, "nothing was started");
+  });
+});
+
+test("trend: a bot that could not be stopped at the shared limit is stopped at the next check", async () => {
+  await together(async (x, d) => {
+    for (const c of ["BTC", "ETH", "SOL"]) {
+      x.of(c);
+      await runCommand("start", c, 100, d);
+      await runCommand("run", c, 0, d);
+      x.of(c).price *= c === "SOL" ? 0.8 : 0.45;
+      saveTrend({ ...loadTrend(c)!, stop: null });
+    }
+    const sol = loadTrend("SOL")!;
+    assert.equal(await checkTotal(d), null);
+    const { limitAt } = loadTrend("BTC")!;
+    assert.ok(limitAt! >= sol.startedAt);
+    // As if the stop of SOL could not be saved, and so its coin was not sold.
+    saveTrend({ ...sol, startedAt: limitAt! - 1 });
+    x.of("SOL").btc = { free: sol.coin, locked: 0 };
+    saveTrend({ ...sol, asset: "ADA", startedAt: limitAt! + 1, coin: 0, stopAt: null, cash: 100 });
+    x.log.length = 0;
+    assert.equal(await checkTotal(d), null);
+    assert.match(loadTrend("SOL")!.stopped!, /all bots together/);
+    assert.equal(loadTrend("SOL")!.limitAt, limitAt);
+    assert.equal(loadTrend("ADA")!.stopped, null, "started after the limit");
+    assert.equal(await checkTotal(d), null);
+    assert.equal(loadTrend("ADA")!.stopped, null);
   });
 });
 
