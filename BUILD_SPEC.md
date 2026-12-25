@@ -2746,4 +2746,20 @@ A coin has one bot at a time, whatever its strategy; the shared limit counts bot
 disk the message says that nothing was stopped or sold; a stopped coin without a price, or a bot that an
 earlier limit missed, no longer affects the shared limit of the others.
 
-Build order: 97. The dip buyer. Then: 98. Automatic grid in an uptrend.
+Build order: 97. The dip buyer.
+
+## Amendment 2026-12-25f — No automatic grid
+
+Step 98 is not built. 12 automatic grids that run only in an uptrend were tested in the same way as the dip buyer
+(levels 1, 2 or 3% apart, 5 or 10 on each side, with and without following the price up). Average /
+worst tenth of the 12-month periods, in percent:
+
+| Rule                                           | Periods ending to 2022 | From 2023 |
+| ---------------------------------------------- | ---------------------- | --------- |
+| Trend bot with half the money                  | 114 / -24              | 15 / -25  |
+| Highest average to 2022: 5 a side, 3%, follows | 46 / -35               | 5 / -33   |
+| Highest average since: 10 a side, 3%, follows  | 35 / -26               | 7 / -29   |
+
+A smaller trend bot earned more at about the same risk. A grid would also need many resting orders at once,
+the largest risk of a mistake with real money of anything here. The hand-run grid in Binance stays as it
+is. This is opened again only if the operator asks, or with new evidence.
