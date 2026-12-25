@@ -25,8 +25,9 @@ export interface TotalPoint {
 interface BotResult {
   earned: number;
   held: number;
-  /** What it had, and the BTC price, when this count first saw it: normally at its start. */
-  from: number;
+  /** What it had, and the BTC price, when this count first saw it: normally at its start. Without `from`,
+   *  in files from before it was kept, that is the money it was given. */
+  from?: number;
   btc: number;
   /** It sold everything and stopped: this result is final. */
   ended: boolean;
@@ -61,12 +62,14 @@ export function loadTotal(): Total | null {
     throw bad;
   }
   const numbers = (...n: unknown[]): boolean => n.every(Number.isFinite);
+  // The first format kept no result per bot: a new count begins.
+  if (t?.bots === undefined && numbers((t as { own?: unknown } | null)?.own)) return null;
   if (
     !numbers(t?.since) ||
     typeof t.bots !== "object" ||
     t.bots === null ||
     !Object.values(t.bots).every(
-      (b) => numbers(b?.earned, b?.held, b?.from, b?.btc) && b.btc > 0 && typeof b.ended === "boolean",
+      (b) => numbers(b?.earned, b?.held, b?.from ?? 0, b?.btc) && b.btc > 0 && typeof b.ended === "boolean",
     ) ||
     !Array.isArray(t.log) ||
     !t.log.every((p) => numbers(p?.at, p?.earned, p?.held))
@@ -95,16 +98,16 @@ export const worth = (s: TrendState, prices: Prices): number =>
     : 0);
 
 /** The limit of the bots that run now, in USDT, and how much they are down together (negative: up). Bots
- *  that have ended do not count, so a new start is never punished for an old loss. */
+ *  that have stopped do not count, sold or not, so a new start is never punished for an old loss. */
 export function sharedLimit(
   states: readonly TrendState[],
   prices: Prices,
 ): { limit: number; down: number; reached: boolean } {
-  const active = states.filter(isActive);
-  const limit = TOTAL_LIMIT * sum(active.map((s) => s.money));
-  const down = sum(active.map((s) => s.money - worth(s, prices)));
+  const running = states.filter((s) => s.stopped === null);
+  const limit = TOTAL_LIMIT * sum(running.map((s) => s.money));
+  const down = sum(running.map((s) => s.money - worth(s, prices)));
   // An order whose result is unknown may have sold at a better price. Its own check reports it.
-  return { limit, down, reached: limit > 0 && down >= limit && !active.some((s) => s.pending) };
+  return { limit, down, reached: limit > 0 && down >= limit && !running.some((s) => s.pending) };
 }
 
 /** What the bots that run now are worth. */
@@ -119,7 +122,8 @@ export function count(t: Total | null, states: readonly TrendState[], prices: Pr
     if (old?.ended) continue;
     const now = priceOf(prices, "BTC");
     const has = worth(s, prices);
-    const { from, btc } = old ?? { from: has, btc: now };
+    const from = old ? (old.from ?? s.money) : has;
+    const btc = old?.btc ?? now;
     bots[idOf(s)] = {
       earned: has - from,
       held: from * (now / btc - 1),

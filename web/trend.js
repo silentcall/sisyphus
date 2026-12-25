@@ -420,7 +420,9 @@ function renderTotal(s) {
   show($("limit-meter"), limit !== null && limit.at !== null);
   show($("limit-note"), limit !== null);
   if (limit === null) {
-    $("limit-line").textContent = "No bot is running, so none of your money is at risk here.";
+    $("limit-line").textContent = s.traders.some((t) => !t.over)
+      ? "No bot is running. What a stopped one still holds is sold at the next check."
+      : "No bot is running, so none of your money is at risk here.";
   } else {
     const known = limit.at !== null;
     const used = known ? Math.min(1, Math.max(0, limit.down / limit.at)) : 0;

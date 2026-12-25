@@ -339,6 +339,7 @@ export class Desk {
   #scanProblem: string | null = null;
   #told = new Map<string, string>();
   #stopping = false;
+  #limitReached = { at: 0 };
 
   constructor(readonly d: DeskDeps) {}
 
@@ -368,6 +369,7 @@ export class Desk {
       tell: () => {},
       sleep,
       gotTurn,
+      limit: this.#limitReached,
     };
   }
 
@@ -598,7 +600,7 @@ export class Desk {
         await this.d.sleep(ms);
         if (job.cancelled === null) return;
         const nothing = command === "sell-all" ? "NOTHING WAS STOPPED OR SOLD." : "Nothing was changed.";
-        throw new Error([`Cancelled (${job.cancelled}). ${nothing}`, ...job.replaced].join(" "));
+        throw new Error(`Cancelled (${job.cancelled}). ${nothing}`);
       },
       () => {
         job.waiting = false;
@@ -618,7 +620,7 @@ export class Desk {
           : new Map([[asset, await runCommand(command, asset, amount, deps)]]);
       if (results.size === 0) results.set(EVERYTHING, null); // nothing was held
     } catch (e) {
-      const problem = message(e);
+      const problem = [message(e), ...(job.waiting ? job.replaced : [])].join(" ");
       results = new Map([[asset, problem]]);
       this.note("page", `${asset || "everything"}: ${command}: ${problem}`);
       if (job.cancelled === REPLACED) return; // the sale's own result is the one to show

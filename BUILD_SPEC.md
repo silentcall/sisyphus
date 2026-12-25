@@ -2702,8 +2702,10 @@ Amendment 2026-12-25c where they differ.
 - If the limit or the count cannot be worked out, Telegram says so once a day.
 - A sale cancels a waiting start or resume at once, so that neither holds it up. It cancels a waiting
   pause only when its own turn comes, so that the pause is not lost when the sale is cancelled.
-- **After the limit.** Each bot's record keeps when the limit stopped it. A bot that could not be stopped
-  then, for example because the disk was full, is stopped at the next check. One started since is not.
+- **After the limit.** The bots' records, and the page's own memory, keep when it was last reached. A bot
+  from before that time that still runs, for example because the disk was full, is stopped at the start of
+  its own next check: before it can buy, and whatever is wrong with another coin. A bot started since is
+  left alone.
 - **A new count,** also after `bots.json` was deleted, begins at zero for the bots that are there.
 
 The page is tighter: names and scale beside the chart lines, facts in columns, no second price chart on

@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -424,7 +424,7 @@ test("trend page: the shared limit stops the bots, and without its count the che
   assert.match(loadTrend()!.stopped!, /all bots together reached their loss limit of -40%/);
   assert.ok(told.some((t) => t.includes("all bots together")));
 
-  reset(idle);
+  reset({ ...idle, startedAt: Date.now() + 1 }); // later than that limit
   writeFileSync("bots.json", "{");
   await check();
   assert.match(problem(d)!, /bots\.json is damaged/);
@@ -438,6 +438,8 @@ test("trend page: the shared limit stops the bots, and without its count the che
   assert.deepEqual(d.status().limit, { at: 40, down: 0 }, "the limit does not need the count");
   writeFileSync("trend-ETH.json", "{");
   assert.deepEqual(d.status().limit, { at: null, down: null }, "unknown is not zero");
+  reset({ ...holding, stopped: "you ran sell-all" });
+  assert.equal(d.status().limit, null, "it does not run, although it still holds BTC");
   reset();
   assert.equal(d.status().limit, null);
 });
@@ -465,6 +467,23 @@ test("trend page: a pause survives a sale that was cancelled, and never follows 
   const kept = await both(true);
   assert.deepEqual([kept.paused, kept.stopped], [true, null]);
   assert.equal((await both(false)).stopped, "you ran sell-all");
+  reset();
+});
+
+test("trend page: a sale that never gets its turn says which start it cancelled", async () => {
+  reset(idle);
+  const { d, told } = desk();
+  const lock = acquireDatabaseLock(TREND_FILE);
+  assert.equal(d.command("start", "ETH", 50), true);
+  assert.equal(d.sellEverything(), true);
+  await until(() => job(d, "ETH") === null);
+  rmSync(lock.lockPath);
+  mkdirSync(lock.lockPath); // now the lock cannot be opened at all
+  await until(() => job(d, "") === null);
+  lock.release();
+  rmSync(lock.lockPath, { recursive: true });
+  assert.match(outcome(d, "")!.problem!, /^NOTHING WAS STOPPED OR SOLD.*ETH: start was cancelled too\.$/);
+  assert.match(told.at(-1)!, /^Sell everything: NOTHING.*ETH: start was cancelled too\.$/);
   reset();
 });
 

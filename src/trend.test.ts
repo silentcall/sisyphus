@@ -782,6 +782,7 @@ test("trend: the shared limit looks only at the bots that run now", () => {
   // Nobody knows what this order sold for. The bot's own check reports it.
   const pending = { ...stop, stop: null, pending: { id: "trend-sell-1", at: 1 } };
   assert.equal(down([pending], at(100, 50)).reached, false);
+  assert.equal(down([ended(stop), bot("BTC", 1, 20, 20)], at(100, 50)).down, 0, "stopped, not sold yet");
 });
 
 test("trend: the total keeps every check for three days and one a day before that", () => {
@@ -942,30 +943,75 @@ test("trend: at the shared loss limit every bot sells and stops, also when the t
   });
 });
 
-test("trend: a bot that could not be stopped at the shared limit is stopped at the next check", async () => {
+test("trend: a bot that could not be stopped at the shared limit is stopped first at its next check", async () => {
   await together(async (x, d) => {
-    for (const c of ["BTC", "ETH", "SOL"]) {
+    d.limit = { at: 0 };
+    for (const c of ["BTC", "SOL", "ETH"]) {
       x.of(c);
       await runCommand("start", c, 100, d);
-      await runCommand("run", c, 0, d);
-      x.of(c).price *= c === "SOL" ? 0.8 : 0.45;
+      if (c !== "ETH") await runCommand("run", c, 0, d);
+    }
+    for (const c of ["BTC", "SOL"]) {
+      x.of(c).price *= 0.35;
       saveTrend({ ...loadTrend(c)!, stop: null });
     }
-    const sol = loadTrend("SOL")!;
+    const [sol, eth] = [loadTrend("SOL")!, loadTrend("ETH")!];
     assert.equal(await checkTotal(d), null);
     const { limitAt } = loadTrend("BTC")!;
-    assert.ok(limitAt! >= sol.startedAt);
-    // As if the stop of SOL could not be saved, and so its coin was not sold.
-    saveTrend({ ...sol, startedAt: limitAt! - 1 });
+    assert.equal(d.limit.at, limitAt);
+
+    // As if the stops of SOL and ETH could not be saved. BTC starts again before the next check, a record
+    // is damaged and ETH has a signal to buy.
+    saveTrend(sol);
+    saveTrend(eth);
     x.of("SOL").btc = { free: sol.coin, locked: 0 };
-    saveTrend({ ...sol, asset: "ADA", startedAt: limitAt! + 1, coin: 0, stopAt: null, cash: 100 });
+    delete d.limit;
+    assert.equal(await runCommand("start", "BTC", 50, d), null);
+    assert.ok(loadTrend("BTC")!.startedAt > limitAt!);
+    writeFileSync("trend-ADA.json", "{");
     x.log.length = 0;
+    assert.equal(await runCommand("run", "ETH", 0, d), null);
+    assert.deepEqual(
+      x.log.filter((l) => l.startsWith("POST")),
+      [],
+      "no last buy",
+    );
+    const maintenance = x.of("SOL").exchangeInfo;
+    x.of("SOL").exchangeInfo = async () => {
+      throw new Error("maintenance");
+    };
+    assert.match((await runCommand("run", "SOL", 0, d))!, /maintenance/);
+    for (const c of ["ETH", "SOL"]) {
+      assert.match(loadTrend(c)!.stopped!, /all bots together/);
+      assert.equal(loadTrend(c)!.limitAt, limitAt);
+    }
+    // SOL is down 65 and not sold yet. That is no reason to stop the new BTC bot.
+    rmSync("trend-ADA.json");
     assert.equal(await checkTotal(d), null);
-    assert.match(loadTrend("SOL")!.stopped!, /all bots together/);
-    assert.equal(loadTrend("SOL")!.limitAt, limitAt);
-    assert.equal(loadTrend("ADA")!.stopped, null, "started after the limit");
-    assert.equal(await checkTotal(d), null);
-    assert.equal(loadTrend("ADA")!.stopped, null);
+    assert.equal(await runCommand("run", "BTC", 0, d), null);
+    assert.equal(loadTrend("BTC")!.stopped, null);
+    x.of("SOL").exchangeInfo = maintenance;
+    assert.equal(await runCommand("run", "SOL", 0, d), null);
+    assert.equal(loadTrend("SOL")!.stopAt, null);
+
+    // The disk was full and no record has the time: the page still knows it.
+    saveTrend({ ...eth, asset: "ADA" });
+    for (const c of ["BTC", "ETH", "SOL"]) rmSync(c === "BTC" ? "trend.json" : `trend-${c}.json`);
+    x.of("ADA");
+    await runCommand("run", "ADA", 0, { ...d, limit: { at: limitAt! } });
+    assert.match(loadTrend("ADA")!.stopped!, /all bots together/);
+  });
+});
+
+test("trend: a result file of an earlier version is read", async () => {
+  await together(async () => {
+    const id = "BTC-3";
+    const old = { earned: -20, held: 0, btc: 100, ended: false };
+    writeFileSync("bots.json", JSON.stringify({ since: 1, bots: { [id]: old }, log: [] }));
+    const t = count(loadTotal(), [bot("BTC", 3, 80, 50)], at(150), 4);
+    assert.deepEqual([t.since, t.bots[id]!.earned, t.bots[id]!.held], [1, -30, 40]);
+    writeFileSync("bots.json", '{"since":1,"own":100,"btc":100,"past":0,"limitAt":null,"log":[]}');
+    assert.equal(loadTotal(), null, "the first one had no result per bot");
   });
 });
 

@@ -493,6 +493,7 @@ export async function checkStart(
     boughtDay: "",
     waitUntil: old?.waitUntil ?? 0, // starting again does not shorten the wait after a stop-loss
     stopped: null,
+    ...(old?.limitAt === undefined ? {} : { limitAt: old.limitAt }),
     warned: "",
   };
 }
@@ -554,7 +555,24 @@ export interface CommandDeps {
   sleep: (ms: number) => Promise<void>;
   /** Called when it has its turn. From here on it must not be cut off halfway. */
   gotTurn: () => void | Promise<void>;
+  /** When the shared limit was last reached, for when the disk is full and no record can keep it. */
+  limit?: { at: number };
 }
+
+const LIMIT_REACHED = `all bots together reached their loss limit of -${TOTAL_LIMIT * 100}%`;
+
+/** When the shared limit was last reached, or 0. A damaged record is left to its own check. */
+const lastLimit = (d: CommandDeps): number =>
+  Math.max(
+    d.limit?.at ?? 0,
+    ...trendAssets().map((asset) => {
+      try {
+        return loadTrend(asset)?.limitAt ?? 0;
+      } catch {
+        return 0;
+      }
+    }),
+  );
 
 /** Loads one coin's trader; what it says is kept until the end of the command. */
 function open(asset: string, d: CommandDeps): { trend: Trend; said: string[] } {
@@ -656,16 +674,12 @@ export async function checkTotal(d: CommandDeps): Promise<string | null> {
     const prices = await pricesOf(d.rest, states);
     const problems: string[] = [];
     // First, and without the count: the limit must also work when bots.json cannot be read or written.
-    const { reached } = sharedLimit(states, prices);
-    // Whatever still runs from before an earlier limit could not be stopped then, and must not go on now
-    // that the others are gone. It keeps that earlier time, so a bot started since then is left alone.
-    const limitAt = reached ? Date.now() : Math.max(0, ...states.map((s) => s.limitAt ?? 0));
-    const over = states
-      .filter((s) => s.stopped === null && (reached || s.startedAt < limitAt))
-      .map((s) => s.asset);
-    if (over.length > 0) {
-      const why = `all bots together reached their loss limit of -${TOTAL_LIMIT * 100}%`;
-      problems.push(...[...(await sell(over, d, why, limitAt)).values()].filter((p) => p !== null));
+    if (sharedLimit(states, prices).reached) {
+      const limitAt = Date.now();
+      if (d.limit) d.limit.at = limitAt;
+      const running = states.filter((s) => s.stopped === null).map((s) => s.asset);
+      const results = await sell(running, d, LIMIT_REACHED, limitAt);
+      problems.push(...[...results.values()].filter((p) => p !== null));
     }
     try {
       const now = Date.now();
@@ -700,7 +714,9 @@ export async function runCommand(
       }
       const reserved = others.reduce((n, o) => n + (o.stopped === null ? o.cash : 0), 0);
       const old = before.find((s) => s.asset === asset) ?? null;
-      const state = await checkStart(d.rest, asset, old, amount, reserved, Date.now());
+      // Always later than the last limit, also when the server's clock was set back.
+      const startedAt = Math.max(Date.now(), lastLimit(d) + 1);
+      const state = await checkStart(d.rest, asset, old, amount, reserved, startedAt);
       // The old record of this coin is counted once more, because the new one replaces it.
       const total = count(loadTotal(), [...before, state], await pricesOf(d.rest, before), Date.now());
       const ready = `all checks passed. From the next hourly check it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
@@ -725,7 +741,14 @@ export async function runCommand(
     let problem: string | null = null;
     try {
       opened = open(asset, d);
-      await opened.trend.run();
+      const { trend, said } = opened;
+      const limitAt = lastLimit(d);
+      if (trend.s.stopped === null && trend.s.startedAt <= limitAt) {
+        // It could not be stopped when the limit was reached. Now, before it can buy again.
+        trend.stop(LIMIT_REACHED, limitAt);
+        said.push(`It has stopped: ${LIMIT_REACHED}.`);
+      }
+      await trend.run();
     } catch (e) {
       problem = (e as Error).message;
     }

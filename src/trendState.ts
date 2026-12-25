@@ -41,7 +41,8 @@ export interface TrendState {
   paused?: boolean;
   /** Why it no longer trades. Only a new `start` clears it. */
   stopped: string | null;
-  /** When all bots together reached their loss limit, if that is why it stopped. */
+  /** When all bots together last reached their loss limit. A new start keeps it, for the bots that could
+   *  not be stopped then. */
   limitAt?: number;
   /** The last warning sent, so an hourly failure is not an hourly message. */
   warned: string;
