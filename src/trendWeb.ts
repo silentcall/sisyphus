@@ -1,6 +1,6 @@
-// The control page for the trend trader (BUILD_SPEC.md Amendment 2026-12-24c). One service that
-// stays up: it runs the hourly check and the daily message, and serves the page that starts,
-// pauses and sells. It uses the same commands, lock and record as `npm run trend`.
+// The control page for the trend trader (BUILD_SPEC.md Amendments 2026-12-24c and 2026-12-25). One
+// service that stays up: it runs the hourly check and the daily message, prepares the list of coins,
+// and serves the page that starts, pauses and sells. It uses the same commands, lock and record as `npm run trend`.
 //
 // Private by design: it listens on the server only, and Tailscale Serve is the way in.
 
@@ -10,6 +10,16 @@ import { pathToFileURL } from "node:url";
 
 import { writeFileAtomic } from "./config.js";
 import { BinanceHaltError, type BinanceRest } from "./binanceRest.js";
+import {
+  analyse,
+  followUp,
+  scanCoins,
+  score,
+  SCORE_DAYS,
+  type Analysis,
+  type CoinFacts,
+  type PastPick,
+} from "./coins.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import {
   advise,
@@ -32,8 +42,16 @@ import {
   TRACKS_FILE,
   type Tracks,
 } from "./tracks.js";
-import { connect, runCommand, type Command, type TrendDeps } from "./trend.js";
-import { formatTrend, loadTrend, type TrendState } from "./trendState.js";
+import { connect, MAX_COINS, runCommand, type Command, type CommandDeps, type TrendDeps } from "./trend.js";
+import {
+  formatTrends,
+  isActive,
+  isAsset,
+  loadTrend,
+  symbolOf,
+  trendAssets,
+  type TrendState,
+} from "./trendState.js";
 import { hasCsrfHeader, synchronizeControlToken, validateControlToken, WebAuth } from "./webAuth.js";
 import {
   createGuardedServer,
@@ -54,11 +72,14 @@ const CHART_DAYS = 90;
 const PORT = 8790;
 /** The hourly check runs at this minute, well after the daily candle has closed. */
 const CHECK_AT_MS = 7 * MINUTE_MS;
-/** After a failure, BTC may be unprotected or unsold: do not wait for the next hour. */
+/** After a failure, a coin may be unprotected or unsold: do not wait for the next hour. */
 const RETRY_MS = 5 * MINUTE_MS;
 const MARKET_MAX_AGE_MS = 30_000;
 const DAILY_META = "dailyMessageSent";
 const DAILY_FAILED_META = "dailyFailuresSent";
+const COINS_META = "coins";
+const PICKS_META = "aiPicks";
+const AI_TRIES_PER_DAY = 3;
 
 export const nextCheck = (now: number): number => {
   const at = Math.floor(now / HOUR_MS) * HOUR_MS + CHECK_AT_MS;
@@ -71,9 +92,9 @@ export interface Headline {
   tone: "ok" | "quiet" | "warn" | "alarm";
 }
 
-/** The one line the page opens with: the most urgent thing that is true. */
+/** The state of one coin in a line: the most urgent thing that is true. */
 export function headline(
-  trader: TrendState | null | Error,
+  trader: TrendState | Error,
   signal: GridSignal | null,
   problem: string | null,
   now: number,
@@ -83,22 +104,20 @@ export function headline(
     return { title: "Check Binance yourself", detail: trader.message, tone: "alarm" };
   if (selling)
     return { title: "Selling", detail: "Leave it to finish. The result appears here.", tone: "warn" };
-  const holding = trader !== null && trader.stopAt !== null;
+  const { asset } = trader;
+  const holding = trader.stopAt !== null;
   if (holding && trader.stop === null) {
     return {
-      title: "Your BTC has no stop-loss",
+      title: `Your ${asset} has no stop-loss`,
       detail: "The next check tries to set it. Look on Binance if this stays here.",
       tone: "alarm",
     };
   }
   if (problem !== null) return { title: "The last check failed", detail: problem, tone: "alarm" };
-  if (trader === null) {
-    return { title: "Not started", detail: "Give it an amount of USDT to trade.", tone: "quiet" };
-  }
   if (trader.stopped !== null) {
     return holding
       ? {
-          title: "Stopped, but still holding BTC",
+          title: `Stopped, but still holding ${asset}`,
           detail: "The next check tries again to sell it.",
           tone: "alarm",
         }
@@ -110,7 +129,7 @@ export function headline(
   }
   if (holding) {
     return {
-      title: "Holding BTC",
+      title: `Holding ${asset}`,
       detail: `It sells when a day closes below the ${AVERAGE_DAYS}-day average, or at the stop-loss.`,
       tone: "ok",
     };
@@ -118,7 +137,7 @@ export function headline(
   if (trader.paused) {
     return {
       title: "New buys are paused",
-      detail: "It holds no BTC and buys nothing until you resume.",
+      detail: `It holds no ${asset} and buys nothing until you resume.`,
       tone: "warn",
     };
   }
@@ -132,12 +151,42 @@ export function headline(
   if (signal?.signal === "START" || signal?.signal === "KEEP RUNNING") {
     return trader.boughtDay === signal.day
       ? { title: "Waiting to buy", detail: "It buys at most once per signal day.", tone: "quiet" }
-      : { title: "Buying at the next check", detail: "BTC is above its average.", tone: "ok" };
+      : { title: "Buying at the next check", detail: `${asset} is above its average.`, tone: "ok" };
   }
   return {
     title: "Waiting to buy",
     detail: `It buys after two days in a row close above the ${AVERAGE_DAYS}-day average.`,
     tone: "quiet",
+  };
+}
+
+export interface TraderHead extends Headline {
+  asset: string;
+  /** Stopped and empty: old news while another coin still trades. */
+  over: boolean;
+}
+
+/** The one line the page opens with. `problem` belongs to no single coin. */
+export function overview(heads: readonly TraderHead[], problem: string | null): Headline {
+  const now = heads.some((h) => !h.over) ? heads.filter((h) => !h.over) : heads;
+  const urgent = now.find((h) => h.tone === "alarm") ?? now.find((h) => h.tone === "warn");
+  if (urgent?.tone !== "alarm" && problem !== null)
+    return { title: "The last check failed", detail: problem, tone: "alarm" };
+  if (now.length === 0)
+    return { title: "Not started", detail: "Choose a coin and an amount of USDT to trade.", tone: "quiet" };
+  if (now.length > 1 && now.every((h) => h.over)) {
+    const detail = `${now.map((h) => h.asset).join(", ")}: nothing is bought until you start them again.`;
+    return { title: "Everything is stopped", detail, tone: "warn" };
+  }
+  const one = now.length === 1 ? now[0] : urgent;
+  if (one) {
+    const named = now.length === 1 || one.title.includes(one.asset);
+    return { title: named ? one.title : `${one.asset}: ${one.title}`, detail: one.detail, tone: one.tone };
+  }
+  return {
+    title: `Trading ${now.length} coins`,
+    detail: now.map((h) => `${h.asset}: ${h.title}.`).join("\n"),
+    tone: now.some((h) => h.tone === "ok") ? "ok" : "quiet",
   };
 }
 
@@ -160,7 +209,7 @@ export function chartPoints(candles: readonly Candle[]): ChartPoint[] {
 
 /** A BinanceRest refuses for good after an IP ban (418), which is right for one run but not for a
  *  service that stays up. This one sends nothing until the ban is over, then starts afresh. */
-export function outlastBans(make: () => BinanceRest, now: () => number): TrendDeps["rest"] {
+export function outlastBans(make: () => BinanceRest, now: () => number): DeskDeps["rest"] {
   let rest = make();
   let until = 0;
   const blocked = (): Error =>
@@ -184,17 +233,29 @@ export function outlastBans(make: () => BinanceRest, now: () => number): TrendDe
     signed: (...a) => call((r) => r.signed(...a)),
     exchangeInfo: (...a) => call((r) => r.exchangeInfo(...a)),
     klines: (...a) => call((r) => r.klines(...a)),
+    publicGet: (...a) => call((r) => r.publicGet(...a)),
   };
 }
 
 export interface DeskDeps {
-  rest: TrendDeps["rest"];
+  rest: TrendDeps["rest"] & Pick<BinanceRest, "publicGet">;
   store: GridStore;
   send: (text: string) => Promise<boolean>;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   /** Tells the outside watchdog that the check went well; null when there is none. */
   ping: (() => Promise<void>) | null;
+  /** The AI's view of the coins; null without a key. */
+  analyse: ((coins: readonly CoinFacts[]) => Promise<Analysis>) | null;
+}
+
+/** The list of one day, kept in the store so that a restart neither loses it nor pays for it again. */
+interface CoinList {
+  day: string;
+  coins: CoinFacts[];
+  ai: Analysis | null;
+  aiTries: number;
+  aiProblem: string | null;
 }
 
 export type UserCommand = Exclude<Command, "run">;
@@ -220,19 +281,32 @@ const recorded = ([what, a, b, c, d]: readonly string[]): string => {
 
 const message = (e: unknown): string => (e as Error).message;
 
-/** Everything the page can do and show. Never two orders at once: every command takes the same lock. */
+const read = <T>(load: () => T): T | Error => {
+  try {
+    return load();
+  } catch (e) {
+    return e as Error;
+  }
+};
+
+/** Everything the page can do and show. Never two orders at once for a coin: its commands share a lock. */
 export class Desk {
-  #job: Job | null = null;
-  #jobWork: Promise<void> = Promise.resolve();
-  #outcome: { command: UserCommand; at: number; problem: string | null } | null = null;
+  #jobs = new Map<string, Job>();
+  #jobWork = new Set<Promise<void>>();
+  #outcomes = new Map<string, { command: UserCommand; at: number; problem: string | null }>();
   #checking = false;
   #checkWork: Promise<void> = Promise.resolve();
   #nextCheck = 0; // the first tick checks at once
-  #lastCheck: { at: number; problem: string | null } | null = null;
-  #market: { at: number; candles: Candle[]; hours: Candle[] } | null = null;
+  /** Problems by coin; "" is for what belongs to no coin. */
+  #lastCheck: { at: number; problems: Map<string, string> } | null = null;
+  #markets = new Map<string, { at: number; candles: Candle[] }>();
+  #hours: Candle[] = [];
   #marketError: string | null = null;
   #refreshing = false;
-  #told = "";
+  #scanning = false;
+  #nextScan = 0;
+  #scanProblem: string | null = null;
+  #told = new Map<string, string>();
   #stopping = false;
 
   constructor(readonly d: DeskDeps) {}
@@ -245,16 +319,16 @@ export class Desk {
     }
   }
 
-  #commandDeps(sleep: (ms: number) => Promise<void>, gotTurn: () => void): Parameters<typeof runCommand>[2] {
+  #commandDeps(asset: string, sleep: CommandDeps["sleep"], gotTurn: () => void): CommandDeps {
     return {
       rest: this.d.rest,
       send: async (text) => {
         // A failed check comes back every 5 minutes: the same words go out once a day.
         const told = `${Math.floor(this.d.now() / DAY_MS)} ${text}`;
-        if (told === this.#told) return true;
-        this.note("trader", text);
-        const delivered = await this.d.send(`Trend trader: ${text}`);
-        if (delivered) this.#told = told;
+        if (told === this.#told.get(asset)) return true;
+        this.note("trader", `${asset}: ${text}`);
+        const delivered = await this.d.send(`Trend trader ${asset}: ${text}`);
+        if (delivered) this.#told.set(asset, told);
         return delivered;
       },
       log: () => {},
@@ -266,7 +340,8 @@ export class Desk {
 
   /** Called twice a minute. */
   tick(): void {
-    if (this.d.now() >= this.#nextCheck && !(this.#job && !this.#job.waiting)) this.check();
+    if (this.d.now() >= this.#nextCheck) this.check();
+    if (this.d.now() >= this.#nextScan) this.scan();
   }
 
   /** The hourly check. False when one is already running. */
@@ -280,40 +355,100 @@ export class Desk {
   async #check(): Promise<void> {
     this.#nextCheck = nextCheck(this.d.now());
     await this.refresh();
-    let started = true;
-    try {
-      started = loadTrend() !== null;
-    } catch {
-      // Damaged: the command itself reports it.
-    }
-    let problem: string | null = null;
-    if (started) {
+    const problems = new Map<string, string>();
+    let skipped = false;
+    // One after another, so that a fee paid in BNB is never taken from BNB just bought and not yet protected.
+    for (const asset of trendAssets()) {
+      if (this.#stopping) return;
       let turn = false;
+      let problem: string | null;
       try {
         problem = await runCommand(
           "run",
+          asset,
           0,
-          this.#commandDeps(this.d.sleep, () => void (turn = true)),
+          this.#commandDeps(asset, this.d.sleep, () => void (turn = true)),
         );
       } catch (e) {
-        if (!turn && message(e).includes("already held")) {
-          this.#nextCheck = this.d.now() + MINUTE_MS;
-          return;
-        }
         problem = message(e);
+        if (!turn && problem.includes("already held")) {
+          skipped = true; // a command from the page or the terminal has its turn
+          problem = this.#lastCheck?.problems.get(asset) ?? null;
+        }
       }
+      if (problem !== null) problems.set(asset, problem);
+      else if (this.#outcomes.get(asset)?.problem) this.#outcomes.delete(asset); // repaired
     }
     try {
-      if (!(await this.#dailyMessage())) problem ??= "the daily message was not sent, or its check failed";
+      if (!(await this.#dailyMessage()))
+        problems.set("", "the daily message was not sent, or its check failed");
     } catch (e) {
-      problem ??= message(e);
+      problems.set("", message(e));
     }
-    this.#lastCheck = { at: this.d.now(), problem };
-    if (problem !== null) this.#retrySoon();
-    else if (this.#outcome?.problem) this.#outcome = null; // whatever failed before is repaired
+    this.#lastCheck = { at: this.d.now(), problems };
+    if (problems.size > 0) this.#retrySoon();
+    else if (skipped) this.#nextCheck = this.d.now() + MINUTE_MS;
     // No ping on a problem: then the outside watchdog speaks up too.
-    if (problem === null)
-      await this.d.ping?.().catch((e: unknown) => this.note("page", `watchdog: ${message(e)}`));
+    else await this.d.ping?.().catch((e: unknown) => this.note("page", `watchdog: ${message(e)}`));
+  }
+
+  /** Prepares today's list of coins, when it is due. It never touches a trader or its checks. */
+  scan(): void {
+    const now = this.d.now();
+    const list = this.#coins();
+    const day = new Date(Math.floor(now / DAY_MS) * DAY_MS - DAY_MS).toISOString().slice(0, 10);
+    const listed = list?.day === day;
+    const askAi =
+      this.d.analyse !== null && !(listed && (list.ai !== null || list.aiTries >= AI_TRIES_PER_DAY));
+    if (this.#scanning || this.#stopping || now % DAY_MS < CHECK_AT_MS || (listed && !askAi)) return;
+    this.#scanning = true;
+    this.#nextScan = now + HOUR_MS;
+    this.#scan(listed ? list : null, day, now)
+      .then(
+        () => (this.#scanProblem = null),
+        (e: unknown) => {
+          this.#scanProblem = message(e);
+          this.#nextScan = this.d.now() + RETRY_MS;
+        },
+      )
+      .finally(() => (this.#scanning = false));
+  }
+
+  async #scan(list: CoinList | null, day: string, now: number): Promise<void> {
+    const save = (l: CoinList): void => this.d.store.setMeta(COINS_META, JSON.stringify(l));
+    if (list === null) {
+      list = { day, coins: await scanCoins(this.d.rest, now), ai: null, aiTries: 0, aiProblem: null };
+      save(list);
+      this.#savePicks(await followUp(this.d.rest, this.#picks(), now));
+    }
+    if (this.d.analyse === null) return;
+    // Counted before the call: a crash or a restart cannot ask, and pay, without end.
+    list = { ...list, aiTries: list.aiTries + 1 };
+    save(list);
+    try {
+      const ai = await this.d.analyse(list.coins);
+      save({ ...list, ai, aiProblem: null });
+      this.#savePicks([...this.#picks(), ...ai.picks.map((p) => ({ day, coin: p.coin }))]);
+      this.note("ai", `Picks for ${day}: ${ai.picks.map((p) => p.coin).join(", ") || "none"}. ${ai.summary}`);
+    } catch (e) {
+      save({ ...list, aiProblem: message(e) });
+    }
+  }
+
+  #coins(): CoinList | null {
+    return JSON.parse(this.d.store.getMeta(COINS_META) ?? "null") as CoinList | null;
+  }
+  #picks(): PastPick[] {
+    return JSON.parse(this.d.store.getMeta(PICKS_META) ?? "[]") as PastPick[];
+  }
+  #savePicks(picks: readonly PastPick[]): void {
+    this.d.store.setMeta(PICKS_META, JSON.stringify(picks.slice(-730)));
+  }
+
+  /** What the page may start: BTC, today's list, and coins that already have a record. */
+  offers(asset: string): boolean {
+    const listed = this.#coins()?.coins.some((c) => c.coin === asset) ?? false;
+    return asset === "BTC" || listed || trendAssets().includes(asset);
   }
 
   #retrySoon(): void {
@@ -330,10 +465,7 @@ export class Desk {
       klines: () => this.d.rest.klines(SYMBOL, "1d", DAYS_NEEDED + 1),
       hourly: () => this.d.rest.klines(SYMBOL, "1h", 1000),
       tracks: loadTracks,
-      auto: () => {
-        const s = loadTrend();
-        return s ? formatTrend(s, now) : "has not been started yet";
-      },
+      auto: () => formatTrends(now) ?? "has not been started yet",
       send: async (text, checked) => {
         const before = this.d.store.getMeta(DAILY_FAILED_META) ?? "";
         const kind = `${today} ${text.split(/[(\n]/)[0]}`; // the signal, or CHECK FAILED
@@ -352,23 +484,40 @@ export class Desk {
     });
   }
 
-  /** A command from the page. False while another one is not finished. */
-  command(command: UserCommand, amount = 0): boolean {
-    if (this.#job || this.#stopping) return false;
+  /** A command from the page. False while another one for this coin is not finished. */
+  command(command: UserCommand, asset: string, amount = 0): boolean {
+    // One start at a time: each counts the coins and the USDT that are already in use.
+    const starting = command === "start" && [...this.#jobs.values()].some((j) => j.command === "start");
+    if (this.#jobs.has(asset) || starting || this.#stopping) return false;
     const job: Job = { command, at: this.d.now(), waiting: true, cancelled: null };
-    this.#job = job;
-    this.#outcome = null;
-    this.#jobWork = this.#run(job, amount).finally(() => (this.#job = null));
+    this.#jobs.set(asset, job);
+    this.#outcomes.delete(asset);
+    const work = this.#run(job, asset, amount).finally(() => {
+      this.#jobs.delete(asset);
+      this.#jobWork.delete(work);
+    });
+    this.#jobWork.add(work);
     return true;
   }
 
-  async #run(job: Job, amount: number): Promise<void> {
+  /** Every coin that still trades or holds something. False when nothing could be begun. */
+  sellEverything(): boolean {
+    const active = trendAssets().filter((a) => {
+      const s = read(() => loadTrend(a));
+      return s instanceof Error || (s !== null && isActive(s));
+    });
+    return active.map((a) => this.command("sell-all", a)).some(Boolean);
+  }
+
+  async #run(job: Job, asset: string, amount: number): Promise<void> {
     let problem: string | null;
     try {
       problem = await runCommand(
         job.command,
+        asset,
         amount,
         this.#commandDeps(
+          asset,
           async (ms) => {
             await this.d.sleep(ms);
             if (job.cancelled !== null)
@@ -379,22 +528,23 @@ export class Desk {
       );
     } catch (e) {
       problem = message(e);
-      this.note("page", `${job.command}: ${problem}`);
+      this.note("page", `${asset}: ${job.command}: ${problem}`);
       // They may have closed the page while it waited.
       if (job.command === "sell-all" && job.cancelled !== "by you") {
-        await this.d.send(`Sell everything: ${problem}`);
+        await this.d.send(`Sell all ${asset}: ${problem}`);
       }
     }
-    this.#outcome = { command: job.command, at: this.d.now(), problem };
+    this.#outcomes.set(asset, { command: job.command, at: this.d.now(), problem });
     if (problem !== null && job.command === "sell-all") this.#retrySoon();
     // Started or sold after a failed check: that failure is over.
-    if (problem === null && this.#lastCheck && job.command !== "pause") this.#lastCheck.problem = null;
+    if (problem === null && job.command !== "pause") this.#lastCheck?.problems.delete(asset);
   }
 
   /** Only while it waits; once it has its turn a sale is not cut off. */
-  cancel(why = "by you"): boolean {
-    if (!this.#job?.waiting) return false;
-    this.#job.cancelled = why;
+  cancel(asset: string, why = "by you"): boolean {
+    const job = this.#jobs.get(asset);
+    if (!job?.waiting) return false;
+    job.cancelled = why;
     return true;
   }
 
@@ -408,81 +558,101 @@ export class Desk {
     if (args[0] === "open") await this.refresh();
   }
 
-  /** Public prices for the page. A failure keeps the old ones, with their time. */
-  async refresh(): Promise<void> {
+  /** Public prices for the page: BTC, every coin it trades and the one on the chart. A failure keeps
+   *  the old ones, with their time. */
+  async refresh(view = "BTC"): Promise<void> {
     if (this.#refreshing) return;
     this.#refreshing = true;
-    try {
-      const candles = parseKlines(await this.d.rest.klines(SYMBOL, "1d", CHART_DAYS + AVERAGE_DAYS));
-      let grid = false;
+    let problem: string | null = null;
+    const keep = async (work: () => Promise<void>): Promise<void> => {
       try {
-        grid = loadTracks().grid !== null;
-      } catch {
-        // Shown as damaged by status().
+        await work();
+      } catch (e) {
+        problem = message(e);
       }
-      const hours = grid ? parseKlines(await this.d.rest.klines(SYMBOL, "1h", 1000)) : [];
-      this.#market = { at: this.d.now(), candles, hours };
-      this.#marketError = null;
-    } catch (e) {
-      this.#marketError = message(e);
+    };
+    try {
+      await Promise.all([
+        ...[...new Set(["BTC", view, ...trendAssets()])].map((asset) =>
+          keep(async () => {
+            const raw = await this.d.rest.klines(symbolOf(asset), "1d", CHART_DAYS + AVERAGE_DAYS);
+            this.#markets.set(asset, { at: this.d.now(), candles: parseKlines(raw) });
+          }),
+        ),
+        keep(async () => {
+          const tracks = read(loadTracks); // damaged: shown by status()
+          const grid = !(tracks instanceof Error) && tracks.grid !== null;
+          this.#hours = grid ? parseKlines(await this.d.rest.klines(SYMBOL, "1h", 1000)) : [];
+        }),
+      ]);
+      this.#marketError = problem;
     } finally {
       this.#refreshing = false;
     }
   }
 
-  status(): Record<string, unknown> {
+  /** `view` is the coin on the chart. */
+  status(view = "BTC"): Record<string, unknown> {
     const now = this.d.now();
-    if (now - (this.#market?.at ?? 0) > MARKET_MAX_AGE_MS) void this.refresh();
-    const read = <T>(load: () => T): T | Error => {
-      try {
-        return load();
-      } catch (e) {
-        return e as Error;
-      }
+    if (!this.offers(view)) view = "BTC";
+    const assets = trendAssets();
+    if (["BTC", view, ...assets].some((a) => now - (this.#markets.get(a)?.at ?? 0) > MARKET_MAX_AGE_MS))
+      void this.refresh(view);
+    const market = (asset: string) => {
+      const m = this.#markets.get(asset);
+      const signal = read(() => (m ? gridSignal(m.candles, now) : null));
+      return {
+        at: m?.at ?? null,
+        price: m?.candles.at(-1)?.close ?? null,
+        signal: signal instanceof Error ? null : signal,
+        error: this.#marketError ?? (signal instanceof Error ? signal.message : null),
+      };
     };
-    const trader = read(loadTrend);
+    const heads: TraderHead[] = [];
+    const traders = assets.map((asset) => {
+      const s = read(() => loadTrend(asset)!);
+      const { price, signal } = market(asset);
+      const job = this.#jobs.get(asset);
+      const problem = this.#lastCheck?.problems.get(asset) ?? null;
+      const head = headline(s, signal, problem, now, job?.command === "sell-all" && !job.waiting);
+      heads.push({ asset, ...head, over: !(s instanceof Error) && !isActive(s) });
+      if (s instanceof Error) return { asset, headline: head, unreadable: true };
+      return {
+        asset,
+        headline: head,
+        unreadable: false,
+        startedAt: s.startedAt,
+        money: s.money,
+        cash: s.cash,
+        coin: s.coin,
+        holding: s.stopAt !== null,
+        stopAt: s.stopAt,
+        stopSet: s.stop !== null,
+        pending: s.pending !== null,
+        paused: s.paused === true,
+        stopped: s.stopped,
+        waitUntil: s.waitUntil > now ? s.waitUntil : null,
+        value: price === null ? null : s.cash + s.coin * price,
+      };
+    });
     const tracks = read(loadTracks);
-    const price = this.#market?.candles.at(-1)?.close ?? null;
-    const signal = read(() => (this.#market ? gridSignal(this.#market.candles, now) : null));
-    const s = signal instanceof Error ? null : signal;
+    const btc = market("BTC");
+    const { problems } = this.#lastCheck ?? {};
     return {
       now,
-      headline: headline(
-        trader,
-        s,
-        this.#lastCheck?.problem ?? null,
-        now,
-        this.#job?.command === "sell-all" && !this.#job.waiting,
-      ),
-      market: {
-        at: this.#market?.at ?? null,
-        price,
-        error: this.#marketError ?? (signal instanceof Error ? signal.message : null),
-        signal: s,
-        points: this.#market ? chartPoints(this.#market.candles) : [],
+      headline: overview(heads, problems?.get("") ?? null),
+      market: { asset: view, ...market(view), points: chartPoints(this.#markets.get(view)?.candles ?? []) },
+      traders,
+      maxCoins: MAX_COINS,
+      check: {
+        running: this.#checking,
+        last: this.#lastCheck && { at: this.#lastCheck.at, problem: [...problems!.values()][0] ?? null },
+        next: Math.max(this.#nextCheck, now),
       },
-      unreadable: trader instanceof Error,
-      trader:
-        trader === null || trader instanceof Error
-          ? null
-          : {
-              startedAt: trader.startedAt,
-              money: trader.money,
-              cash: trader.cash,
-              coin: trader.coin,
-              holding: trader.stopAt !== null,
-              stopAt: trader.stopAt,
-              stopSet: trader.stop !== null,
-              pending: trader.pending !== null,
-              paused: trader.paused === true,
-              stopped: trader.stopped,
-              waitUntil: trader.waitUntil > now ? trader.waitUntil : null,
-              value: price === null ? null : trader.cash + trader.coin * price,
-            },
-      check: { running: this.#checking, last: this.#lastCheck, next: Math.max(this.#nextCheck, now) },
-      job: this.#job && { command: this.#job.command, waiting: this.#job.waiting, at: this.#job.at },
-      outcome: this.#outcome,
-      grid: this.#grid(tracks, s, price, now),
+      jobs: [...this.#jobs].map(([asset, { command, waiting, at }]) => ({ asset, command, waiting, at })),
+      outcomes: [...this.#outcomes].map(([asset, o]) => ({ asset, ...o })),
+      coins: this.#coinStatus(),
+      grid: this.#grid(tracks, btc.signal, btc.price, now),
       results:
         tracks instanceof Error
           ? null
@@ -492,6 +662,23 @@ export class Desk {
               lines: tracks.log.length > 0 ? formatResult(tracks).split("\n") : [],
             },
       watchdog: this.d.ping !== null,
+    };
+  }
+
+  #coinStatus(): Record<string, unknown> {
+    const list = this.#coins();
+    const picks = this.#picks();
+    return {
+      day: list?.day ?? null,
+      list: list?.coins ?? [],
+      ai: list?.ai ?? null,
+      aiProblem: list?.aiProblem ?? null,
+      aiReady: this.d.analyse !== null,
+      busy: this.#scanning,
+      problem: this.#scanProblem,
+      picks: picks.length,
+      score: score(picks),
+      scoreDays: SCORE_DAYS,
     };
   }
 
@@ -505,7 +692,7 @@ export class Desk {
     let advice: string | null = null;
     let error: string | null = null;
     try {
-      const checks = tracks.grid ? { grid: checkPosition(tracks.grid, this.#market?.hours ?? [], now) } : {};
+      const checks = tracks.grid ? { grid: checkPosition(tracks.grid, this.#hours, now) } : {};
       if (signal) advice = advise("grid", { signal, tracks, checks, nowMs: now, auto: null });
     } catch (e) {
       error = `The position check failed (${message(e)}). Look at the stop-loss and the upper limit yourself.`;
@@ -517,8 +704,8 @@ export class Desk {
   /** Lets an order that is under way finish; a sale that still waits is cancelled and reported. */
   async stop(): Promise<void> {
     this.#stopping = true;
-    this.cancel("the service is restarting");
-    await Promise.allSettled([this.#checkWork, this.#jobWork]);
+    for (const asset of this.#jobs.keys()) this.cancel(asset, "the service is restarting");
+    await Promise.allSettled([this.#checkWork, ...this.#jobWork]);
   }
 }
 
@@ -536,7 +723,9 @@ export async function handlePage(deps: PageDeps, req: IncomingMessage): Promise<
   const url = new URL(req.url ?? "/", "http://localhost");
   const { desk } = deps;
 
-  if (url.pathname === "/api/status" && req.method === "GET") return json(200, desk.status());
+  if (url.pathname === "/api/status" && req.method === "GET") {
+    return json(200, desk.status(url.searchParams.get("coin") ?? "BTC"));
+  }
 
   if (url.pathname === "/api/history" && req.method === "GET") {
     const before = Number(url.searchParams.get("before") ?? NaN);
@@ -554,6 +743,9 @@ export async function handlePage(deps: PageDeps, req: IncomingMessage): Promise<
   if (body === null) return errorResponse(400, "bad request");
   const action = body["action"];
   const args = Array.isArray(body["args"]) ? body["args"].map(String) : [];
+  const { coin } = body;
+  if (coin !== undefined && !(typeof coin === "string" && isAsset(coin)))
+    return errorResponse(400, "bad request");
   const accepted = (ok: boolean): WebResponse =>
     ok
       ? json(202, { ok: true })
@@ -579,18 +771,23 @@ export async function handlePage(deps: PageDeps, req: IncomingMessage): Promise<
     case "check":
       return accepted(desk.check());
     case "cancel":
-      return desk.cancel()
+      return coin !== undefined && desk.cancel(coin)
         ? json(202, { ok: true })
         : errorResponse(409, "It is no longer waiting, so it cannot be cancelled.");
     case "start": {
       const amount = Number(args[0]);
       if (!/^\d+(\.\d{1,2})?$/.test(args[0] ?? "") || !(amount > 0)) return errorResponse(400, WRONG_AMOUNT);
-      return accepted(desk.command("start", amount));
+      if (coin === undefined || !desk.offers(coin))
+        return errorResponse(400, "Choose a coin from today's list. Nothing was started.");
+      return accepted(desk.command("start", coin, amount));
     }
+    case "sell-all":
+      if (coin === undefined) return accepted(desk.sellEverything());
+    // falls through
     case "pause":
     case "resume":
-    case "sell-all":
-      return accepted(desk.command(action));
+      if (coin === undefined || !trendAssets().includes(coin)) return errorResponse(400, "bad request");
+      return accepted(desk.command(action, coin));
     case "record": {
       const name =
         args[0] === "open" || args[0] === "close" || args[0] === "stop"
@@ -636,6 +833,7 @@ async function main(): Promise<void> {
   const store = new GridStore("panel.db");
   synchronizeControlToken(store, token);
   const send = (text: string): Promise<boolean> => alerts.send(text);
+  const apiKey = process.env["OPENAI_API_KEY"]?.trim();
   const desk = new Desk({
     rest,
     store,
@@ -643,6 +841,7 @@ async function main(): Promise<void> {
     now: Date.now,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     ping,
+    analyse: apiKey ? (coins) => analyse(coins, { apiKey, store, nowMs: Date.now() }) : null,
   });
   const trustedProxyPeer = resolveTrustedProxyPeer();
   const deps: PageDeps = {

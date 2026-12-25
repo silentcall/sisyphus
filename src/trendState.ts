@@ -1,17 +1,30 @@
-// What the trend trader remembers between runs (BUILD_SPEC.md Amendment 2026-12-24b).
-// Its own file, so the daily signal can show it without loading any trading code.
+// What the trend trader remembers between runs (BUILD_SPEC.md Amendments 2026-12-24b and
+// 2026-12-25): one record per coin. Its own module, so the daily signal can show it without
+// loading any trading code.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 import { writeFileAtomic } from "./config.js";
 
-export const TREND_FILE = "trend.json";
+/** What Binance calls a coin; also keeps a name from the page from becoming a path. */
+export const isAsset = (name: string): boolean => /^[A-Z0-9]{1,15}$/.test(name);
+export const symbolOf = (asset: string): string => `${asset}USDT`;
+/** BTC keeps the name it had before other coins could be chosen. */
+export const trendFile = (asset: string): string => (asset === "BTC" ? "trend.json" : `trend-${asset}.json`);
+
+/** Every coin with a record, BTC first. */
+export const trendAssets = (): string[] =>
+  readdirSync(".")
+    .flatMap((f) => (f === "trend.json" ? ["BTC"] : (/^trend-([A-Z0-9]{1,15})\.json$/.exec(f)?.[1] ?? [])))
+    .sort((a, b) => Number(b === "BTC") - Number(a === "BTC") || a.localeCompare(b));
 
 export interface TrendState {
+  /** The coin it trades, such as BTC. */
+  asset: string;
   startedAt: number;
   /** USDT the operator gave it; the loss limit is measured against this. */
   money: number;
-  /** Its own share of the account. It never spends or sells more than these. */
+  /** Its own share of the account, in USDT and in the coin. It never spends or sells more. */
   cash: number;
   coin: number;
   /** Stop-loss price of the open position; null means nothing is held (at most dust). */
@@ -33,15 +46,17 @@ export interface TrendState {
 }
 
 /** Null when it was never started. Throws when damaged: that must not read as "nothing held". */
-export function loadTrend(path = TREND_FILE): TrendState | null {
+export function loadTrend(asset: string): TrendState | null {
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    text = readFileSync(trendFile(asset), "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
-  const bad = new Error(`${TREND_FILE} is damaged: check your BTC and its stop-loss on Binance yourself`);
+  const bad = new Error(
+    `${trendFile(asset)} is damaged: check your ${asset} and its stop-loss on Binance yourself`,
+  );
   let s: TrendState;
   try {
     s = JSON.parse(text) as TrendState;
@@ -53,6 +68,7 @@ export function loadTrend(path = TREND_FILE): TrendState | null {
   if (
     typeof s !== "object" ||
     s === null ||
+    (s.asset ?? "BTC") !== asset || // records from before the choice of coin have no name in them
     ![s.startedAt, s.money, s.cash, s.coin, s.waitUntil].every(amount) ||
     !(s.stopAt === null || (amount(s.stopAt) && s.stopAt > 0)) ||
     !textOrNull(s.stop) ||
@@ -64,18 +80,33 @@ export function loadTrend(path = TREND_FILE): TrendState | null {
   ) {
     throw bad;
   }
-  return s;
+  return { ...s, asset };
 }
 
+/** Still trades, or still has something to sell. */
+export const isActive = (s: TrendState): boolean =>
+  s.stopped === null || s.stopAt !== null || s.pending !== null;
+
 export const saveTrend = (s: TrendState): void =>
-  writeFileAtomic(TREND_FILE, `${JSON.stringify(s, null, 2)}\n`);
+  writeFileAtomic(trendFile(s.asset), `${JSON.stringify(s, null, 2)}\n`);
+
+export const usd = (n: number): string => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+/** A price needs more digits when one coin costs less than a dollar. */
+export const formatPrice = (n: number): string =>
+  n >= 10 ? usd(n) : n.toLocaleString("en-US", { maximumSignificantDigits: 5 });
+export const formatAmount = (n: number): string => n.toLocaleString("en-US", { maximumFractionDigits: 8 });
+
+/** One sentence for every coin, or null when none was ever started. */
+export function formatTrends(nowMs: number): string | null {
+  const all = trendAssets().map((asset) => formatTrend(loadTrend(asset)!, nowMs));
+  return all.length === 0 ? null : all.join(". It ");
+}
 
 export function formatTrend(s: TrendState, nowMs: number): string {
-  const usd = (n: number): string => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
   return [
     s.stopAt === null
-      ? `holds no BTC, ${usd(s.cash)} USDT`
-      : `holds ${s.coin.toFixed(8)} BTC, stop-loss ${usd(s.stopAt)}${s.stop === null ? " NOT SET" : ""}`,
+      ? `holds no ${s.asset}, ${usd(s.cash)} USDT`
+      : `holds ${formatAmount(s.coin)} ${s.asset}, stop-loss ${formatPrice(s.stopAt)}${s.stop === null ? " NOT SET" : ""}`,
     ...(s.pending ? ["an order's result is not known yet"] : []),
     ...(s.waitUntil > nowMs
       ? [`no buy before ${new Date(s.waitUntil).toISOString().slice(0, 16).replace("T", " ")} UTC`]

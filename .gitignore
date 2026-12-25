@@ -9,7 +9,8 @@ gridbot.config.json
 lab.config.json
 tracks.json
 trend.json
-trend.json.lock
+trend-*.json
+trend*.json.lock
 *.db
 *.db-wal
 *.db-shm

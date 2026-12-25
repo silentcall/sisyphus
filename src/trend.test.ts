@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 
 import { BinanceApiError, type RequestParams } from "./binanceRest.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
-import { checkStart, takeTurn, Trend } from "./trend.js";
-import { formatTrend, loadTrend, type TrendState } from "./trendState.js";
+import { checkStart, runCommand, takeTurn, Trend } from "./trend.js";
+import { formatTrend, loadTrend, saveTrend, trendAssets, type TrendState } from "./trendState.js";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 11, 24, 0, 5);
@@ -30,6 +30,7 @@ interface FakeOrder {
 
 /** A small Binance: balances, market orders, one kind of resting order, 0.1% fee in the received coin. */
 class Exchange {
+  constructor(readonly asset = "BTC") {}
   now = T0;
   price = 100_000;
   /** Whether the last closed days are above the average. */
@@ -69,7 +70,7 @@ class Exchange {
       qty: String(qty),
       quoteQty: String(quote),
       commission: String((buy ? qty : quote) * 0.001),
-      commissionAsset: buy ? "BTC" : "USDT",
+      commissionAsset: buy ? this.asset : "USDT",
     });
   }
   resting = () => this.orders.filter((o) => o.status === "NEW");
@@ -83,7 +84,7 @@ class Exchange {
   exchangeInfo = async (): Promise<unknown> => ({
     symbols: [
       {
-        symbol: "BTCUSDT",
+        symbol: `${this.asset}USDT`,
         status: "TRADING",
         orderTypes: ["LIMIT", "MARKET", "STOP_LOSS"],
         quoteOrderQtyMarketAllowed: true,
@@ -107,6 +108,7 @@ class Exchange {
   };
 
   signed = async (method: string, path: string, p: RequestParams = {}): Promise<unknown> => {
+    if (/order|myTrades/i.test(path)) assert.equal(p["symbol"], `${this.asset}USDT`);
     if (path === "/sapi/v1/account/apiRestrictions") return this.key;
     if (path === "/api/v3/order/test") return {};
     if (path === "/api/v3/account") {
@@ -115,7 +117,7 @@ class Exchange {
         free: b.free.toFixed(8),
         locked: b.locked.toFixed(8),
       });
-      return { balances: [row("USDT", this.usdt), row("BTC", this.btc)] };
+      return { balances: [row("USDT", this.usdt), row(this.asset, this.btc)] };
     }
     if (path === "/api/v3/openOrders") return this.resting();
     if (path === "/api/v3/myTrades") return this.orders.find((o) => o.orderId === p["orderId"])!.trades;
@@ -161,9 +163,9 @@ class Exchange {
   };
 }
 
-async function setup(money = 500) {
-  const x = new Exchange();
-  let saved: TrendState = await checkStart(x, null, money, x.now);
+async function setup(money = 500, asset = "BTC") {
+  const x = new Exchange(asset);
+  let saved: TrendState = await checkStart(x, asset, null, money, 0, x.now);
   const said: string[] = [];
   /** A fresh object from the saved record each time, as a new process would be. */
   const load = () =>
@@ -262,7 +264,7 @@ test("trend: the stop-loss sells, waits 7 days, and then follows the signal agai
   await t.run();
   assert.equal(t.state().stopAt, null);
   assert.match(t.said.join("\n"), /That was the stop-loss/);
-  const again = await checkStart(t.x, t.state(), 500, t.x.now);
+  const again = await checkStart(t.x, "BTC", t.state(), 500, 0, t.x.now);
   assert.equal(again.waitUntil, t.state().waitUntil, "a new start keeps the wait");
   await t.run(24 * 7 - 1);
   assert.equal(t.x.placed("BUY").length, 1);
@@ -274,7 +276,10 @@ test("trend: a stop-loss that vanished is put back; a price already through it i
   const t = await setup();
   await t.run();
   const cancel = () =>
-    t.x.signed("DELETE", "/api/v3/order", { origClientOrderId: t.x.resting()[0]!.clientOrderId });
+    t.x.signed("DELETE", "/api/v3/order", {
+      symbol: "BTCUSDT",
+      origClientOrderId: t.x.resting()[0]!.clientOrderId,
+    });
   await cancel();
   await t.run();
   assert.equal(t.x.resting().length, 1);
@@ -454,7 +459,10 @@ test("trend: the loss limit and sell-all sell and end it; missing BTC ends it to
 
   const v = await setup();
   await v.run();
-  await v.x.signed("DELETE", "/api/v3/order", { origClientOrderId: v.x.resting()[0]!.clientOrderId });
+  await v.x.signed("DELETE", "/api/v3/order", {
+    symbol: "BTCUSDT",
+    origClientOrderId: v.x.resting()[0]!.clientOrderId,
+  });
   v.x.btc.free = 0;
   await v.run();
   assert.match(v.said.join("\n"), /sold or moved outside/);
@@ -475,9 +483,11 @@ test("trend: it does not buy with less money than recorded, or in a WAIT", async
 
 test("trend: start refuses an unsafe key, too little money or an open position", async () => {
   const t = await setup();
-  const start = (old: TrendState | null = null, money = 500) => checkStart(t.x, old, money, T0);
+  const start = (old: TrendState | null = null, money = 500, reserved = 0) =>
+    checkStart(t.x, "BTC", old, money, reserved, T0);
   await assert.rejects(start(null, 19), /at least 20/);
   await assert.rejects(start(null, 5000), /only 1,000 USDT/);
+  await assert.rejects(start(null, 500, 501), /only 1,000 USDT.*other coins may still spend 501/);
   for (const [name, value, message] of [
     ["enableWithdrawals", true, /withdrawals OFF/],
     ["ipRestrict", false, /IP address/],
@@ -492,7 +502,7 @@ test("trend: start refuses an unsafe key, too little money or an open position",
     t.x.key = before;
   }
   await t.run();
-  await assert.rejects(start(t.state()), /sell everything first/);
+  await assert.rejects(start(t.state()), /sell it first/);
   await assert.rejects(start(null, 100), /still open on Binance/, "even when its record was lost");
 });
 
@@ -554,13 +564,108 @@ test("trend: Ctrl-C cancels a sell-all that is still waiting for its turn", asyn
   }
 });
 
-test("trend: a damaged record is refused, a missing one is null", () => {
-  const dir = mkdtempSync(join(tmpdir(), "trend-"));
-  const file = join(dir, "trend.json");
-  assert.equal(loadTrend(file), null);
-  for (const bad of ["", "null", "{}", "[]", '{"cash":1}']) {
-    writeFileSync(file, bad);
-    assert.throws(() => loadTrend(file), /damaged/, bad);
+test("trend: another coin is bought, protected and sold under its own name", async () => {
+  const t = await setup(500, "SOL");
+  t.x.price = 0.0000123; // and a price far below a dollar keeps its digits
+  t.x.exchangeInfo = async () => ({
+    symbols: [
+      {
+        symbol: "SOLUSDT",
+        status: "TRADING",
+        orderTypes: ["MARKET", "STOP_LOSS"],
+        quoteOrderQtyMarketAllowed: true,
+        filters: [
+          { filterType: "PRICE_FILTER", tickSize: "0.00000001", minPrice: "0.00000001", maxPrice: "1000" },
+          { filterType: "LOT_SIZE", stepSize: "1.00", minQty: "1.00", maxQty: "9000000000" },
+          { filterType: "NOTIONAL", minNotional: "5" },
+        ],
+      },
+    ],
+  });
+  await t.run();
+  assert.equal(t.state().asset, "SOL");
+  assert.equal(t.state().stopAt, 0.00000922);
+  assert.equal(t.x.resting().length, 1);
+  assert.match(formatTrend(t.state(), t.x.now), /^holds [\d,.]+ SOL, stop-loss 0\.00000922/);
+  t.x.up = false;
+  await t.run();
+  assert.equal(t.state().stopAt, null);
+  assert.match(t.said.join("\n"), /Bought [\d.]+ SOL at 0\.0000123 for[^]*Sold [\d.]+ SOL at/);
+  assert.doesNotMatch(t.said.join("\n"), /BTC/);
+});
+
+test("trend: what is left below one step is dust, also when that step is worth more than 5 USDT", async () => {
+  const t = await setup(500, "SOL");
+  t.x.price = 320;
+  const { exchangeInfo } = t.x;
+  t.x.exchangeInfo = async () =>
+    JSON.parse(JSON.stringify(await exchangeInfo()).replace('"stepSize":"0.00001"', '"stepSize":"0.1"'));
+  await t.run();
+  assert.ok((t.state().coin % 0.1) * 320 > 5, "the rest of a step is worth more than the minimum order");
+  t.x.up = false;
+  await t.run();
+  assert.equal(t.state().stopAt, null);
+  assert.equal(t.x.placed("SELL").length, 1);
+});
+
+test("trend: records are kept per coin; a damaged or swapped one is refused, a missing one is null", async () => {
+  const before = process.cwd();
+  process.chdir(mkdtempSync(join(tmpdir(), "trend-")));
+  try {
+    assert.equal(loadTrend("BTC"), null);
+    assert.deepEqual(trendAssets(), []);
+    for (const bad of ["", "null", "{}", "[]", '{"cash":1}']) {
+      writeFileSync("trend.json", bad);
+      assert.throws(() => loadTrend("BTC"), /damaged/, bad);
+    }
+    const state = (await setup(500, "ETH")).state();
+    saveTrend(state);
+    saveTrend({ ...state, asset: "ADA" });
+    saveTrend({ ...state, asset: "BTC" });
+    writeFileSync("trend-ETH.json.lock", "");
+    assert.deepEqual(trendAssets(), ["BTC", "ADA", "ETH"]);
+    assert.deepEqual(loadTrend("ETH"), state);
+    const { asset: _, ...old } = state; // from before a coin could be chosen
+    writeFileSync("trend.json", JSON.stringify(old));
+    assert.equal(loadTrend("BTC")!.asset, "BTC");
+    writeFileSync("trend-SOL.json", JSON.stringify(old));
+    assert.throws(() => loadTrend("SOL"), /damaged: check your SOL/);
+    writeFileSync("trend-SOL.json", JSON.stringify(state));
+    assert.throws(() => loadTrend("SOL"), /damaged/, "ETH's record is not SOL's");
+  } finally {
+    process.chdir(before);
+  }
+});
+
+test("trend: at most three coins, and no USDT is promised twice", async () => {
+  const before = process.cwd();
+  process.chdir(mkdtempSync(join(tmpdir(), "trend-")));
+  try {
+    const x = new Exchange("SOL"); // 1,000 USDT free
+    const deps = {
+      rest: x,
+      send: async () => true,
+      log: () => {},
+      tell: () => {},
+      sleep: async () => {},
+      gotTurn: () => {},
+    };
+    const base = (await setup(400, "BTC")).state();
+    saveTrend(base);
+    saveTrend({ ...base, asset: "ETH" });
+    await assert.rejects(start("SOL", 201), /other coins may still spend 800/);
+    assert.equal(loadTrend("SOL"), null);
+    saveTrend({ ...base, asset: "ADA", stopped: "you ran sell-all" }); // its money is free again
+    saveTrend({ ...base, asset: "XRP", cash: 0, coin: 5, stopAt: 1, stop: "trend-stop-1" });
+    await assert.rejects(start("SOL", 100), /already trades BTC, ETH, XRP, and 3 coins is the most/);
+    saveTrend({ ...base, asset: "XRP", stopped: "you ran sell-all" });
+    assert.equal(await start("SOL", 200), null);
+    assert.equal(loadTrend("SOL")!.money, 200);
+    async function start(asset: string, amount: number): Promise<string | null> {
+      return runCommand("start", asset, amount, deps);
+    }
+  } finally {
+    process.chdir(before);
   }
 });
 

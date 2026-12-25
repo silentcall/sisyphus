@@ -748,8 +748,8 @@ A failed check sends CHECK FAILED instead of a signal. No message at all by
 
 ## Trend trader: automatic buying and selling with real money
 
-`trend` buys BTC on START, puts a stop-loss order on Binance at 25% below the buy
-price, and sells everything it bought on CLOSE. **It trades on the live exchange;
+`trend` trades up to three coins you choose. It buys a coin on START, puts a stop-loss
+order on Binance at 25% below the buy price, and sells everything it bought on CLOSE. **It trades on the live exchange;
 there is no testnet mode.** It is separate from Sisyphus: own key, own record, and
 market orders. The grid track stays in Binance's own bot, run by hand.
 
@@ -769,7 +769,11 @@ market orders. The grid track stays in Binance's own bot, run by hand.
    TELEGRAM_CHAT_ID=...
    WEB_CONTROL_TOKEN=...
    WATCHDOG_URL=https://hc-ping.com/YOUR-ID
+   OPENAI_API_KEY=...
    ```
+
+   `OPENAI_API_KEY` is optional: it adds the AI's view to the list of coins. Create a key for
+   this alone and set a spending limit on it at OpenAI. A ChatGPT subscription does not include one.
 
    Compose reads every service's file, so create the others if they are missing:
    `touch env/live.env env/canary.env env/paper.env` leaves existing ones unchanged.
@@ -789,7 +793,7 @@ market orders. The grid track stays in Binance's own bot, run by hand.
    tailscale serve status
    ```
 
-5. Open the address it shows, sign in, and press **Start trading** with 20 to 50 USDT.
+5. Open the address it shows, sign in, choose a coin and start it with 20 to 50 USDT.
    This checks the key, your balance and both order types with Binance's order check,
    which places nothing. Trading begins at the next hourly check.
 
@@ -801,6 +805,16 @@ buys, change the amount, sell everything, record the Binance grid and your weekl
 and read the history. Starting, resuming, selling everything and restarting the count of
 your results ask for the password again; 5 wrong ones lock that address out for 15 minutes.
 
+**Choosing a coin.** Once a day the page lists the 10 most traded USDT coins, without
+stablecoins, wrapped coins, gold and coins with less than 14 months of prices. For each it shows today's
+signal, trading volume, usual daily move, and how the price and this trader's rule did over 12
+months. With an OpenAI key, the AI explains the list and picks two at most, or none. It sees only
+those numbers, cannot trade, costs at most 5 USD a month, and does not know the news. After 30
+days its picks are compared with BTC.
+
+- Each coin has its own money, stop-loss, 7-day wait and -50% limit. To switch, sell one coin
+  and start another. A coin that is waiting to buy also counts towards the three.
+- If Binance is going to delist a coin, sell it before trading ends: afterwards the trader cannot.
 - The page never shows or changes the API key, and it cannot run Binance's own grid bot.
 - Signing in to Sisyphus's own page on the same server signs you out here, and the
   other way round: browsers share cookies between ports.
@@ -812,13 +826,15 @@ docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js
 docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js sell-all
 ```
 
-- It never spends more than you gave it, and never sells BTC it did not buy.
-- It stops for good at -50% of its own money. With half of your money in it, that is
+`sell-all` is for every coin; add a name, such as `sell-all ETH`, for one.
+
+- It never spends more than you gave it, and never sells a coin it did not buy.
+- Each coin stops for good at -50% of its own money. With half of your money in it, that is
   a quarter of the total. After any stop, only a new `start` lets it trade again.
 - After a stop-loss it waits 7 days, even if you run `start` again.
 - `sell-all` first waits for an hourly run that is still busy, up to an hour. Keep it open;
   Ctrl-C cancels it while it waits.
-  If it then fails but says "It has stopped", the next check sells the BTC. Without
+  If it then fails but says "It has stopped", the next check sells the coin. Without
   those words nothing was stopped: run it again, or sell on Binance yourself.
 - Do not run Sisyphus live on the same account: its `flatten` cancels every BTCUSDT
   order, this stop-loss included. Turn off Simple Earn's Auto-Subscribe, which moves

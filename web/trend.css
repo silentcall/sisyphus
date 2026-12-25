@@ -46,6 +46,85 @@
   overflow-wrap: anywhere;
 }
 
+.outcomes .notice {
+  margin-top: 0.6rem;
+}
+
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.trader {
+  padding: 0.9rem 0 1.1rem;
+  border-bottom: 1px solid var(--slab-hover);
+}
+
+.trader:last-child {
+  border-bottom: none;
+}
+
+.trader-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 650;
+}
+
+.trader-over .trader-title {
+  color: var(--text-dim);
+}
+
+.trader .facts {
+  margin-top: 0.4rem;
+}
+
+.coins-body {
+  display: grid;
+  gap: 1.35rem;
+  align-items: start;
+}
+
+.coin-pick {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.75rem;
+  color: var(--text);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.coin-pick input {
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: var(--live);
+}
+
+.coin-tag {
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.coins-table tr.chosen {
+  background: var(--slab-hi);
+}
+
+.ai-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.ai .advice p {
+  margin-top: 0.6rem;
+}
+
 .desk {
   display: grid;
   gap: 1.1rem;
@@ -232,14 +311,30 @@ dialog.confirm::backdrop {
 @media (min-width: 64rem) {
   .desk {
     grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-rows: auto 1fr; /* a long list of coins must not push the picker down */
     gap: 1.35rem;
   }
 
-  .desk-chart {
-    grid-column: span 8;
+  .desk-chart,
+  .desk-coins {
+    grid-column: 1 / span 8;
   }
 
-  .desk-trader,
+  .desk-trader {
+    grid-column: span 4;
+    grid-row: 1 / span 2;
+  }
+
+  .coins-side {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.35rem;
+  }
+
+  .coins-side .stack {
+    margin: 0;
+  }
+
   .desk-grid,
   .desk-results,
   .desk-history {

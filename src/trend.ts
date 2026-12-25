@@ -1,5 +1,5 @@
-// npm run trend — buys and sells BTC on the daily signal, with REAL money
-// (BUILD_SPEC.md Amendment 2026-12-24b). A separate program with its own key and its
+// npm run trend — buys and sells the coins the operator chose on the daily signal, with REAL money
+// (BUILD_SPEC.md Amendments 2026-12-24b and 2026-12-25). A separate program with its own key and its
 // own record: Sisyphus's grid, ledger and LIMIT_MAKER-only rule are untouched.
 //
 // The control page (trendWeb.ts) runs it every hour. Each run brings the account in line with the signal,
@@ -15,24 +15,36 @@ import { floorToStep, parseSymbolFilters, type SymbolFilters } from "./exchangeF
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { DAYS_NEEDED, gridSignal } from "./gridSignal.js";
 import { parseKlines } from "./index.js";
-import { SYMBOL } from "./tracks.js";
-import { formatTrend, loadTrend, saveTrend, TREND_FILE, type TrendState } from "./trendState.js";
+import {
+  formatPrice,
+  formatTrend,
+  formatTrends,
+  isActive,
+  isAsset,
+  loadTrend,
+  saveTrend,
+  symbolOf,
+  trendAssets,
+  trendFile,
+  usd,
+  type TrendState,
+} from "./trendState.js";
 
 const DAY_MS = 86_400_000;
 const STOP_AT = 0.75;
 /** Stop for good at half of its own money: a loss this deep hit 1 of 100 simulated 12-month
  *  periods, while 35% hit 14 of them in ordinary bad spells. */
 const LOSS_LIMIT = 0.5;
+export const MAX_COINS = 3;
 const STOP_ID = "trend-stop-";
 /** After this long, "order does not exist" means it never arrived. A buy waits longer than one
- *  run looks for it, so it is never repeated in the same run; unsold BTC cannot wait that long. */
+ *  run looks for it, so it is never repeated in the same run; an unsold coin cannot wait that long. */
 const LOST_AFTER_MS = { buy: 300_000, sell: 120_000 };
-/** How long one step keeps trying while BTC may be unprotected. The next run is an hour away. */
+/** How long one step keeps trying while a coin may be unprotected. The next run is an hour away. */
 const KEEP_TRYING_MS = 180_000;
 const DONE = new Set(["FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED"]);
 
 const round8 = (n: number): number => Math.max(0, Math.round(n * 1e8) / 1e8);
-const usd = (n: number): string => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 
 /** A 4xx is a rejection, except the two codes that mean "outcome unknown". */
 const saidNo = (e: unknown): boolean =>
@@ -67,20 +79,21 @@ export interface TrendDeps {
 
 async function balances(
   rest: TrendDeps["rest"],
-): Promise<Record<"BTC" | "USDT", { free: number; all: number }>> {
+  asset: string,
+): Promise<Record<"coin" | "usdt", { free: number; all: number }>> {
   const account = (await rest.signed("GET", "/api/v3/account", { omitZeroBalances: true })) as {
     balances?: { asset: string; free: string; locked: string }[];
   };
   if (!Array.isArray(account?.balances)) throw new Error("unexpected account response from Binance");
-  const of = (asset: string): { free: number; all: number } => {
-    const b = account.balances!.find((x) => x.asset === asset);
+  const of = (name: string): { free: number; all: number } => {
+    const b = account.balances!.find((x) => x.asset === name);
     return { free: Number(b?.free ?? 0), all: Number(b?.free ?? 0) + Number(b?.locked ?? 0) };
   };
-  return { BTC: of("BTC"), USDT: of("USDT") };
+  return { coin: of(asset), usdt: of("USDT") };
 }
 
-async function openStop(rest: TrendDeps["rest"]): Promise<string | null> {
-  const open = (await rest.signed("GET", "/api/v3/openOrders", { symbol: SYMBOL })) as Order[];
+async function openStop(rest: TrendDeps["rest"], asset: string): Promise<string | null> {
+  const open = (await rest.signed("GET", "/api/v3/openOrders", { symbol: symbolOf(asset) })) as Order[];
   if (!Array.isArray(open)) throw new Error("unexpected openOrders response from Binance");
   return open.find((o) => o.clientOrderId.startsWith(STOP_ID))?.clientOrderId ?? null;
 }
@@ -93,6 +106,15 @@ export class Trend {
     public s: TrendState,
   ) {}
 
+  get #symbol(): string {
+    return symbolOf(this.s.asset);
+  }
+
+  /** Whether Binance would take an order for this much. Less is dust: nothing to protect or to sell. */
+  #sellable(coin: number, price: number): boolean {
+    return Number(floorToStep(coin, this.f.stepSize)) * price >= this.f.minNotional;
+  }
+
   #save(patch: Partial<TrendState>): void {
     this.s = { ...this.s, ...patch };
     this.d.save(this.s);
@@ -101,7 +123,7 @@ export class Trend {
   async #order(id: string): Promise<Order | null> {
     try {
       return (await this.d.rest.signed("GET", "/api/v3/order", {
-        symbol: SYMBOL,
+        symbol: this.#symbol,
         origClientOrderId: id,
       })) as Order;
     } catch (e) {
@@ -115,17 +137,17 @@ export class Trend {
     const qty = Number(order.executedQty);
     if (!(qty > 0)) return this.#save(patch);
     const trades = (await this.d.rest.signed("GET", "/api/v3/myTrades", {
-      symbol: SYMBOL,
+      symbol: this.#symbol,
       orderId: order.orderId,
       limit: 1000,
     })) as Trade[];
     const sum = (pick: (t: Trade) => string, asset?: string): number =>
       trades.reduce((n, t) => (asset && t.commissionAsset !== asset ? n : n + Number(pick(t))), 0);
-    if (!Array.isArray(trades) || Math.abs(sum((t) => t.qty) - qty) > 1e-9) {
+    if (!Array.isArray(trades) || Math.abs(sum((t) => t.qty) - qty) > 1e-9 * Math.max(1, qty)) {
       throw new Error("Binance has not listed every trade of the last order yet");
     }
     const quote = sum((t) => t.quoteQty);
-    const [feeCoin, feeCash] = [sum((t) => t.commission, "BTC"), sum((t) => t.commission, "USDT")];
+    const [feeCoin, feeCash] = [sum((t) => t.commission, this.s.asset), sum((t) => t.commission, "USDT")];
     const buy = order.side === "BUY";
     const coin = round8(this.s.coin + (buy ? qty : -qty) - feeCoin);
     const cash = round8(this.s.cash + (buy ? -quote : quote) - feeCash);
@@ -134,14 +156,14 @@ export class Trend {
     this.#save({
       coin,
       cash,
-      stopAt: coin * price >= this.f.minNotional ? stopAt : null,
+      stopAt: this.#sellable(coin, price) ? stopAt : null,
       ...(buy && day !== undefined ? { boughtDay: day } : {}),
       ...patch,
     });
     this.d.say(
-      `${buy ? "Bought" : "Sold"} ${qty} BTC at ${usd(price)} for ${usd(quote)} USDT.` +
+      `${buy ? "Bought" : "Sold"} ${qty} ${this.s.asset} at ${formatPrice(price)} for ${usd(quote)} USDT.` +
         (this.s.stopAt === null
-          ? ` The trend money is now ${usd(cash)} USDT (${((cash / this.s.money - 1) * 100).toFixed(1)}% since the start).`
+          ? ` Its money is now ${usd(cash)} USDT (${((cash / this.s.money - 1) * 100).toFixed(1)}% since the start).`
           : ""),
     );
   }
@@ -182,7 +204,7 @@ export class Trend {
     let cause = "";
     try {
       await this.d.rest.signed("POST", "/api/v3/order", {
-        symbol: SYMBOL,
+        symbol: this.#symbol,
         type: "MARKET",
         ...params,
         newClientOrderId: id,
@@ -222,10 +244,10 @@ export class Trend {
         await this.#syncStop();
         if (this.s.stop !== null || this.s.stopAt === null) return;
         // Also finds one that was placed although its answer got lost.
-        resting = await openStop(this.d.rest);
+        resting = await openStop(this.d.rest, this.s.asset);
         if (resting === null) {
           await this.d.rest.signed("POST", "/api/v3/order", {
-            symbol: SYMBOL,
+            symbol: this.#symbol,
             side: "SELL",
             type: "STOP_LOSS",
             quantity: floorToStep(this.s.coin, this.f.stepSize),
@@ -238,15 +260,15 @@ export class Trend {
         if (this.d.now() >= until) {
           const state =
             this.s.stop === null
-              ? `NO STOP-LOSS IS SET for ${this.s.coin} BTC.`
-              : `It is not known whether the stop-loss for ${this.s.coin} BTC is still on Binance.`;
+              ? `NO STOP-LOSS IS SET for ${this.s.coin} ${this.s.asset}.`
+              : `It is not known whether the stop-loss for ${this.s.coin} ${this.s.asset} is still on Binance.`;
           throw new Error(`${state} Trying again next run. ${(e as Error).message}`, { cause: e });
         }
         await this.d.sleep(5000);
         continue;
       }
       this.#save({ stop: resting });
-      return this.d.say(`The stop-loss at ${usd(this.s.stopAt)} is on Binance.`);
+      return this.d.say(`The stop-loss at ${formatPrice(this.s.stopAt)} is on Binance.`);
     }
   }
 
@@ -258,26 +280,26 @@ export class Trend {
       try {
         await this.#trySell(wait);
         if (this.s.stopAt === null) return;
-        why = "part of the BTC is still unsold.";
+        why = `part of the ${this.s.asset} is still unsold.`;
       } catch (e) {
         why = (e as Error).message;
       }
-      // It may have sold: no second order, and no stop-loss for BTC that may be gone.
+      // It may have sold: no second order, and no stop-loss for a coin that may be gone.
       if (this.s.pending !== null) throw new Error(why);
     }
     await this.#ensureStop().catch((e: unknown) => {
       why += ` ${(e as Error).message}`;
     });
     if (this.s.stopAt !== null)
-      throw new Error(`could not sell ${this.s.coin} BTC; trying again next run. ${why}`);
+      throw new Error(`could not sell ${this.s.coin} ${this.s.asset}; trying again next run. ${why}`);
   }
 
   async #trySell(wait?: true): Promise<void> {
-    const id = this.s.stop ?? (await openStop(this.d.rest));
+    const id = this.s.stop ?? (await openStop(this.d.rest, this.s.asset));
     if (id !== null) {
       this.#save({ stop: id });
       try {
-        await this.d.rest.signed("DELETE", "/api/v3/order", { symbol: SYMBOL, origClientOrderId: id });
+        await this.d.rest.signed("DELETE", "/api/v3/order", { symbol: this.#symbol, origClientOrderId: id });
       } catch (e) {
         // -2011: already gone. What became of it is read below.
         if (!(e instanceof BinanceApiError && e.binanceCode === -2011)) throw e;
@@ -286,26 +308,30 @@ export class Trend {
       if (this.s.stop !== null) throw new Error("the stop-loss order could not be cancelled.");
     }
     if (this.s.stopAt === null) return;
-    const { free } = (await balances(this.d.rest)).BTC;
+    const { free } = (await balances(this.d.rest, this.s.asset)).coin;
     const quantity = floorToStep(Math.min(this.s.coin, free), this.f.stepSize);
     await this.#market({ side: "SELL", quantity }, wait ? { wait } : {});
   }
 
   /** Bring the record in line with what happened on Binance since the last run. */
   async #sync(): Promise<void> {
-    this.f = await loadFilters(this.d.rest);
+    this.f = await loadFilters(this.d.rest, this.s.asset);
     await this.#settle();
     // Read before the stop-loss is checked: if it then still rests, this total was complete.
-    const { all } = (await balances(this.d.rest)).BTC;
+    const { all } = (await balances(this.d.rest, this.s.asset)).coin;
     await this.#syncStop();
-    if (this.s.stopAt === null || all + 1e-9 >= Number(floorToStep(this.s.coin, this.f.stepSize))) return;
+    if (
+      this.s.stopAt === null ||
+      all * (1 + 1e-9) + 1e-9 >= Number(floorToStep(this.s.coin, this.f.stepSize))
+    )
+      return;
     this.d.say(
-      `Binance shows ${all} BTC, but I bought ${this.s.coin}: it was sold or moved outside this program. I have stopped.`,
+      `Binance shows ${all} ${this.s.asset}, but I bought ${this.s.coin}: it was sold or moved outside this program. I have stopped.`,
     );
     this.#save({
       coin: all,
-      stopAt: all * this.s.stopAt >= this.f.minNotional ? this.s.stopAt : null,
-      stopped: "BTC was sold or moved outside this program",
+      stopAt: this.#sellable(all, this.s.stopAt) ? this.s.stopAt : null,
+      stopped: "the coin was sold or moved outside this program",
     });
   }
 
@@ -315,10 +341,10 @@ export class Trend {
     await this.#sync();
     let candles, signal;
     try {
-      candles = parseKlines(await this.d.rest.klines(SYMBOL, "1d", DAYS_NEEDED + 1));
+      candles = parseKlines(await this.d.rest.klines(this.#symbol, "1d", DAYS_NEEDED + 1));
       signal = gridSignal(candles, now);
     } catch (e) {
-      await this.#ensureStop(); // no signal is no reason to hold BTC unprotected
+      await this.#ensureStop(); // no signal is no reason to hold a coin unprotected
       throw e;
     }
     const price = candles.at(-1)!.close;
@@ -331,7 +357,8 @@ export class Trend {
     const running = signal.signal === "START" || signal.signal === "KEEP RUNNING";
     if (this.s.stopAt !== null) {
       if (!running || this.s.stopped !== null) {
-        if (!running) this.d.say(`${signal.day} closed at ${usd(signal.close)}, below the average: selling.`);
+        if (!running)
+          this.d.say(`${signal.day} closed at ${formatPrice(signal.close)}, below the average: selling.`);
         return this.#sell();
       }
       // The price is already through the stop and no order is resting: sell now.
@@ -340,7 +367,7 @@ export class Trend {
     }
     if (!running || this.s.stopped !== null || this.s.paused) return;
     if (now < this.s.waitUntil || this.s.boughtDay === signal.day) return;
-    const { free } = (await balances(this.d.rest)).USDT;
+    const { free } = (await balances(this.d.rest, this.s.asset)).usdt;
     const quoteOrderQty = floorToStep(this.s.cash, "0.01");
     if (free < Number(quoteOrderQty)) {
       throw new Error(
@@ -360,8 +387,8 @@ export class Trend {
   }
 }
 
-export async function loadFilters(rest: TrendDeps["rest"]): Promise<SymbolFilters> {
-  const info = (await rest.exchangeInfo(SYMBOL)) as {
+export async function loadFilters(rest: TrendDeps["rest"], asset: string): Promise<SymbolFilters> {
+  const info = (await rest.exchangeInfo(symbolOf(asset))) as {
     symbols?: { status?: string; orderTypes?: string[]; quoteOrderQtyMarketAllowed?: boolean }[];
   };
   const symbol = info?.symbols?.[0];
@@ -370,7 +397,7 @@ export async function loadFilters(rest: TrendDeps["rest"]): Promise<SymbolFilter
     !["MARKET", "STOP_LOSS"].every((t) => symbol.orderTypes?.includes(t)) ||
     symbol.quoteOrderQtyMarketAllowed !== true
   ) {
-    throw new Error(`Binance does not allow the orders this program needs on ${SYMBOL} right now`);
+    throw new Error(`Binance does not allow the orders this program needs on ${symbolOf(asset)} right now`);
   }
   return parseSymbolFilters(symbol);
 }
@@ -378,13 +405,16 @@ export async function loadFilters(rest: TrendDeps["rest"]): Promise<SymbolFilter
 /** Every check that can be made without placing an order; throws on the first that fails. */
 export async function checkStart(
   rest: TrendDeps["rest"],
+  asset: string,
   old: TrendState | null,
   money: number,
+  /** USDT that the other coins may still spend. */
+  reserved: number,
   now: number,
 ): Promise<TrendState> {
   if (!(money >= 20)) throw new Error("the amount must be at least 20 USDT");
   if (old && (old.stopAt !== null || old.pending !== null)) {
-    throw new Error("it still holds BTC or waits for an order; sell everything first (sell-all)");
+    throw new Error(`it still holds ${asset} or waits for an order; sell it first (sell-all)`);
   }
   const key = ((await rest.signed("GET", CREDENTIAL_RESTRICTION_PATH)) ?? {}) as Record<string, unknown>;
   if (key["enableWithdrawals"] !== false) throw new Error("turn withdrawals OFF for this API key");
@@ -394,14 +424,17 @@ export async function checkStart(
   const allowed = ["ipRestrict", "enableReading", "enableSpotAndMarginTrading"];
   const extra = Object.keys(key).filter((k) => key[k] === true && !allowed.includes(k));
   if (extra.length > 0) throw new Error(`turn off ${extra.join(", ")} for this API key`);
-  const f = await loadFilters(rest);
-  if ((await openStop(rest)) !== null) {
-    throw new Error("a stop-loss from this program is still open on Binance: sell that BTC there first");
+  const f = await loadFilters(rest, asset);
+  if ((await openStop(rest, asset)) !== null) {
+    throw new Error(`a stop-loss from this program is still open on Binance: sell that ${asset} there first`);
   }
-  const { free } = (await balances(rest)).USDT;
-  if (free < money) throw new Error(`only ${usd(free)} USDT is free in Spot`);
-  const price = parseKlines(await rest.klines(SYMBOL, "1m", 1))[0]?.close;
-  if (!(price !== undefined && price > 0)) throw new Error("no BTC price from Binance");
+  const { free } = (await balances(rest, asset)).usdt;
+  if (free < money + reserved) {
+    const kept = reserved > 0 ? `, and your other coins may still spend ${usd(reserved)} of it` : "";
+    throw new Error(`only ${usd(free)} USDT is free in Spot${kept}`);
+  }
+  const price = parseKlines(await rest.klines(symbolOf(asset), "1m", 1))[0]?.close;
+  if (!(price !== undefined && price > 0)) throw new Error(`no ${asset} price from Binance`);
   // Binance checks these like real orders, but does not place them.
   for (const params of [
     { side: "BUY", type: "MARKET", quoteOrderQty: floorToStep(money, "0.01") },
@@ -413,12 +446,13 @@ export async function checkStart(
     },
   ]) {
     try {
-      await rest.signed("POST", "/api/v3/order/test", { symbol: SYMBOL, ...params });
+      await rest.signed("POST", "/api/v3/order/test", { symbol: symbolOf(asset), ...params });
     } catch (e) {
-      if (placementRefusal(e) !== "insufficient balance") throw e; // it does not own the BTC yet
+      if (placementRefusal(e) !== "insufficient balance") throw e; // it does not own the coin yet
     }
   }
   return {
+    asset,
     startedAt: now,
     money,
     cash: money,
@@ -434,13 +468,14 @@ export async function checkStart(
 }
 
 const USAGE = `Usage (REAL money, on your live Binance account):
-  start AMOUNT   check everything, then let it trade this much USDT
-  run            one check of the signal; the control page does this every hour
-  sell-all       sell the BTC it bought and stop
-  pause, resume  stop or allow new buys; what it holds is still protected and sold on CLOSE
-  (nothing)      show what it holds`;
+  start AMOUNT [COIN]    check everything, then let it trade this much USDT (BTC if no coin is named)
+  run [COIN]             one check of the signal; the control page does this every hour
+  sell-all [COIN]        sell what it bought and stop
+  pause, resume [COIN]   stop or allow new buys; what it holds is still protected and sold on CLOSE
+  (nothing)              show what it holds
+Without a coin, a command is for every coin it trades. COIN is a name such as ETH.`;
 
-/** One command at a time. `sell-all` waits for its turn: an hourly run can be busy for many minutes
+/** One command per coin at a time. `sell-all` waits for its turn: an hourly run can be busy for many minutes
  *  exactly when Binance is in trouble, and a refused sell-all would stop nothing. */
 export async function takeTurn<T>(
   command: string,
@@ -456,7 +491,9 @@ export async function takeTurn<T>(
       const busy = why.includes("already held");
       if (command !== "sell-all" || !busy || waited >= 3600) {
         const notStopped = command === "sell-all" ? "NOTHING WAS STOPPED OR SOLD. " : "";
-        const hint = busy ? "another trend command is running; try again in a few minutes" : "cannot start";
+        const hint = busy
+          ? "another trend command is running for this coin; try again in a few minutes"
+          : "cannot start";
         throw new Error(`${notStopped}${hint} (${why})`, { cause: e });
       }
       if (waited === 0) {
@@ -485,12 +522,27 @@ export interface CommandDeps {
 
 /** One command, from the terminal or the control page. Returns what went wrong, or null; throws
  *  when nothing was done at all. */
-export async function runCommand(command: Command, amount: number, d: CommandDeps): Promise<string | null> {
-  const lock = await takeTurn(command, () => acquireDatabaseLock(TREND_FILE), d.sleep, d.tell);
+export async function runCommand(
+  command: Command,
+  asset: string,
+  amount: number,
+  d: CommandDeps,
+): Promise<string | null> {
+  const lock = await takeTurn(command, () => acquireDatabaseLock(trendFile(asset)), d.sleep, d.tell);
   try {
     await d.gotTurn();
     if (command === "start") {
-      const state = await checkStart(d.rest, loadTrend(), amount, Date.now());
+      const others = trendAssets()
+        .filter((a) => a !== asset)
+        .map((a) => loadTrend(a)!)
+        .filter(isActive);
+      if (others.length >= MAX_COINS) {
+        throw new Error(
+          `it already trades ${others.map((o) => o.asset).join(", ")}, and ${MAX_COINS} coins is the most. Stop one first`,
+        );
+      }
+      const reserved = others.reduce((n, o) => n + (o.stopped === null ? o.cash : 0), 0);
+      const state = await checkStart(d.rest, asset, loadTrend(asset), amount, reserved, Date.now());
       const ready = `all checks passed. From the next hourly check it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
       if (!(await d.send(ready))) {
         throw new Error("the Telegram message did not arrive, so it was not started");
@@ -499,7 +551,7 @@ export async function runCommand(command: Command, amount: number, d: CommandDep
       return null;
     }
     if (command === "pause" || command === "resume") {
-      const state = loadTrend();
+      const state = loadTrend(asset);
       if (state === null) throw new Error("not started yet");
       const next = { ...state, paused: command === "pause" };
       saveTrend(next);
@@ -513,9 +565,9 @@ export async function runCommand(command: Command, amount: number, d: CommandDep
     let failure: string | null = null;
     let recorded: TrendState | null = null as TrendState | null;
     try {
-      const state = loadTrend();
+      const state = loadTrend(asset);
       if (state === null)
-        throw new Error(`not started, or ${TREND_FILE} was lost: check Binance, then run start`);
+        throw new Error(`not started, or ${trendFile(asset)} was lost: check Binance, then run start`);
       trend = new Trend(
         {
           rest: d.rest,
@@ -534,8 +586,7 @@ export async function runCommand(command: Command, amount: number, d: CommandDep
     } catch (e) {
       failure = `PROBLEM: ${(e as Error).message}`;
       if (command === "sell-all" && recorded?.stopped) {
-        failure +=
-          "\nIt has stopped and buys no more, but may still hold BTC. The next check tries again to sell it.";
+        failure += `\nIt has stopped and buys no more, but may still hold ${asset}. The next check tries again to sell it.`;
       }
     }
     // The same problem is sent once a day, not every hour.
@@ -553,40 +604,60 @@ export async function runCommand(command: Command, amount: number, d: CommandDep
 }
 
 async function main(args: readonly string[]): Promise<void> {
-  const [command, amount] = args;
+  const [command, ...rest] = args;
   if (command === undefined) {
-    const s = loadTrend();
-    console.log(`${s ? `Trend trader ${formatTrend(s, Date.now())}` : "Not started."}\n\n${USAGE}`);
+    const all = formatTrends(Date.now());
+    console.log(`${all === null ? "Not started." : `Trend trader: it ${all}`}\n\n${USAGE}`);
     return;
   }
-  const start = command === "start" && /^\d+(\.\d+)?$/.test(amount ?? "") && args.length === 2;
-  const plain = ["run", "sell-all", "pause", "resume"].includes(command) && args.length === 1;
-  if (!start && !plain) throw new Error(USAGE);
+  const amount = command === "start" ? rest.shift() : "0";
+  const coin = rest.shift()?.toUpperCase();
+  if (
+    !["start", "run", "sell-all", "pause", "resume"].includes(command) ||
+    !/^\d+(\.\d+)?$/.test(amount ?? "") ||
+    (coin !== undefined && !isAsset(coin)) ||
+    rest.length > 0
+  ) {
+    throw new Error(USAGE);
+  }
+  const started = trendAssets();
+  // Nothing started: BTC, so that a lost record is reported and not passed over.
+  const coins = coin !== undefined ? [coin] : command === "start" || started.length === 0 ? ["BTC"] : started;
 
   // Node can be a container's first process, where Ctrl-C does nothing unless it is handled. Only while
-  // waiting: once the command has its turn, a sale must not be cut off halfway.
+  // waiting: once a command has its turn, a sale must not be cut off halfway.
   const cancel = (): void => {
     console.error("Cancelled. NOTHING WAS STOPPED OR SOLD.");
     process.exit(130);
   };
   process.on("SIGINT", cancel).on("SIGTERM", cancel);
-  const { rest, alerts } = connect();
-  const problem = await runCommand(command as Command, Number(amount), {
-    rest,
-    send: async (text) => {
-      console.log(text);
-      return alerts.send(`Trend trader: ${text}`);
-    },
-    log: console.log,
-    tell: console.error,
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    gotTurn: async () => {
-      await new Promise((r) => setImmediate(r)); // deliver a Ctrl-C that came during the last try
-      process.off("SIGINT", cancel).off("SIGTERM", cancel);
-    },
-  });
-  // Exit 1 also stops a cron line's ping, so the outside watchdog speaks up.
-  if (problem !== null) process.exitCode = 1;
+  const { rest: binance, alerts } = connect();
+  const one = async (asset: string): Promise<void> => {
+    try {
+      const problem = await runCommand(command as Command, asset, Number(amount), {
+        rest: binance,
+        send: async (text) => {
+          console.log(`${asset}: ${text}`);
+          return alerts.send(`Trend trader ${asset}: ${text}`);
+        },
+        log: (text) => console.log(`${asset}: ${text}`),
+        tell: (text) => console.error(`${asset}: ${text}`),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        gotTurn: async () => {
+          await new Promise((r) => setImmediate(r)); // deliver a Ctrl-C that came during the last try
+          process.off("SIGINT", cancel).off("SIGTERM", cancel);
+        },
+      });
+      // Exit 1 also stops a cron line's ping, so the outside watchdog speaks up.
+      if (problem !== null) process.exitCode = 1;
+    } catch (e) {
+      console.error(`${asset}: ${(e as Error).message}`);
+      process.exitCode = 1;
+    }
+  };
+  // Every coin stops at once, even while another one is busy.
+  if (command === "sell-all") await Promise.all(coins.map(one));
+  else for (const asset of coins) await one(asset);
 }
 
 /** The live exchange and Telegram, with the keys from the environment. */

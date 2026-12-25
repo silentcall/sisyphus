@@ -22,7 +22,7 @@ import {
   type TrackName,
   type Tracks,
 } from "./tracks.js";
-import { formatTrend, loadTrend } from "./trendState.js";
+import { formatTrends } from "./trendState.js";
 
 const DAY_MS = 86_400_000;
 export const AVERAGE_DAYS = 50;
@@ -227,10 +227,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     klines: () => rest.klines(SYMBOL, "1d", DAYS_NEEDED + 1),
     hourly: () => rest.klines(SYMBOL, "1h", 1000),
     tracks: loadTracks,
-    auto: () => {
-      const trend = loadTrend();
-      return trend && formatTrend(trend, Date.now());
-    },
+    auto: () => formatTrends(Date.now()),
     send: (text) => alerts.send(text),
     nowMs: Date.now(),
     log: (m) => console.log(m),

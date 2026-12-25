@@ -54,15 +54,21 @@
           <p id="headline" class="headline"></p>
           <p id="headline-detail" class="headline-detail"></p>
         </div>
-        <p id="outcome" class="notice" role="status" hidden></p>
+        <div id="outcomes" class="outcomes" role="status"></div>
       </header>
 
       <div class="desk">
         <section class="card desk-chart" aria-labelledby="chart-title">
-          <h2 id="chart-title" class="section-title">BTC against its 50-day average</h2>
+          <div class="chart-head">
+            <h2 id="chart-title" class="section-title">Price against the 50-day average</h2>
+            <label class="theme-pick">
+              <span class="visually-hidden">Coin on the chart</span>
+              <select id="chart-coin" class="theme-select"></select>
+            </label>
+          </div>
           <p id="market-line" class="market-line"></p>
           <ul class="line-legend">
-            <li class="key-price">BTC price</li>
+            <li id="key-price" class="key-price"></li>
             <li class="key-average">50-day average</li>
             <li id="key-stop" class="key-stop" hidden>Your stop-loss</li>
           </ul>
@@ -72,7 +78,7 @@
             role="img"
             tabindex="0"
             aria-describedby="chart-day"
-            aria-label="Line chart of the BTC price and its 50-day average over 90 days. Use the arrow keys to read one day at a time."
+            aria-label="Line chart of the price and its 50-day average over 90 days. Use the arrow keys to read one day at a time."
           ></div>
           <p class="chart-dates"><span id="chart-from"></span><span id="chart-to"></span></p>
           <p id="chart-day" class="chart-summary" aria-live="polite"></p>
@@ -83,7 +89,7 @@
                 <thead>
                   <tr>
                     <th scope="col">Day</th>
-                    <th scope="col">BTC price</th>
+                    <th scope="col">Price</th>
                     <th scope="col">50-day average</th>
                     <th scope="col">Difference</th>
                   </tr>
@@ -95,29 +101,65 @@
         </section>
 
         <section class="card desk-trader" aria-labelledby="trader-title">
-          <h2 id="trader-title" class="section-title">Trader</h2>
-          <dl id="trader-facts" class="facts"></dl>
-          <form id="start-form" class="stack" hidden>
-            <label class="field">
-              <span class="field-label">Amount to trade, in USDT</span>
-              <input id="start-amount" class="field-input" inputmode="decimal" placeholder="50" required />
-            </label>
-            <p class="hint">Begin with 20 to 50 USDT. Add more only after one full buy and sell.</p>
-            <button class="button button-primary" type="submit">Start trading</button>
-          </form>
-          <div id="trader-actions" class="actions">
+          <h2 id="trader-title" class="section-title">Your coins</h2>
+          <p id="no-traders" class="hint" hidden>Nothing is traded yet. Choose a coin below.</p>
+          <div id="traders"></div>
+          <div class="actions">
             <button id="check" class="button" type="button">Check now</button>
-            <button id="pause" class="button" type="button">Pause new buys</button>
-            <button id="resume" class="button" type="button">Resume buying</button>
-            <button id="change" class="button" type="button" aria-expanded="false" aria-controls="start-form">
-              Change the amount
+            <button id="sell-everything" class="button button-alarm" type="button" hidden>
+              Sell everything
             </button>
-            <button id="cancel" class="button" type="button">Cancel the sale</button>
-            <button id="sell-all" class="button button-alarm" type="button">Sell everything</button>
           </div>
           <p id="check-line" class="hint"></p>
           <p id="watchdog" class="hint" hidden>
             Nothing outside this server tells you if it stops. Set WATCHDOG_URL, as the README explains.
+          </p>
+        </section>
+
+        <section class="card desk-coins" aria-labelledby="coins-title">
+          <h2 id="coins-title" class="section-title">Choose a coin</h2>
+          <p id="coins-line" class="market-line"></p>
+          <div class="coins-body">
+            <div class="table-scroll">
+              <table class="days-table coins-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Coin</th>
+                    <th scope="col">Today it would</th>
+                    <th scope="col">Traded per day</th>
+                    <th scope="col">Usual daily move</th>
+                    <th scope="col">Price, 12 months</th>
+                    <th scope="col">Our rule, 12 months</th>
+                  </tr>
+                </thead>
+                <tbody id="coins-rows"></tbody>
+              </table>
+            </div>
+            <div class="coins-side">
+              <section class="ai" aria-labelledby="ai-title">
+                <h3 id="ai-title" class="ai-title">What the AI thinks</h3>
+                <div id="ai-text" class="advice"></div>
+                <p id="ai-score" class="hint"></p>
+              </section>
+              <form id="start-form" class="stack">
+                <label class="field">
+                  <span id="start-label" class="field-label"></span>
+                  <input
+                    id="start-amount"
+                    class="field-input"
+                    inputmode="decimal"
+                    placeholder="50"
+                    required
+                  />
+                </label>
+                <p id="start-hint" class="hint"></p>
+                <button id="start-go" class="button button-primary" type="submit"></button>
+              </form>
+            </div>
+          </div>
+          <p class="hint">
+            Past results do not promise future ones. Coins usually fall together, so more coins protect you
+            less than it seems.
           </p>
         </section>
 
@@ -154,9 +196,7 @@
 
         <section class="card desk-results" aria-labelledby="results-title">
           <h2 id="results-title" class="section-title">Results of all your money</h2>
-          <p class="card-eyebrow">
-            Trader, grid and USDT together. Enter the total from Binance once a week.
-          </p>
+          <p class="card-eyebrow">Coins, grid and USDT together. Enter the total from Binance once a week.</p>
           <div id="results-lines" class="advice"></div>
           <p id="results-due" class="notice notice-warn" hidden>Your weekly total is due.</p>
           <form id="results-form" class="stack">

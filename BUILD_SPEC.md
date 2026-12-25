@@ -2570,3 +2570,46 @@ through Tailscale, with the password asked again for sensitive actions. This cov
 - The page never shows, takes or changes an API key. It listens on 127.0.0.1:8790 of the host only.
 
 Build order: 92. Control page for the trend trader.
+
+## Amendment 2026-12-25 — Choice of coin, with an AI analysis
+
+The operator wants to choose which coins the trend trader trades, helped by an AI analysis that
+is ready when they sign in. This changes 2026-12-24b and 24c (BTC only) and lifts, for this page
+only, two limits of 2026-12-23b: choice of pair, and no AI next to the live bot. Sisyphus is unchanged.
+
+**1. Up to three coins**
+
+- Each coin has its own money, record, lock, stop-loss, 7-day wait and -50% limit, under the
+  rules of 2026-12-24b. BTC keeps `trend.json`; another coin uses `trend-COIN.json`.
+- At most 3 coins trade at once. A coin that is stopped and holds nothing does not count.
+- `start` also needs enough free USDT for what the other coins have not spent yet.
+- The hourly check takes the coins one after another. A problem with one does not keep the
+  others from being checked.
+- Commands name a coin. Without one, `run`, `sell-all`, `pause` and `resume` mean every coin,
+  and `start` means BTC.
+
+**2. The list of coins** (`src/coins.ts`)
+
+- Once a day after the daily close: the 10 USDT coins with the highest trading volume over 30
+  days. Left out: stablecoins, wrapped coins, gold, and coins with less than 14 months of prices.
+- For each: signal, volume, usual daily move, price change and the result of the trader's own
+  rule over 12 months, after costs. The page's `start` accepts only BTC, a coin on the list or a coin
+  with a record.
+
+**3. The AI's view**
+
+- One OpenAI call a day with the model, price table and 5 USD monthly cap of 2026-12-23d. The
+  key is `OPENAI_API_KEY` in `env/trend.env`; without it the list works on its own. A failed call is
+  tried at most 3 times a day.
+- It gets the numbers of the list and nothing about the account, money, positions or keys. It
+  answers with none, one or two coins from the list, the reason and the main risk.
+- It cannot start, stop, buy or sell. Nothing in the trader reads its answer; only the operator
+  chooses, with the password. A failure is shown on the page and never counts as a failed check.
+- Its picks are stored. After 30 days each is compared with BTC over the same days, and the page
+  shows the average.
+
+**4. Out of scope**
+
+Automatic switching between coins, news, other exchanges, and more than one AI call a day.
+
+Build order: 93. Choice of coin (items 1 to 3).

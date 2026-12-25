@@ -28,6 +28,11 @@ function notice(node, text, bad = false) {
 
 const whole = (n) => Math.round(n).toLocaleString("en-US");
 const money = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** A price needs more digits when one coin costs less than a dollar. */
+const priceOf = (n) =>
+  n >= 1000 ? whole(n) : n >= 10 ? money(n) : n.toLocaleString("en-US", { maximumSignificantDigits: 4 });
+const amountOf = (n) => n.toLocaleString("en-US", { maximumFractionDigits: 8 });
+const signed = (r) => `${r >= 0 ? "+" : "-"}${percent(r)}`;
 const percent = (r) => `${Math.abs(r * 100).toFixed(1)}%`;
 const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const date = (ms) => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
@@ -37,7 +42,8 @@ const dayName = (iso) =>
 
 let latest = null;
 let timer = null;
-let changing = false;
+/** The coin in the picker, which is also the one on the chart. */
+let chosen = "BTC";
 
 async function api(path, body) {
   let res;
@@ -96,7 +102,7 @@ const H = 300;
 const PAD = 14;
 let chart = null;
 
-function drawChart(points, stopAt) {
+function drawChart(asset, points, stopAt) {
   const box = $("chart");
   box.replaceChildren();
   show($("key-stop"), stopAt !== null);
@@ -123,7 +129,7 @@ function drawChart(points, stopAt) {
     .find((s) => (high - low) / s <= 4);
   for (let v = Math.ceil(low / step) * step; v <= high; v += step) {
     root.append(svg("line", { x1: 0, x2: W, y1: y(v), y2: y(v) }, "chart-grid"));
-    const t = tag(v, whole(v), "chart-tag-left");
+    const t = tag(v, priceOf(v), "chart-tag-left");
     t.node.style.top = `${t.top}%`;
   }
   root.append(svg("polyline", { points: line((p) => p.average) }, "chart-benchmark"));
@@ -138,7 +144,7 @@ function drawChart(points, stopAt) {
 
   // The names sit at the right end, pushed apart when two lines meet there.
   const last = points.at(-1);
-  const ends = [tag(last.close, "BTC", "chart-tag-strong"), tag(last.average, "average", "")];
+  const ends = [tag(last.close, asset, "chart-tag-strong"), tag(last.average, "average", "")];
   if (stopAt !== null) ends.push(tag(stopAt, "stop-loss", ""));
   ends.sort((a, b) => a.top - b.top);
   let at = 4;
@@ -153,7 +159,7 @@ function drawChart(points, stopAt) {
     end.node.style.top = `${end.top}%`;
   }
 
-  chart = { points, x, cursor, index: points.length - 1 };
+  chart = { asset, points, x, cursor, index: points.length - 1 };
   $("chart-from").textContent = dayName(points[0].day);
   $("chart-to").textContent = "Today";
   readDay(points.length - 1, false);
@@ -163,7 +169,7 @@ function drawChart(points, stopAt) {
       const head = el("th", "", dayName(p.day));
       head.scope = "row";
       const gap = p.close / p.average - 1;
-      row.append(head, el("td", "", whole(p.close)), el("td", "", whole(p.average)));
+      row.append(head, el("td", "", priceOf(p.close)), el("td", "", priceOf(p.average)));
       row.append(el("td", "", `${percent(gap)} ${gap >= 0 ? "above" : "below"}`));
       return row;
     }),
@@ -180,7 +186,7 @@ function readDay(index, visible = true) {
   chart.cursor.setAttribute("visibility", visible ? "visible" : "hidden");
   const today = chart.index === chart.points.length - 1;
   $("chart-day").textContent =
-    `${today ? "Today so far" : dayName(p.day)}: BTC ${whole(p.close)}, average ${whole(p.average)}`;
+    `${today ? "Today so far" : dayName(p.day)}: ${chart.asset} ${priceOf(p.close)}, average ${priceOf(p.average)}`;
 }
 
 $("chart").addEventListener("pointermove", (e) => {
@@ -208,31 +214,110 @@ const facts = (node, rows) =>
     }),
   );
 
-const NAMES = { start: "Start trading", "sell-all": "Sell everything", pause: "Pause", resume: "Resume" };
+const NAMES = { start: "Start trading", "sell-all": "Sell and stop", pause: "Pause", resume: "Resume" };
 
-function render(s) {
-  const { headline: h, market, trader, check, job, outcome, grid, results } = s;
-  $("headline").textContent = h.title;
-  $("headline").className = `headline headline-${h.tone}`;
-  $("headline-detail").textContent = h.detail;
-
-  if (job) {
-    const text = job.waiting
+function renderOutcomes(s) {
+  const lines = [];
+  for (const j of s.jobs) {
+    const text = j.waiting
       ? "Waiting for a running check to finish. NOTHING IS STOPPED OR SOLD YET. This can take some minutes; you may close the page."
-      : `${NAMES[job.command]}: working on it.`;
-    notice($("outcome"), text);
-  } else if (outcome && (outcome.problem !== null || s.now - outcome.at < 120_000)) {
-    notice(
-      $("outcome"),
-      `${NAMES[outcome.command]}: ${outcome.problem ?? "done."}`,
-      outcome.problem !== null,
-    );
-  } else {
-    notice($("outcome"), null);
+      : `${NAMES[j.command]}: working on it.`;
+    lines.push([`${j.asset}: ${text}`, false]);
   }
+  for (const o of s.outcomes) {
+    if (o.problem === null && s.now - o.at >= 120_000) continue;
+    lines.push([`${o.asset}: ${NAMES[o.command]}: ${o.problem ?? "done."}`, o.problem !== null]);
+  }
+  const key = JSON.stringify(lines);
+  if ($("outcomes").dataset.key === key) return; // the same words are not read out again
+  $("outcomes").dataset.key = key;
+  $("outcomes").replaceChildren(
+    ...lines.map(([text, bad]) => el("p", `notice${bad ? " notice-alarm" : ""}`, text)),
+  );
+}
 
+/** One block per coin, kept between refreshes so that a button never loses the focus. */
+const blocks = new Map();
+
+function traderBlock(asset) {
+  const box = el("section", "trader");
+  const title = el("h3", "trader-title");
+  const detail = el("p", "hint");
+  const rows = el("dl", "facts");
+  const actions = el("div", "actions");
+  const button = (text, run, className = "button") => {
+    const b = el("button", className, text);
+    b.type = "button";
+    b.addEventListener("click", run);
+    actions.append(b);
+    return b;
+  };
+  const send = (action) => async () => {
+    if (await act({ action, coin: asset }, detail)) await refresh();
+  };
+  const block = {
+    box,
+    title,
+    detail,
+    rows,
+    pause: button("Pause new buys", send("pause")),
+    resume: button("Resume buying", () => askResume(asset)),
+    change: button("Change the amount", () => choose(asset, true)),
+    cancel: button("Cancel the sale", send("cancel")),
+    sell: button("", () => askSell(asset), "button button-alarm"),
+  };
+  box.append(title, detail, rows, actions);
+  return block;
+}
+
+const holds = (t) => t.unreadable || t.holding || t.pending;
+
+function renderTrader(t, s) {
+  if (!blocks.has(t.asset)) blocks.set(t.asset, traderBlock(t.asset));
+  const b = blocks.get(t.asset);
+  const job = s.jobs.find((j) => j.asset === t.asset);
+  b.title.textContent = t.headline.title.includes(t.asset)
+    ? t.headline.title
+    : `${t.asset}: ${t.headline.title}`;
+  notice(b.detail, t.headline.detail, t.headline.tone === "alarm");
+  b.detail.className = t.headline.tone === "alarm" ? "notice notice-alarm" : "hint";
+
+  const rows = [];
+  if (!t.unreadable) {
+    if (t.holding) rows.push(["Holds", `${amountOf(t.coin)} ${t.asset}`]);
+    rows.push(["USDT in its share", money(t.cash)]);
+    if (t.value !== null) {
+      const gain = t.value - t.money;
+      const sign = gain >= 0 ? "+" : "-";
+      if (t.holding) rows.push(["Worth now", `${money(t.value)} USDT`]);
+      rows.push([
+        `Result on ${money(t.money)}`,
+        `${sign}${money(Math.abs(gain))} (${sign}${percent(gain / t.money)})`,
+        Math.abs(gain) < 0.005 ? "" : gain > 0 ? "figure-up" : "figure-down",
+      ]);
+    }
+    if (t.holding) rows.push(["Stop-loss", t.stopSet ? priceOf(t.stopAt) : "NOT SET"]);
+    if (t.pending) rows.push(["Last order", "Result not known yet"]);
+    if (t.waitUntil !== null) rows.push(["Buys again after", when(t.waitUntil)]);
+    if (t.paused) rows.push(["New buys", "Paused"]);
+  }
+  facts(b.rows, rows);
+  const active = !t.unreadable && t.stopped === null;
+  b.box.classList.toggle("trader-over", !active && !holds(t));
+  show(b.pause, active && !t.paused);
+  show(b.resume, active && t.paused);
+  show(b.change, active && !holds(t));
+  show(b.cancel, Boolean(job?.waiting));
+  show(b.sell, !t.unreadable && (active || holds(t)));
+  b.sell.textContent = holds(t) ? `Sell all ${t.asset} and stop` : `Stop trading ${t.asset}`;
+  for (const x of [b.pause, b.resume, b.change, b.sell]) x.disabled = Boolean(job);
+  return b.box;
+}
+
+function renderMarket(s) {
+  const { market, traders, coins } = s;
   const parts = [];
-  if (market.price !== null) parts.push(`BTC is at ${whole(market.price)}.`);
+  if (market.price !== null) parts.push(`${market.asset} is at ${priceOf(market.price)}.`);
   if (market.signal) {
     const gap = market.signal.close / market.signal.average - 1;
     parts.push(`The last day closed ${percent(gap)} ${gap >= 0 ? "above" : "below"} the average.`);
@@ -245,47 +330,129 @@ function render(s) {
     );
   }
   $("market-line").textContent = parts.join(" ");
-  if (chart === null || document.activeElement !== $("chart")) {
-    if (!$("chart").matches(":hover")) drawChart(market.points, trader?.stopAt ?? null);
+  $("key-price").textContent = `${market.asset} price`;
+  const names = [
+    ...new Set(["BTC", chosen, ...traders.map((t) => t.asset), ...coins.list.map((c) => c.coin)]),
+  ];
+  if ($("chart-coin").dataset.names !== names.join()) {
+    $("chart-coin").dataset.names = names.join();
+    $("chart-coin").replaceChildren(...names.map((n) => el("option", "", n)));
+  }
+  $("chart-coin").value = chosen;
+  const reading = document.activeElement === $("chart") || $("chart").matches(":hover");
+  if (chart?.asset !== market.asset || !reading) {
+    const mine = traders.find((t) => t.asset === market.asset);
+    drawChart(market.asset, market.points, mine?.stopAt ?? null);
+  }
+}
+
+const MILLION = 1_000_000;
+const volumeOf = (n) =>
+  n >= 1000 * MILLION ? `${(n / MILLION / 1000).toFixed(1)}bn` : `${whole(n / MILLION)}m`;
+const colour = (r) => (r >= 0 ? "figure-up" : "figure-down");
+
+function renderCoins(s) {
+  const { list, ai, aiReady, aiProblem, busy, problem, day, score, picks, scoreDays } = s.coins;
+  $("coins-line").textContent =
+    list.length === 0
+      ? problem !== null
+        ? `The list could not be made: ${problem}. It tries again in a few minutes. You can still choose BTC.`
+        : "Today's list is not ready yet. You can already choose BTC."
+      : `The most traded coins on Binance, after the close of ${dayName(day)}.` +
+        (problem === null ? "" : ` A newer list could not be made: ${problem}.`);
+  const key = JSON.stringify([list, ai, chosen]);
+  if ($("coins-rows").dataset.key !== key) {
+    $("coins-rows").dataset.key = key;
+    const focused = document.activeElement?.name === "coin";
+    $("coins-rows").replaceChildren(
+      ...list.map((c) => {
+        const row = el("tr", c.coin === chosen ? "chosen" : "");
+        const head = el("th");
+        head.scope = "row";
+        const label = el("label", "coin-pick");
+        const radio = el("input");
+        Object.assign(radio, { type: "radio", name: "coin", value: c.coin, checked: c.coin === chosen });
+        radio.addEventListener("change", () => choose(c.coin));
+        label.append(radio, el("span", "", c.coin));
+        if (ai?.picks.some((p) => p.coin === c.coin)) label.append(el("span", "coin-tag", "AI pick"));
+        head.append(label);
+        const running = c.signal === "START" || c.signal === "KEEP RUNNING";
+        row.append(head, el("td", "", running ? "buy" : "wait"), el("td", "", volumeOf(c.volume)));
+        row.append(el("td", "", percent(c.move)), el("td", colour(c.year), signed(c.year)));
+        row.append(el("td", colour(c.rule), signed(c.rule)));
+        return row;
+      }),
+    );
+    if (focused) document.querySelector("input[name=coin]:checked")?.focus();
   }
 
-  // Trader
-  const rows = [];
-  if (trader) {
-    rows.push(["Holds", trader.holding ? `${trader.coin.toFixed(8)} BTC` : "No BTC"]);
-    rows.push(["USDT in its share", money(trader.cash)]);
-    if (trader.value !== null) {
-      const gain = trader.value - trader.money;
-      const sign = gain >= 0 ? "+" : "-";
-      rows.push(["Worth now", `${money(trader.value)} USDT`]);
-      rows.push([
-        `Result on ${money(trader.money)}`,
-        `${sign}${money(Math.abs(gain))} (${sign}${percent(gain / trader.money)})`,
-        Math.abs(gain) < 0.005 ? "" : gain > 0 ? "figure-up" : "figure-down",
-      ]);
-    }
-    if (trader.holding) rows.push(["Stop-loss", trader.stopSet ? money(trader.stopAt) : "NOT SET"]);
-    if (trader.pending) rows.push(["Last order", "Result not known yet"]);
-    if (trader.waitUntil !== null) rows.push(["Buys again after", when(trader.waitUntil)]);
-    if (trader.paused) rows.push(["New buys", "Paused"]);
+  const lines = [];
+  if (ai) {
+    lines.push(ai.summary);
+    if (ai.picks.length === 0) lines.push("It picks nothing today.");
+    for (const p of ai.picks) lines.push(`${p.coin}: ${p.why} The risk: ${p.risk}`);
+  } else if (!aiReady) {
+    lines.push(
+      "Not set up. Add OPENAI_API_KEY on the server, as the README explains. The list works without it.",
+    );
+  } else if (aiProblem !== null) {
+    lines.push(`No answer from the AI today: ${aiProblem}. The list works without it.`);
+  } else {
+    lines.push(busy ? "It is reading today's list…" : "Not ready yet.");
   }
-  facts($("trader-facts"), rows);
+  $("ai-text").replaceChildren(...lines.map((text) => el("p", "", text)));
+  $("ai-score").textContent = score
+    ? `${scoreDays} days after its picks, the price had moved ${signed(score.coin)} on average; BTC ${signed(score.btc)} (${score.picks} picks).`
+    : picks > 0
+      ? `Its picks are compared with BTC after ${scoreDays} days. None is that old yet.`
+      : "";
+  renderStart(s);
+}
 
-  const inMarket = Boolean(trader && (trader.holding || trader.pending));
-  const idle = !s.unreadable && !inMarket;
-  const needsStart = idle && (!trader || trader.stopped !== null);
-  if (!idle || !trader) changing = false;
-  show($("start-form"), (needsStart || changing) && !job);
-  show($("check"), Boolean(trader));
-  show($("pause"), Boolean(trader) && trader.stopped === null && !trader.paused);
-  show($("resume"), Boolean(trader) && trader.stopped === null && trader.paused);
-  show($("change"), idle && !needsStart);
-  $("change").setAttribute("aria-expanded", String(changing));
-  show($("cancel"), Boolean(job?.waiting));
-  show($("sell-all"), inMarket);
-  $("check").disabled = check.running || Boolean(job);
+function renderStart(s) {
+  const mine = s.traders.find((t) => t.asset === chosen);
+  const trading = Boolean(mine) && !mine.unreadable && mine.stopped === null;
+  const used = s.traders.filter((t) => t.asset !== chosen && (holds(t) || t.stopped === null)).length;
+  $("start-label").textContent = `Amount to trade in ${chosen}, in USDT`;
+  $("start-go").textContent = trading ? `Change ${chosen} to this amount` : `Start trading ${chosen}`;
+  const blocked =
+    mine && holds(mine)
+      ? `It already trades ${chosen}. Sell that first to change the amount.`
+      : used >= s.maxCoins
+        ? `It already trades ${s.maxCoins} coins, which is the most. Stop one first.`
+        : null;
+  $("start-hint").textContent =
+    blocked ?? "Begin with 20 to 50 USDT for each coin. Add more only after one full buy and sell.";
+  $("start-go").disabled =
+    blocked !== null || s.jobs.some((j) => j.command === "start" || j.asset === chosen);
+}
+
+/** Chooses a coin for the picker and the chart; `write` goes on to the amount. */
+function choose(coin, write = false) {
+  chosen = coin;
+  if (latest) render(latest);
+  if (write) $("start-amount").focus();
+  void refresh();
+}
+$("chart-coin").addEventListener("change", () => choose($("chart-coin").value));
+
+function render(s) {
+  const { headline: h, check, grid, results } = s;
+  $("headline").textContent = h.title;
+  $("headline").className = `headline headline-${h.tone}`;
+  $("headline-detail").textContent = h.detail;
+  renderOutcomes(s);
+  renderMarket(s);
+
+  const boxes = s.traders.map((t) => renderTrader(t, s));
+  if (boxes.length !== $("traders").children.length || boxes.some((b, i) => $("traders").children[i] !== b)) {
+    $("traders").replaceChildren(...boxes);
+  }
+  show($("no-traders"), s.traders.length === 0);
+  show($("check"), s.traders.length > 0);
+  $("check").disabled = check.running;
   $("check").textContent = check.running ? "Checking…" : "Check now";
-  for (const id of ["pause", "resume", "change", "sell-all"]) $(id).disabled = Boolean(job);
+  show($("sell-everything"), s.traders.filter(holds).length > 1);
   $("check-line").textContent = [
     check.last
       ? `Last check ${when(check.last.at)}${check.last.problem === null ? ", all well." : ", failed."}`
@@ -293,6 +460,7 @@ function render(s) {
     `Next check ${check.next <= s.now ? "now" : time(check.next)}.`,
   ].join(" ");
   show($("watchdog"), !s.watchdog);
+  renderCoins(s);
 
   // Grid
   $("grid-advice").textContent =
@@ -352,10 +520,11 @@ $("results-kind").addEventListener("change", renderResultsForm);
 
 async function refresh() {
   clearTimeout(timer);
-  const { status, body } = await api("/api/status");
+  const { status, body } = await api(`/api/status?coin=${chosen}`);
   if (status === 401) return toGate();
   if (status === 200) {
-    const finished = latest && ((latest.job && !body.job) || (latest.check.running && !body.check.running));
+    const finished =
+      latest && (body.jobs.length < latest.jobs.length || (latest.check.running && !body.check.running));
     latest = body;
     show($("gate"), false);
     show($("page"), true);
@@ -373,7 +542,10 @@ async function refresh() {
     notice($("login-error"), body.error ?? "The server does not answer.", true);
   }
   clearTimeout(timer);
-  timer = setTimeout(refresh, latest?.job || latest?.check.running ? 2_000 : 10_000);
+  const soon =
+    latest &&
+    (latest.jobs.length > 0 || latest.check.running || latest.coins.busy || latest.market.at === null);
+  timer = setTimeout(refresh, soon ? 2_000 : 10_000);
 }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && latest) void refresh();
@@ -385,6 +557,7 @@ const KINDS = {
   trader: "Trader",
   daily: "Daily message",
   record: "You recorded",
+  ai: "AI analysis",
   "web-auth": "Sign-in",
   page: "Page",
 };
@@ -459,59 +632,81 @@ const clean = (id) => plainAmount($(id).value.trim());
 $("start-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const amount = clean("start-amount");
+  const coin = chosen;
   ask({
-    title: `Trade ${amount} USDT of real money?`,
+    title: `Trade ${amount} USDT of real money in ${coin}?`,
     lines: [
       "It checks your key, your balance and both order types first.",
-      "It buys BTC at the next hourly check if BTC is above its average, with a stop-loss 25% below the price.",
+      `It buys ${coin} at the next hourly check if ${coin} is above its average, with a stop-loss 25% below the price.`,
       "It stops for good if it loses half of this amount.",
-      ...(latest.trader ? ["Its own result starts again from zero."] : []),
+      ...(latest.traders.some((t) => t.asset === coin) ? ["Its own result starts again from zero."] : []),
     ],
-    go: "Start trading",
-    body: { action: "start", args: [amount] },
-    then: () => (changing = false),
+    go: `Start trading ${coin}`,
+    body: { action: "start", coin, args: [amount] },
+    then: () => $("start-form").reset(),
   });
 });
 
-$("sell-all").addEventListener("click", () => {
-  const { trader, market, check } = latest;
-  const worth = market.price === null ? "" : `, about ${money(trader.coin * market.price)} USDT,`;
+const NOT_TOUCHED = "It does not touch your Binance grid or coins you bought yourself.";
+const checkRunning = () =>
+  latest.check.running ? ["A check is running. The sale may wait until it has finished."] : [];
+
+function askSell(asset) {
+  const t = latest.traders.find((x) => x.asset === asset);
+  if (!holds(t)) {
+    ask({
+      title: `Stop trading ${asset}?`,
+      lines: [`It holds no ${asset}, so nothing is sold. It buys none until you start it again.`],
+      go: `Stop trading ${asset}`,
+      alarm: true,
+      body: { action: "sell-all", coin: asset },
+    });
+    return;
+  }
+  const worth = t.value === null ? "" : `, about ${money(t.value - t.cash)} USDT,`;
+  ask({
+    title: `Sell all ${asset}?`,
+    lines: [
+      `Sells ${amountOf(t.coin)} ${asset}${worth} at the market price.`,
+      `Then it stops and buys no ${asset} until you start it again.`,
+      NOT_TOUCHED,
+      ...checkRunning(),
+    ],
+    go: `Sell all ${asset}`,
+    alarm: true,
+    body: { action: "sell-all", coin: asset },
+  });
+}
+
+$("sell-everything").addEventListener("click", () =>
   ask({
     title: "Sell everything?",
     lines: [
-      `Sells ${trader.coin.toFixed(8)} BTC${worth} at the market price.`,
-      "Then it stops and buys nothing until you start it again.",
-      "It does not touch your Binance grid or BTC you bought yourself.",
-      ...(check.running ? ["A check is running. The sale waits until it has finished."] : []),
+      `Sells all it holds at the market price: ${latest.traders
+        .filter(holds)
+        .map((t) => t.asset)
+        .join(", ")}.`,
+      "Then every coin stops, and nothing is bought until you start one again.",
+      NOT_TOUCHED,
+      ...checkRunning(),
     ],
     go: "Sell everything",
     alarm: true,
     body: { action: "sell-all" },
-  });
-});
-
-$("resume").addEventListener("click", () =>
-  ask({
-    title: "Resume buying?",
-    lines: ["It may buy BTC again at the next hourly check."],
-    go: "Resume buying",
-    body: { action: "resume" },
   }),
 );
 
-for (const id of ["check", "pause", "cancel"]) {
-  $(id).addEventListener("click", async () => {
-    $(id).disabled = true;
-    const ok = await act({ action: id }, $("outcome"));
-    $(id).disabled = false;
-    if (ok) await refresh();
+function askResume(asset) {
+  ask({
+    title: `Resume buying ${asset}?`,
+    lines: [`It may buy ${asset} again at the next hourly check.`],
+    go: "Resume buying",
+    body: { action: "resume", coin: asset },
   });
 }
 
-$("change").addEventListener("click", () => {
-  changing = !changing;
-  render(latest);
-  if (changing) $("start-amount").focus();
+$("check").addEventListener("click", async () => {
+  if (await act({ action: "check" }, $("offline"))) await refresh();
 });
 
 async function record(args, note, saved) {

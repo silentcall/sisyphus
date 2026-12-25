@@ -5,21 +5,13 @@
 
 import { createHash } from "node:crypto";
 
+import { askOpenAi, EFFORT, MAX_TOKENS, PRICES, type CallResult } from "./openai.js";
 import type { Candle } from "./regime.js";
 import { TRIAL_CHECKPOINT_DAYS, TRIAL_WIDTHS_PCT, type TrialVariant, type TrialWidth } from "./trial.js";
 
 const SLOT_MS = 6 * 3_600_000; // 00:00, 06:00, 12:00, 18:00 UTC
-const TIMEOUT_MS = 120_000;
-const MAX_TOKENS = 25_000; // includes the reasoning, which would otherwise cut the answer off
-const EFFORT = "medium";
-const MONTHLY_CAP_USD = 5;
 const FAILURES_BEFORE_RESUME = 3;
 const MAX_REASON_CHARS = 500;
-
-/** USD per million tokens. A model without a price here is refused: the cap needs one. */
-const PRICES: Record<string, { input: number; output: number }> = {
-  "gpt-6-luna": { input: 0.1, output: 0.5 },
-};
 
 const ACTIONS = ["keep", "pause_buys", "resume_buys", "set_range"] as const;
 
@@ -68,24 +60,11 @@ export function parseDecision(text: string): Decision {
 }
 
 /** One call, as stored in the variant's events. */
-interface CallRecord extends Partial<Decision> {
+interface CallRecord extends Partial<Decision>, CallResult {
   model: string;
   outcome: "kept" | "applied" | "refused" | "failed";
   why: string;
   input?: unknown;
-  answer?: unknown;
-  status?: unknown;
-  /** The model that answered: an alias can start pointing at a newer one. */
-  servedModel?: unknown;
-  inputTokens?: number;
-  outputTokens?: number;
-  costUsd?: number;
-}
-
-interface Spend {
-  month: string;
-  monthUsd: number;
-  totalUsd: number;
 }
 
 export interface AgentOptions {
@@ -98,20 +77,17 @@ export interface AgentOptions {
 }
 
 /** Checked before a trial is opened, so a missing key cannot start its clock. */
-export function checkAgentSetup(model: string, apiKey: string): { input: number; output: number } {
-  const price = PRICES[model];
-  if (!price) throw new Error(`agentModel must be one of ${Object.keys(PRICES).join(", ")}`);
+export function checkAgentSetup(model: string, apiKey: string): void {
+  if (!PRICES[model]) throw new Error(`agentModel must be one of ${Object.keys(PRICES).join(", ")}`);
   if (apiKey.trim() === "") throw new Error("OPENAI_API_KEY is not set — the agent variant needs it");
-  return price;
 }
 
 export class Agent {
   readonly #o: AgentOptions;
-  readonly #price: { input: number; output: number };
   #running = false;
 
   constructor(opts: AgentOptions) {
-    this.#price = checkAgentSetup(opts.model, opts.apiKey);
+    checkAgentSetup(opts.model, opts.apiKey);
     this.#o = { ...opts, apiKey: opts.apiKey.trim() };
     // The model is part of the trial definition; the instructions are too.
     const { store } = opts.trial.instance;
@@ -187,77 +163,11 @@ export class Agent {
     return trial.recentre(d.widthPct!, "agent", nowMs);
   }
 
-  async #ask(content: string, nowMs: number, record: CallRecord): Promise<string> {
-    // One token per character over-reserves: a token is at least one character.
-    const worst = this.#cost(SYSTEM.length + JSON.stringify(SCHEMA).length + content.length, MAX_TOKENS);
-    if (this.#spend(nowMs).monthUsd + worst > MONTHLY_CAP_USD)
-      throw new Error("monthly spending cap reached");
-    // Charged before the call and settled after it: a call whose outcome is
-    // unknown (a timeout, a crash) stays charged at its maximum.
-    this.#charge(worst, nowMs);
-    const res = await (this.#o.fetchFn ?? fetch)("https://api.openai.com/v1/responses", {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${this.#o.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: this.#o.model,
-        max_output_tokens: MAX_TOKENS,
-        instructions: SYSTEM,
-        input: content,
-        reasoning: { effort: EFFORT },
-        text: { format: { type: "json_schema", name: "decision", strict: true, schema: SCHEMA } },
-        store: false,
-        service_tier: "default", // the tier PRICES is for, whatever the project's setting
-      }),
-    });
-    if (!res.ok) {
-      if (res.status < 500) this.#charge(-worst, nowMs); // rejected, so not billed
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const body = (await res.json()) as {
-      model?: unknown;
-      status?: unknown;
-      output?: { type?: unknown; content?: { type?: unknown; text?: unknown }[] }[];
-      usage?: { input_tokens?: unknown; output_tokens?: unknown };
-    };
-    const inputTokens = body.usage?.input_tokens;
-    const outputTokens = body.usage?.output_tokens;
-    if (typeof inputTokens === "number" && typeof outputTokens === "number") {
-      const cost = this.#cost(inputTokens, outputTokens);
-      this.#charge(cost - worst, nowMs);
-      Object.assign(record, { inputTokens, outputTokens, costUsd: cost });
-    }
-    // Reasoning items come first, and a refusal is a content part of its own.
-    const parts = body.output?.filter((o) => o.type === "message").flatMap((o) => o.content ?? []);
-    const text = parts?.filter((p) => p.type === "output_text").at(-1)?.text;
-    record.answer = text;
-    record.status = body.status;
-    record.servedModel = body.model;
-    if (body.status !== "completed") throw new Error(`stopped: ${String(body.status)}`);
-    if (parts?.some((p) => p.type === "refusal")) throw new Error("the model refused");
-    if (typeof text !== "string") throw new Error("no text in the answer");
-    return text;
-  }
-
-  #cost(inputTokens: number, outputTokens: number): number {
-    return (inputTokens * this.#price.input + outputTokens * this.#price.output) / 1_000_000;
-  }
-
-  #spend(nowMs: number): Spend {
-    const month = new Date(nowMs).toISOString().slice(0, 7);
-    const raw = this.#o.trial.instance.store.getMeta("agentSpend");
-    const s = raw === undefined ? { month, monthUsd: 0, totalUsd: 0 } : (JSON.parse(raw) as Spend);
-    return s.month === month ? s : { month, monthUsd: 0, totalUsd: s.totalUsd };
-  }
-
-  #charge(usd: number, nowMs: number): void {
-    const s = this.#spend(nowMs);
-    const next = { ...s, monthUsd: s.monthUsd + usd, totalUsd: s.totalUsd + usd };
-    this.#o.trial.instance.store.setMeta("agentSpend", JSON.stringify(next));
+  #ask(input: string, nowMs: number, record: CallRecord): Promise<string> {
+    const { model, apiKey, fetchFn, trial } = this.#o;
+    const { store } = trial.instance;
+    const call = { model, apiKey, input, store, nowMs, instructions: SYSTEM, schemaName: "decision" };
+    return askOpenAi({ ...call, schema: SCHEMA, ...(fetchFn ? { fetchFn } : {}) }, record);
   }
 
   /** Relative numbers only: no pair, no account, no absolute price or amount. */
