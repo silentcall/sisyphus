@@ -2680,3 +2680,31 @@ A buy that is bigger than the one before it stays refused, and so does buying wi
 
 Build order: 95. Bots, the shared result and limit, and the new page (items 1 to 4).
 Then: 96. Dip buyer. 97. Automatic grid in an uptrend.
+
+## Amendment 2026-12-25d — The shared limit looks at running bots only
+
+A review of 95 found that the shared limit could sell bots when it should not, or stay too large to
+ever trigger, because it was worked out from the whole history. This replaces items 2 and 3 of
+Amendment 2026-12-25c where they differ.
+
+- **The limit.** Every bot sells and stops when the bots that run now are together down 40% of the
+  money they were given. Nothing else counts: no old loss, no earlier and larger amount. It needs no
+  stored history, so it also works when `bots.json` is damaged. A single bot always stops at -40%.
+- **What this gives up.** A bot that has stopped no longer counts, so three bots that fail one after
+  the other can lose about 47% together instead of 40%. A new start always begins with a full limit.
+- **What a coin counts for.** Its market price, or its stop-loss price if that is higher and the order is
+  on Binance: below that price the order has sold. While the result of an order is not known, the limit
+  waits and the bot's own check reports the problem.
+- **A coin sold or moved by hand** counts at the market price of that moment, because the operator has
+  the coin or its money. The bot still stops.
+- **The count.** `bots.json` keeps one result per bot, by coin and start. A bot that ended keeps its final
+  result, and none can count twice after a restart. The count goes on after the limit was reached.
+- If the limit or the count cannot be worked out, Telegram says so once a day.
+- A sale that waits for its turn cancels other waiting commands only when its turn comes, so that a
+  pause is not lost when the sale is cancelled.
+
+The page is tighter: names and scale beside the chart lines, facts in columns, no second price chart on
+New bot, and on phones the pages in a bar at the bottom.
+
+Build order: 96. The limit, the count and the page as above. The dip buyer (97) and the automatic grid
+(98) follow after going back to the operator.

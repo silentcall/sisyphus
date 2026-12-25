@@ -118,8 +118,8 @@ const H = 300;
 const PAD = 14;
 
 /**
- * Lines over time in `host`, with a cursor for pointer and arrow keys, the reading of that moment in
- * words, and a table when `columns` are given. draw() takes:
+ * Lines over time in `host`, with a cursor for pointer and arrow keys that says that moment in words,
+ * and a table when `columns` are given. draw() takes:
  *   points   [{ at, ... }], oldest first
  *   lines    [{ pick, className, tag, strong }], drawn in this order
  *   levels   [{ value, className, tag }], straight lines across; `include` only widens the scale
@@ -134,8 +134,14 @@ function lineChart(host, { label, columns, small }) {
   const from = el("span");
   const dates = el("p", "chart-dates");
   dates.append(from, el("span", "", "Now"));
-  const words = el("p", "chart-summary");
+  // The words of a reading take the place of the dates, so that nothing moves.
+  const words = el("p", "chart-dates chart-words");
   host.append(box, dates, words);
+  const tell = (text) => {
+    if (words.textContent !== text) words.textContent = text;
+    show(words, text !== "");
+    show(dates, text === "");
+  };
   const body = el("tbody");
   if (columns) {
     const details = el("details", "all-settings");
@@ -164,19 +170,21 @@ function lineChart(host, { label, columns, small }) {
     now.cursor.setAttribute("x1", at);
     now.cursor.setAttribute("x2", at);
     now.cursor.setAttribute("visibility", visible ? "visible" : "hidden");
-    const text = now.say(now.points[now.index], now.index === last);
-    if (words.textContent !== text) words.textContent = text;
+    tell(visible ? now.say(now.points[now.index], now.index === last) : "");
   };
   box.addEventListener("pointermove", (e) => {
     if (!now) return;
-    const { left, width } = box.getBoundingClientRect();
+    const { left, width } = box.firstChild.getBoundingClientRect();
     const at = ((e.clientX - left) / width) * W;
     const off = (p) => Math.abs(now.x(p) - at);
     read(now.points.reduce((best, p, i) => (off(p) < off(now.points[best]) ? i : best), 0));
   });
   box.addEventListener("pointerleave", () => read(Infinity, false));
   // Read out only what the reader asks for, not every new price.
-  box.addEventListener("focus", () => words.setAttribute("aria-live", "polite"));
+  box.addEventListener("focus", () => {
+    words.setAttribute("aria-live", "polite");
+    read(Infinity);
+  });
   box.addEventListener("blur", () => {
     words.removeAttribute("aria-live");
     read(Infinity, false);
@@ -190,14 +198,13 @@ function lineChart(host, { label, columns, small }) {
 
   return {
     /** `key` names what is shown: the same thing is not redrawn under a reader's pointer. */
-    draw({ key, points, lines, levels = [], include = [], format, say, cells }) {
+    draw({ key, points, lines, levels = [], include = [], say, cells }) {
       const reading = document.activeElement === box || box.matches(":hover");
       if (now?.key === key && reading) return;
       box.replaceChildren();
       now = null;
       if (points.length < 2) {
-        from.textContent = "";
-        words.textContent = "Nothing to draw yet.";
+        tell("Nothing to draw yet.");
         body.replaceChildren();
         return;
       }
@@ -211,8 +218,10 @@ function lineChart(host, { label, columns, small }) {
       const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none" }, "chart-svg");
       const tag = (value, text, className) => {
         const node = el("span", `chart-tag ${className}`, text);
+        const top = (y(value) / H) * 100;
+        node.style.top = `${top}%`;
         box.append(node);
-        return { node, top: (y(value) / H) * 100 };
+        return { node, top };
       };
       const across = (value, className) =>
         root.append(svg("line", { x1: 0, x2: W, y1: y(value), y2: y(value) }, className));
@@ -220,11 +229,14 @@ function lineChart(host, { label, columns, small }) {
       const step = [1, 2, 2.5, 5, 10, 20]
         .map((m) => m * 10 ** Math.floor(Math.log10((high - low) / 3 || 1)))
         .find((s) => (high - low) / s <= most);
+      let room = 0;
       for (let n = Math.ceil(low / step); n * step <= high; n++) {
         across(n * step, "chart-grid");
-        const t = tag(n * step, format(n * step), "chart-tag-left");
-        t.node.style.top = `${t.top}%`;
+        const text = (n * step || 0).toLocaleString("en-US", { maximumSignificantDigits: 6 });
+        tag(n * step, text, "chart-scale");
+        room = Math.max(room, text.length);
       }
+      host.style.setProperty("--scale", `${room}ch`);
       for (const l of levels) across(l.value, l.className);
       for (const l of lines) {
         const path = points.map((p) => `${x(p).toFixed(1)},${y(l.pick(p)).toFixed(1)}`).join(" ");
@@ -236,19 +248,19 @@ function lineChart(host, { label, columns, small }) {
 
       // The names sit at the right end, pushed apart when two lines meet there.
       const ends = [
-        ...lines.map((l) => tag(l.pick(points.at(-1)), l.tag, l.strong ? "chart-tag-strong" : "")),
-        ...levels.filter((l) => l.tag).map((l) => tag(l.value, l.tag, "")),
+        ...lines.map((l) => tag(l.pick(points.at(-1)), l.tag, l.strong ? "chart-name strong" : "chart-name")),
+        ...levels.filter((l) => l.tag).map((l) => tag(l.value, l.tag, "chart-name")),
       ].sort((a, b) => a.top - b.top);
-      const room = small ? 15 : 9;
-      let at = room / 2;
+      const apart = small ? 15 : 9;
+      let at = apart / 2;
       for (const e of ends) {
         e.top = Math.max(e.top, at);
-        at = e.top + room;
+        at = e.top + apart;
       }
-      at = 100 - room / 2;
+      at = 100 - apart / 2;
       for (const e of ends.toReversed()) {
         e.top = Math.min(e.top, at);
-        at = e.top - room;
+        at = e.top - apart;
         e.node.style.top = `${e.top}%`;
       }
 
@@ -271,7 +283,7 @@ function lineChart(host, { label, columns, small }) {
   };
 }
 
-/** The price against its average, as the server sends it for one coin. */
+/** The price of one coin against its average. */
 function priceChart(chart, asset, points, stopAt) {
   chart.draw({
     key: asset,
@@ -281,18 +293,8 @@ function priceChart(chart, asset, points, stopAt) {
       { pick: (p) => p.close, className: "chart-price", tag: asset, strong: true },
     ],
     levels: stopAt === null ? [] : [{ value: stopAt, className: "chart-stop", tag: "stop-loss" }],
-    format: priceOf,
     say: (p, last) =>
       `${last ? "Today so far" : dayName(p.day)}: ${asset} ${priceOf(p.close)}, average ${priceOf(p.average)}`,
-    cells: (p) => {
-      const gap = p.close / p.average - 1;
-      return [
-        dayName(p.day),
-        priceOf(p.close),
-        priceOf(p.average),
-        `${percent(gap)} ${gap >= 0 ? "above" : "below"}`,
-      ];
-    },
   });
 }
 
@@ -304,10 +306,7 @@ const earnedChart = lineChart($("earned-chart"), {
 const yearChart = lineChart($("year-chart"), {
   label: "Line chart of 100 USDT over 12 months, with this bot and with just holding the coin.",
   columns: ["Day", "This bot", "Just holding"],
-});
-const marketChart = lineChart($("price-chart"), {
-  label: "Line chart of the price and its 50-day average over 90 days.",
-  columns: ["Day", "Price", "50-day average", "Difference"],
+  small: true,
 });
 
 // ---- rendering -------------------------------------------------------------
@@ -391,14 +390,13 @@ function moneySentence({ total, traders, coins }) {
 }
 
 function renderTotal(s) {
-  const { total: t, check } = s;
+  const { total: t, limit, check } = s;
   const [title, detail] = moneySentence(s);
   if ($("headline").textContent !== title) $("headline").textContent = title;
   $("headline-detail").textContent = detail;
 
   const counted = t !== null && t.error === null;
   show($("earned"), counted);
-  show($("limit"), counted);
   const empty = t === null && s.traders.length === 0;
   show($("first-bot"), empty);
   show($("home-top"), !empty);
@@ -414,32 +412,37 @@ function renderTotal(s) {
       ],
       levels: [{ value: 0, className: "chart-level" }],
       include: [-1, 1],
-      format: (n) => n.toLocaleString("en-US", { maximumFractionDigits: 2 }),
-      say: (p, last) =>
-        `${last ? "Now" : when(p.at)}: your bots ${plus(p.earned)}, the same money in BTC ${plus(p.held)}`,
+      say: (p, last) => `${last ? "Now" : when(p.at)}: your bots ${plus(p.earned)}, in BTC ${plus(p.held)}`,
       cells: (p) => [when(p.at), plus(p.earned), plus(p.held)],
     });
-    const share = `${Math.round(s.maxLoss * 100)}%`;
-    const used = t.earned === null ? 0 : Math.min(1, Math.max(0, -t.earned / t.limit));
-    $("limit-line").textContent =
-      t.limitAt === null
-        ? `All bots sell and stop at a loss of ${money(t.limit)} USDT.`
-        : `The shared loss limit was reached on ${date(t.limitAt)}, and every bot has stopped.`;
+  }
+
+  show($("limit-meter"), limit !== null && limit.at !== null);
+  show($("limit-note"), limit !== null);
+  if (limit === null) {
+    $("limit-line").textContent = "No bot is running, so none of your money is at risk here.";
+  } else {
+    const known = limit.at !== null;
+    const used = known ? Math.min(1, Math.max(0, limit.down / limit.at)) : 0;
+    const share = `${Math.round(s.maxLoss * 100)}% of the money your running bots were given`;
+    $("limit-line").textContent = known
+      ? `All bots sell and stop if together they are down ${money(limit.at)} USDT.`
+      : "It is not known how much of the shared loss limit is used, because a price or a record is missing.";
     $("limit-meter").setAttribute("aria-valuenow", Math.round(used * 100));
     $("limit-used").style.width = `${used * 100}%`;
     $("limit-meter").classList.toggle("meter-high", used >= 0.75);
-    $("limit-note").textContent =
-      t.limitAt !== null
-        ? "Your next start begins a new count."
-        : used === 0
-          ? `None of it is used. It is ${share} of the money you put in.`
-          : `${Math.round(used * 100)}% of it is used. It is ${share} of the money you put in.`;
+    $("limit-note").textContent = !known
+      ? `The limit is ${share}.`
+      : even(Math.max(0, limit.down))
+        ? `None of it is used. It is ${share}.`
+        : `${Math.round(used * 100)}% of it is used. It is ${share}.`;
   }
+  const clock = (ms) => (date(ms) === date(s.now) ? time(ms) : when(ms));
   $("check-line").textContent = [
     check.last
-      ? `Last check ${when(check.last.at)}${check.last.problem === null ? ", all well." : ", failed."}`
+      ? `Last check ${clock(check.last.at)}${check.last.problem === null ? ", all well." : ", failed."}`
       : "",
-    `Next check ${check.next <= s.now ? "now" : time(check.next)}.`,
+    `Next check ${check.next <= s.now ? "now" : clock(check.next)}.`,
   ].join(" ");
 }
 
@@ -451,8 +454,10 @@ function botCard(asset) {
   const head = el("div", "bot-head");
   const result = el("p", "bot-result");
   head.append(el("h4", "bot-name", `${asset} trend bot`), result);
-  const title = el("p", "bot-state");
-  const detail = el("p", "hint");
+  const state = el("p");
+  const title = el("strong");
+  const detail = el("span");
+  state.append(title, " ", detail);
   const picture = el("div");
   const rows = el("dl", "facts");
   const actions = el("div", "actions");
@@ -466,11 +471,12 @@ function botCard(asset) {
   const card = {
     box,
     result,
+    state,
     title,
     detail,
     picture,
     chart: lineChart(picture, {
-      label: `Line chart of the ${asset} price, its 50-day average and the stop-loss over 90 days.`,
+      label: `Line chart of the ${asset} price, its 50-day average and any stop-loss over 90 days.`,
       small: true,
     }),
     rows,
@@ -484,7 +490,7 @@ function botCard(asset) {
     }),
     sell: button("", () => askSell(asset), "button button-sell"),
   };
-  box.append(head, title, detail, picture, rows, actions);
+  box.append(head, state, picture, rows, actions);
   return card;
 }
 
@@ -501,9 +507,9 @@ function renderBot(t, s) {
   const b = cards.get(t.asset);
   const job = s.jobs.find((j) => j.asset === t.asset || j.asset === "");
   const alarm = t.headline.tone === "alarm";
-  b.title.textContent = t.headline.title;
-  notice(b.detail, t.headline.detail, alarm);
-  b.detail.className = alarm ? "notice notice-alarm" : "hint";
+  b.title.textContent = `${t.headline.title}.`;
+  notice(b.detail, t.headline.detail);
+  b.state.className = alarm ? "notice notice-alarm" : "bot-state";
   const known = !t.unreadable && t.value !== null;
   const [text, className] = known ? resultOf(t) : ["", ""];
   b.result.textContent = text;
@@ -516,12 +522,16 @@ function renderBot(t, s) {
     rows.push(["You gave it", `${money(t.money)} USDT`]);
     if (t.value !== null) rows.push(["Worth now", `${money(t.value)} USDT`]);
     if (t.holding) rows.push(["Holds", `${amountOf(t.coin)} ${t.asset}`]);
+    const today = t.points.at(-1);
+    if (today) rows.push([`${t.asset} price`, priceOf(today.close)]);
+    if (today) rows.push(["50-day average", priceOf(today.average)]);
     if (t.holding) rows.push(["Stop-loss", t.stopSet ? priceOf(t.stopAt) : "NOT SET"]);
     if (t.pending) rows.push(["Last order", "Result not known yet"]);
     if (t.waitUntil !== null) rows.push(["Buys again after", when(t.waitUntil)]);
     if (t.paused) rows.push(["New buys", "Paused"]);
   }
   facts(b.rows, rows);
+  b.rows.classList.toggle("facts-wide", rows.length > 4);
   const trades = !t.unreadable && t.stopped === null;
   show(b.pause, trades && !t.paused);
   show(b.resume, trades && t.paused);
@@ -558,8 +568,7 @@ function renderBots(s) {
       return row;
     }),
   );
-  show($("check"), running.length > 0);
-  show($("sell-everything"), running.length > 0);
+  show($("safety-actions"), running.length > 0);
   $("sell-everything").disabled = s.jobs.some((j) => j.asset === "");
   $("sell-everything").textContent = running.some(holds) ? "Sell everything" : "Stop every bot";
   $("check").disabled = s.check.running;
@@ -584,20 +593,14 @@ function renderMarket(s) {
         : `Prices are from ${time(market.at)}: ${market.error}.`,
     );
   }
-  $("price-title").textContent = `${market.asset} against its 50-day average`;
-  $("market-line").textContent = parts.join(" ");
-  $("key-price").textContent = `${market.asset} price`;
-  priceChart(marketChart, market.asset, market.points, null);
-
+  $("market-line").textContent = market.asset === chosen ? parts.join(" ") : "";
   $("chosen-title").textContent = `Trend bot on ${chosen}`;
   const facts12 = coins.list.find((c) => c.coin === chosen);
   // Right after another coin is chosen, the curve on hand is still the last one's.
   const ready = facts12 !== undefined && market.asset === chosen && coins.curve.length > 1;
   show($("year"), ready);
   if (!ready) return;
-  const became = (r, fall) => `${money(100 * (1 + r))} (deepest fall ${percent(fall)})`;
-  $("year-title").textContent = "What 100 USDT became in the last 12 months";
-  $("key-hold").textContent = `Just holding ${chosen}`;
+  const became = (r, fall) => `${money(100 * (1 + r))}, deepest fall ${percent(fall)}`;
   facts($("year-facts"), [
     ["With this bot, after costs", became(facts12.rule, facts12.ruleFall)],
     [`Just holding ${chosen}`, became(facts12.year, facts12.fall)],
@@ -606,11 +609,10 @@ function renderMarket(s) {
     key: chosen,
     points: coins.curve,
     lines: [
-      { pick: (p) => 100 * p.hold, className: "chart-benchmark", tag: "just holding" },
+      { pick: (p) => 100 * p.hold, className: "chart-benchmark", tag: "holding" },
       { pick: (p) => 100 * p.rule, className: "chart-equity", tag: "this bot", strong: true },
     ],
     levels: [{ value: 100, className: "chart-level" }],
-    format: whole,
     say: (p, last) =>
       `${last ? "Last close" : date(p.at)}: this bot ${money(100 * p.rule)}, just holding ${money(100 * p.hold)}`,
     cells: (p) => [date(p.at), money(100 * p.rule), money(100 * p.hold)],
@@ -683,8 +685,8 @@ function renderStart(s) {
   const mine = s.traders.find((t) => t.asset === chosen);
   const trading = Boolean(mine) && !mine.unreadable && mine.stopped === null;
   const used = s.traders.filter((t) => t.asset !== chosen && !t.over).length;
-  $("start-label").textContent = `How much it may use, in USDT`;
-  $("start-go").textContent = trading ? `Change the ${chosen} bot to this amount` : `Start the ${chosen} bot`;
+  $("start-label").textContent = trading ? "New amount in USDT" : "Amount in USDT";
+  $("start-go").textContent = trading ? "Change the amount" : `Start the ${chosen} bot`;
   const blocked =
     mine && holds(mine)
       ? `Your ${chosen} bot holds ${chosen}. Sell that first to change its amount.`
@@ -889,15 +891,14 @@ $("start-form").addEventListener("submit", (e) => {
   const amount = clean("start-amount");
   const coin = chosen;
   ask({
-    title: `Start a ${coin} bot with ${amount} USDT of real money?`,
+    title: `Start the ${coin} bot with ${amount} USDT of real money?`,
     lines: [
       "It checks your key, your balance and both order types first.",
       `It buys ${coin} at the next hourly check if ${coin} is above its average, with a stop-loss 25% below the price.`,
-      `It stops for good if it loses half of this amount. All bots stop when together they lose ${Math.round(latest.maxLoss * 100)}% of your money.`,
+      `It sells and stops if it loses half of this amount, or if all running bots together are down ${Math.round(latest.maxLoss * 100)}%.`,
       ...(latest.traders.some((t) => t.asset === coin)
         ? ["The card then counts from zero. What this bot earned or lost before stays in your total."]
         : []),
-      ...(latest.total?.limitAt ? ["The shared loss limit was reached. This start begins a new count."] : []),
     ],
     go: `Start the ${coin} bot`,
     body: { action: "start", coin, args: [amount] },

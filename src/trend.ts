@@ -10,11 +10,11 @@ import { pathToFileURL } from "node:url";
 import { TelegramAlerts } from "./alerts.js";
 import { BinanceApiError, BinanceRest, placementRefusal } from "./binanceRest.js";
 import {
-  countStart,
-  limitReached,
+  allCounted,
+  count,
   loadTotal,
-  pointNow,
   saveTotal,
+  sharedLimit,
   TOTAL_LIMIT,
   withPoint,
   type Prices,
@@ -350,11 +350,14 @@ export class Trend {
       all * (1 + 1e-9) + 1e-9 >= Number(floorToStep(this.s.coin, this.f.stepSize))
     )
       return;
+    // Not a loss: the operator has the coin or its money. Without a price it counts at what it cost.
+    const price = await priceNow(this.d.rest, this.s.asset).catch(() => this.s.stopAt! / STOP_AT);
     this.d.say(
-      `Binance shows ${all} ${this.s.asset}, but I bought ${this.s.coin}: it was sold or moved outside this program. I have stopped.`,
+      `Binance shows ${all} ${this.s.asset}, but I bought ${this.s.coin}: it was sold or moved outside this program. I have stopped, and count what is gone at ${formatPrice(price)}.`,
     );
     this.#save({
       coin: all,
+      cash: round8(this.s.cash + (this.s.coin - all) * price),
       stopAt: this.#sellable(all, this.s.stopAt) ? this.s.stopAt : null,
       stopped: "the coin was sold or moved outside this program",
     });
@@ -639,25 +642,30 @@ export async function sellEverything(d: CommandDeps): Promise<Map<string, string
   }
 }
 
-/** After the coins are checked: counts what all bots earned together, and at the shared loss limit sells
- *  everything and stops. Returns what went wrong, or null; throws when nothing could be counted. */
+/** After the coins are checked: at the shared loss limit it sells everything and stops, and it counts what
+ *  all bots earned together. Returns what went wrong with a sale, which is already told; throws when the
+ *  limit or the result could not be worked out, which is not. */
 export async function checkTotal(d: CommandDeps): Promise<string | null> {
   const lock = await takeTurn("run", () => acquireDatabaseLock(ACCOUNT_LOCK), d.sleep, d.tell);
   try {
     await d.gotTurn();
-    const states = trendAssets().map((a) => loadTrend(a)!);
-    if (!states.some(isActive)) return null;
-    const now = Date.now();
+    const load = (): TrendState[] => trendAssets().map((a) => loadTrend(a)!);
+    const states = load();
+    if (!states.some(isActive) && allCounted(loadTotal(), states)) return null;
     const prices = await pricesOf(d.rest, states);
-    const t = loadTotal() ?? countStart(null, states, states, prices, now); // its file was lost
-    const point = pointNow(t, states, prices, now);
-    const reached = limitReached(t, point);
-    // Written down first: if this is cut off, the next check stops what still trades.
-    saveTotal({ ...withPoint(t, point), limitAt: reached ? (t.limitAt ?? now) : null });
-    const trading = states.filter((s) => s.stopped === null).map((s) => s.asset);
-    if (!reached || trading.length === 0) return null;
-    const why = `all bots together reached their loss limit of -${TOTAL_LIMIT * 100}%`;
-    const problems = [...(await sell(trading, d, why)).values()].filter((p) => p !== null);
+    const problems: string[] = [];
+    // First, and without the count: the limit must also work when bots.json cannot be read or written.
+    if (sharedLimit(states, prices).reached) {
+      const trading = states.filter((s) => s.stopped === null).map((s) => s.asset);
+      const why = `all bots together reached their loss limit of -${TOTAL_LIMIT * 100}%`;
+      problems.push(...[...(await sell(trading, d, why)).values()].filter((p) => p !== null));
+    }
+    try {
+      const now = Date.now();
+      saveTotal(withPoint(count(loadTotal(), load(), prices, now), now));
+    } catch (e) {
+      throw new Error([...problems, (e as Error).message].join("\n"), { cause: e });
+    }
     return problems.length === 0 ? null : problems.join("\n");
   } finally {
     lock.release();
@@ -677,8 +685,7 @@ export async function runCommand(
     await d.gotTurn();
     if (command === "start") {
       const before = trendAssets().map((a) => loadTrend(a)!);
-      const kept = before.filter((s) => s.asset !== asset);
-      const others = kept.filter(isActive);
+      const others = before.filter((s) => s.asset !== asset && isActive(s));
       if (others.length >= MAX_COINS) {
         throw new Error(
           `it already trades ${others.map((o) => o.asset).join(", ")}, and ${MAX_COINS} coins is the most. Stop one first`,
@@ -687,13 +694,13 @@ export async function runCommand(
       const reserved = others.reduce((n, o) => n + (o.stopped === null ? o.cash : 0), 0);
       const old = before.find((s) => s.asset === asset) ?? null;
       const state = await checkStart(d.rest, asset, old, amount, reserved, Date.now());
-      const prices = await pricesOf(d.rest, before);
-      const total = countStart(loadTotal(), before, [...kept, state], prices, Date.now());
+      // The old record of this coin is counted once more, because the new one replaces it.
+      const total = count(loadTotal(), [...before, state], await pricesOf(d.rest, before), Date.now());
       const ready = `all checks passed. From the next hourly check it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
       if (!(await d.send(ready, asset))) {
         throw new Error("the Telegram message did not arrive, so it was not started");
       }
-      saveTotal(total); // first: if it fails, nothing was started
+      saveTotal(withPoint(total, Date.now())); // first: if it fails, nothing was started
       saveTrend(state);
       return null;
     }

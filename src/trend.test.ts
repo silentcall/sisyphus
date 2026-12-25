@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BinanceApiError, type RequestParams } from "./binanceRest.js";
-import { countStart, limitReached, loadTotal, pointNow, withPoint, type Total } from "./botTotal.js";
+import { allCounted, count, loadTotal, pointOf, sharedLimit, withPoint, type Total } from "./botTotal.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
 import {
   checkStart,
@@ -715,62 +715,75 @@ test("trend: at most three coins, and no USDT is promised twice", async () => {
   }
 });
 
-test("trend: the count goes on across starts and sales, and compares with the same money in BTC", () => {
-  const bot = (asset: string, money: number, cash: number, coin = 0): TrendState => ({
-    ...idleBot,
-    asset,
-    money,
-    cash,
-    coin,
-    ...(coin > 0 ? { stopAt: 1, stop: "trend-stop-1" } : {}),
+const near = (a: number, b: number): void => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+const bot = (asset: string, startedAt: number, money: number, cash: number, coin = 0): TrendState => ({
+  ...idleBot,
+  asset,
+  startedAt,
+  money,
+  cash,
+  coin,
+  ...(coin > 0 ? { stopAt: 1, stop: "trend-stop-1" } : {}),
+});
+const at = (btc: number, sol = 0) =>
+  new Map([
+    ["BTC", btc],
+    ["SOL", sol],
+  ]);
+
+test("trend: every bot counts once in the total, next to its own money in BTC", () => {
+  // 100 USDT in a SOL bot, started at BTC 100. It holds 10 SOL at 6: down 40. BTC rose to 120: up 20.
+  let t = count(null, [bot("SOL", 1, 100, 100)], at(100), 1);
+  const down = bot("SOL", 1, 100, 0, 10);
+  t = count(t, [down], at(120, 6), 2);
+  assert.deepEqual(pointOf(t, 2), { at: 2, earned: -40, held: pointOf(t, 2).held });
+  near(pointOf(t, 2).held, 20);
+  assert.throws(() => count(t, [down], at(120), 2), /no SOL price/);
+  // Sold at 80. From now on its result is final, whatever BTC does.
+  const sold = { ...bot("SOL", 1, 100, 80), stopped: "you ran sell-all" };
+  assert.equal(allCounted(t, [sold]), false);
+  t = count(t, [sold], at(120), 3);
+  assert.equal(allCounted(t, [sold]), true);
+  t = count(t, [sold, bot("BTC", 3, 80, 80)], at(120), 3);
+  t = count(t, [sold, bot("BTC", 3, 80, 80)], at(150), 4);
+  near(pointOf(t, 4).earned, -20);
+  near(pointOf(t, 4).held, 20 + 80 * 0.25);
+  // SOL again with 50: the old result stays. Cut off before the new record was saved, or read twice: the same.
+  const again = bot("SOL", 5, 50, 50);
+  t = count(t, [sold, again], at(150), 5);
+  near(pointOf(t, 5).earned, -20);
+  near(pointOf(count(t, [sold], at(150), 6), 6).earned, -20);
+  near(pointOf(count(t, [again], at(150), 6), 6).earned, -20);
+});
+
+test("trend: the shared limit looks only at the bots that run now", () => {
+  const down = (states: TrendState[], prices = at(100, 10)) => sharedLimit(states, prices);
+  const ended = (s: TrendState) => ({ ...s, stopped: "x" });
+  assert.equal(down([bot("SOL", 1, 100, 0, 10)], at(100, 6)).reached, true, "exactly -40%");
+  assert.equal(down([bot("SOL", 1, 100, 0, 10)], at(100, 6.01)).reached, false);
+  assert.equal(down([bot("SOL", 1, 100, 0, 10), bot("BTC", 1, 100, 100)], at(100, 6)).reached, false);
+  // An old loss of 50 does not stop the next bot, and a smaller amount makes a smaller limit.
+  assert.deepEqual(down([ended(bot("SOL", 1, 100, 50)), bot("BTC", 2, 50, 50)]), {
+    limit: 20,
+    down: 0,
+    reached: false,
   });
-  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
-  const last = (t: Total) => t.log.at(-1)!;
-  const prices = (btc: number, sol = 0) =>
-    new Map([
-      ["BTC", btc],
-      ["SOL", sol],
-    ]);
-  // 100 USDT in a SOL bot, at BTC 100: the same money is 1 BTC.
-  let t = countStart(null, [], [bot("SOL", 100, 100)], prices(100), 1);
-  near(t.own, 100);
-  near(t.btc, 1);
-  // It holds 10 SOL at 6: down 40. BTC rose to 120: up 20. That is exactly the shared limit.
-  const down = [bot("SOL", 100, 0, 10)];
-  const p = pointNow(t, down, prices(120, 6), 2);
-  near(p.earned, -40);
-  near(p.held, 20);
-  assert.equal(limitReached(t, p), true);
-  assert.equal(limitReached(t, pointNow(t, down, prices(120, 6.01), 2)), false);
-  assert.throws(() => pointNow(t, down, prices(120), 2), /no SOL price/);
-  // Sold at 80 instead, and those 80 go into BTC: no new money of the operator, and the loss still counts.
-  const sold = { ...bot("SOL", 100, 80), stopped: "you ran sell-all" };
-  t = countStart(t, [sold], [sold, bot("BTC", 80, 80)], prices(120), 3);
-  near(last(t).earned, -20);
-  near(t.own, 100);
-  near(t.btc, 1);
-  // SOL again with 50 more: its old record goes, its loss stays. 50 at BTC 125 is 0.4 BTC.
-  const again = [bot("BTC", 80, 80), bot("SOL", 50, 50)];
-  t = countStart(t, [sold, again[0]!], again, prices(125), 4);
-  near(last(t).earned, -20);
-  near(t.own, 150);
-  near(t.btc, 1.4);
-  // What the bots earned is not the operator's own money: 150 became 300, and all of it starts again.
-  const rich = [{ ...bot("BTC", 80, 320), stopped: "x" }];
-  t = countStart({ ...t, past: 0 }, rich, [bot("BTC", 320, 320)], prices(125), 5);
-  near(last(t).earned, 240);
-  near(t.own, 150);
-  // After the limit a start begins a new count, whatever the old records say.
-  t = countStart({ ...t, limitAt: 6 }, [sold], [sold, bot("BTC", 60, 60)], prices(50), 7);
-  near(last(t).earned, 0);
-  near(t.own, 60);
-  assert.deepEqual([t.since, t.limitAt, t.log.length], [7, null, 1]);
+  assert.equal(down([ended(bot("SOL", 1, 100, 50))]).reached, false, "nothing runs");
+  // The stop at 75 has sold there, even if the record does not know it yet; the price fell on to 50.
+  const stop = { ...bot("SOL", 1, 100, 0, 1), stopAt: 75 };
+  near(down([stop], at(100, 50)).down, 25);
+  assert.equal(down([{ ...stop, stop: null }], at(100, 50)).reached, true, "no order protects it");
+  // Nobody knows what this order sold for. The bot's own check reports it.
+  const pending = { ...stop, stop: null, pending: { id: "trend-sell-1", at: 1 } };
+  assert.equal(down([pending], at(100, 50)).reached, false);
 });
 
 test("trend: the total keeps every check for three days and one a day before that", () => {
   const hour = 3_600_000;
-  let t: Total = { since: 0, own: 1, btc: 1, past: 0, limitAt: null, log: [] };
-  for (let h = 0; h <= 10 * 24; h++) t = withPoint(t, { at: h * hour, earned: h, held: 0 });
+  let t: Total = { since: 0, bots: {}, log: [] };
+  for (let h = 0; h <= 10 * 24; h++) {
+    t = withPoint({ ...t, bots: { x: { earned: h, held: 0, btc: 1, ended: true } } }, h * hour);
+  }
   assert.deepEqual(
     t.log.slice(0, 9).map((p) => p.at / hour),
     [0, 23, 47, 71, 95, 119, 143, 167, 169],
@@ -890,39 +903,66 @@ test("trend: selling everything stops all coins first, includes a start still un
   });
 });
 
-test("trend: at the shared loss limit every bot sells and stops; the next start counts anew", async () => {
+test("trend: at the shared loss limit every bot sells and stops, also when the total is damaged", async () => {
   await together(async (x, d) => {
-    for (const c of ["BTC", "ETH", "SOL"]) {
+    const all = ["BTC", "ETH", "SOL"];
+    for (const c of all) {
       x.of(c);
       await runCommand("start", c, 100, d);
       await runCommand("run", c, 0, d);
     }
-    assert.equal(loadTotal()!.own.toFixed(0), "300");
     assert.equal(await checkTotal(d), null);
-    assert.equal(loadTotal()!.limitAt, null);
-    // Each is down 41%: past the shared limit, not past its own 50%.
-    for (const c of ["BTC", "ETH", "SOL"]) x.of(c).price *= 0.59;
+    // Each is down 41%: past the shared limit, not past its own 50%. No stop-loss order rests.
+    for (const c of all) {
+      x.of(c).price *= 0.59;
+      saveTrend({ ...loadTrend(c)!, stop: null });
+    }
     writeFileSync("trend-ADA.json", "{");
-    await assert.rejects(checkTotal(d), /damaged/, "never a total without all its parts");
+    await assert.rejects(checkTotal(d), /damaged/, "never a decision without all its parts");
     rmSync("trend-ADA.json");
     x.of("ETH").exchangeInfo = async () => {
       throw new Error("maintenance");
     };
-    assert.match((await checkTotal(d))!, /maintenance[^]*may still hold ETH/);
-    for (const c of ["BTC", "ETH", "SOL"]) assert.match(loadTrend(c)!.stopped!, /all bots together/);
+    writeFileSync("bots.json", '{"since":1}');
+    await assert.rejects(checkTotal(d), /maintenance[^]*may still hold ETH[^]*bots\.json is damaged/);
+    for (const c of all) assert.match(loadTrend(c)!.stopped!, /all bots together/);
     assert.equal(loadTrend("BTC")!.stopAt, null);
     assert.equal(loadTrend("SOL")!.stopAt, null);
-    assert.ok(loadTotal()!.limitAt! > 0);
     const orders = x.log.length;
-    assert.equal(await checkTotal(d), null, "it does not sell what has already stopped again");
-    assert.equal(x.log.length, orders);
-    assert.equal(await runCommand("start", "BTC", 100, d), null);
-    assert.equal(loadTotal()!.limitAt, null);
-    assert.equal(loadTotal()!.log.length, 1);
-    assert.ok(Math.abs(loadTotal()!.log[0]!.earned) < 1e-9);
-    writeFileSync("bots.json", '{"since":1}');
     await assert.rejects(checkTotal(d), /bots\.json is damaged/);
+    assert.equal(x.log.length, orders, "it does not sell what has already stopped again");
     await assert.rejects(runCommand("start", "SOL", 50, d), /bots\.json is damaged/);
+    assert.match(loadTrend("SOL")!.stopped!, /all bots together/, "nothing was started");
+  });
+});
+
+test("trend: a coin sold by hand is no loss and stops no other bot; the last sale is counted", async () => {
+  await together(async (x, d) => {
+    for (const c of ["BTC", "ETH"]) {
+      x.of(c);
+      await runCommand("start", c, 100, d);
+      await runCommand("run", c, 0, d);
+    }
+    const eth = x.of("ETH");
+    await eth.signed("DELETE", "/api/v3/order", {
+      symbol: "ETHUSDT",
+      origClientOrderId: eth.resting()[0]!.clientOrderId,
+    });
+    eth.btc.free = 0;
+    await runCommand("run", "ETH", 0, d);
+    assert.match(loadTrend("ETH")!.stopped!, /outside this program/);
+    assert.ok(loadTrend("ETH")!.cash > 99, "at today's price, less the fee of the buy");
+    assert.equal(await checkTotal(d), null);
+    assert.equal(loadTrend("BTC")!.stopped, null);
+
+    x.of("BTC").price *= 0.9;
+    await runCommand("sell-all", "BTC", 0, d);
+    assert.equal(await checkTotal(d), null);
+    const after = loadTotal()!.log.at(-1)!.earned;
+    assert.ok(after < -9 && after > -12, `the final result is in the daily message: ${after}`);
+    const points = loadTotal()!.log.length;
+    assert.equal(await checkTotal(d), null);
+    assert.equal(loadTotal()!.log.length, points, "nothing more to count");
   });
 });
 

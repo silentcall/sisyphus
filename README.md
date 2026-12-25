@@ -835,9 +835,12 @@ docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js sell
 `sell-all` is for every coin; add a name, such as `sell-all ETH`, for one.
 
 - It never spends more than you gave it, and never sells a coin it did not buy.
-- Each coin stops for good at -50% of its own money. All of them sell and stop when together they
-  lose 40% of the money you put in, so a single bot stops at -40%. This is checked once an hour, so
-  a sudden fall can cost more. After any stop, only a new `start` lets it trade again.
+- Each coin stops for good at -50% of its own money. All running bots sell and stop when together they
+  are down 40% of the money they were given, so a single bot stops at -40%. Bots that already stopped
+  do not count. This is checked once an hour, so a sudden fall can cost more. After any stop, only a
+  new `start` lets it trade again.
+- If you sell or move a bot's coin yourself, that bot stops. The coin counts at its price of that moment,
+  not as a loss.
 - After a stop-loss it waits 7 days, even if you run `start` again.
 - One command runs at a time, for all coins together. `sell-all` and the others first wait for a
   check that is still busy, up to an hour. Keep it open; Ctrl-C cancels it while it waits.

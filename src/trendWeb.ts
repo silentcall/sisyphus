@@ -10,7 +10,17 @@ import { pathToFileURL } from "node:url";
 
 import { writeFileAtomic } from "./config.js";
 import { BinanceHaltError, type BinanceRest } from "./binanceRest.js";
-import { formatTotal, inBots, loadTotal, pointNow, TOTAL_LIMIT } from "./botTotal.js";
+import {
+  count,
+  formatTotal,
+  inBots,
+  loadTotal,
+  pointOf,
+  sharedLimit,
+  TOTAL_LIMIT,
+  worth,
+  type Prices,
+} from "./botTotal.js";
 import {
   analyse,
   followUp,
@@ -142,7 +152,7 @@ export function headline(
   if (holding) {
     return {
       title: `Holding ${asset}`,
-      detail: `It sells when a day closes below the ${AVERAGE_DAYS}-day average, or at the stop-loss.`,
+      detail: "It sells on a daily close below the average, or at the stop-loss.",
       tone: "ok",
     };
   }
@@ -345,8 +355,10 @@ export class Desk {
         // A failed check comes back every 5 minutes: the same words go out once a day.
         const told = `${Math.floor(this.d.now() / DAY_MS)} ${text}`;
         if (told === this.#told.get(asset)) return true;
-        this.note("trader", `${asset}: ${text}`);
-        const delivered = await this.d.send(`Trend trader ${asset}: ${text}`);
+        this.note("trader", `${asset || "All bots"}: ${text}`);
+        const delivered = await this.d.send(
+          `${asset === EVERYTHING ? "All bots" : `Trend trader ${asset}`}: ${text}`,
+        );
         if (delivered) this.#told.set(asset, told);
         return delivered;
       },
@@ -409,12 +421,21 @@ export class Desk {
     try {
       await this.d.sleep(GIVE_WAY_MS);
       if (this.#stopping) return;
-      const problem = await checkTotal(this.#commandDeps(this.d.sleep, () => {}));
+      const deps = this.#commandDeps(this.d.sleep, () => {});
+      const problem = await checkTotal(deps).catch(async (e: unknown) => {
+        const why = message(e);
+        if (why.includes("already held")) {
+          skipped = true;
+          return null;
+        }
+        const text = `PROBLEM: the shared loss limit or the result of all bots could not be checked: ${why}`;
+        // A damaged record is already told by its own coin.
+        if (![...problems.values()].some((p) => p.includes(why))) await deps.send(text, EVERYTHING);
+        return text;
+      });
       if (problem !== null) add(problem);
     } catch (e) {
-      const why = message(e);
-      if (why.includes("already held")) skipped = true;
-      else add(`the result of all bots, and their shared loss limit, could not be checked: ${why}`);
+      add(message(e));
     }
     try {
       if (!(await this.#dailyMessage())) add("the daily message was not sent, or its check failed");
@@ -532,17 +553,11 @@ export class Desk {
 
   /** A command from the page. False when one for this coin is already on its way; only a sale may still join. */
   command(command: UserCommand, asset: string, amount = 0): boolean {
-    const all = command === "sell-all" && asset === EVERYTHING;
     const clash = (j: Job): boolean =>
       command === "sell-all"
         ? j.command === "sell-all" && j.asset === asset
         : j.asset === asset || j.asset === EVERYTHING;
     if (this.#stopping || [...this.#jobs].some(clash)) return false;
-    if (command === "sell-all") {
-      // What still waits must not follow the sale, least of all a start.
-      for (const j of this.#jobs)
-        if (j.command !== "sell-all" && (all || j.asset === asset)) this.#cancel(j, REPLACED);
-    }
     const job: Job = {
       id: ++this.#lastJob,
       command,
@@ -574,7 +589,15 @@ export class Desk {
         const nothing = command === "sell-all" ? "NOTHING WAS STOPPED OR SOLD." : "Nothing was changed.";
         throw new Error(`Cancelled (${job.cancelled}). ${nothing}`);
       },
-      () => void (job.waiting = false),
+      () => {
+        job.waiting = false;
+        if (command !== "sell-all") return;
+        // What still waits must not follow the sale, least of all a start. Not earlier: the sale itself
+        // can be cancelled until now, and then a pause must still happen.
+        for (const j of this.#jobs)
+          if (j.command !== "sell-all" && (asset === EVERYTHING || j.asset === asset))
+            this.#cancel(j, REPLACED);
+      },
     );
     let results: Map<string, string | null>;
     try {
@@ -675,9 +698,10 @@ export class Desk {
     };
     const heads: TraderHead[] = [];
     const states = assets.map((asset) => read(() => loadTrend(asset)!));
+    const prices: Prices = new Map(["BTC", ...assets].map((a) => [a, market(a).price ?? 0]));
     const traders = assets.map((asset, i) => {
       const s = states[i]!;
-      const { price, signal } = market(asset);
+      const { signal } = market(asset);
       const problem = this.#lastCheck?.problems.get(asset) ?? null;
       const selling = [...this.#jobs].some(
         (j) => j.command === "sell-all" && !j.waiting && (j.asset === asset || j.asset === EVERYTHING),
@@ -685,6 +709,7 @@ export class Desk {
       const head = headline(s, signal, problem, now, selling && active.includes(asset));
       heads.push({ asset, ...head, over: !(s instanceof Error) && !isActive(s) });
       if (s instanceof Error) return { asset, headline: head, unreadable: true };
+      const value = read(() => worth(s, prices));
       return {
         asset,
         headline: head,
@@ -702,20 +727,21 @@ export class Desk {
         paused: s.paused === true,
         stopped: s.stopped,
         waitUntil: s.waitUntil > now ? s.waitUntil : null,
-        // What is left of a sold coin is dust; Binance may no longer have a price for it.
-        value:
-          s.coin === 0 || (price === null && s.stopAt === null) ? s.cash : price && s.cash + s.coin * price,
+        value: value instanceof Error ? null : value,
       };
     });
     const tracks = read(loadTracks);
     const btc = market("BTC");
     const { problems } = this.#lastCheck ?? {};
+    const readable = states.filter((s): s is TrendState => !(s instanceof Error));
+    const all = readable.length === states.length ? readable : null; // no sum without all its parts
     return {
       now,
       headline: overview(heads, problems?.get("") ?? null),
-      market: { asset: view, ...market(view), points: chartPoints(this.#markets.get(view)?.candles ?? []) },
+      market: { asset: view, ...market(view) },
       traders,
-      total: this.#total(states, (asset) => market(asset).price, now),
+      total: this.#total(all, prices, now),
+      limit: this.#limit(all, prices),
       maxCoins: MAX_COINS,
       maxLoss: TOTAL_LIMIT,
       check: {
@@ -751,32 +777,29 @@ export class Desk {
     };
   }
 
-  /** All bots together; null before the first start. The numbers are null while a price or a record is missing. */
-  #total(
-    states: readonly (TrendState | Error)[],
-    price: (asset: string) => number | null,
-    now: number,
-  ): Record<string, unknown> | null {
+  /** What all bots earned together; null before the first start. The numbers are null while a price or a
+   *  record is missing. */
+  #total(states: readonly TrendState[] | null, prices: Prices, now: number): Record<string, unknown> | null {
     const t = read(loadTotal);
     if (t === null) return null;
     if (t instanceof Error) return { error: t.message };
-    const bots = states.filter((s): s is TrendState => !(s instanceof Error));
-    const prices = new Map(["BTC", ...bots.map((s) => s.asset)].map((a) => [a, price(a) ?? 0]));
-    const point = read(() => {
-      if (bots.length < states.length) throw new Error("a record is damaged");
-      return pointNow(t, bots, prices, now);
-    });
-    const known = !(point instanceof Error);
+    const point = read(() => (states === null ? null : pointOf(count(t, states, prices, now), now)));
+    const known = point instanceof Error ? null : point;
     return {
       error: null,
       since: t.since,
-      earned: known ? point.earned : null,
-      held: known ? point.held : null,
-      inBots: known ? inBots(bots, prices) : null,
-      limit: t.own * TOTAL_LIMIT,
-      limitAt: t.limitAt,
-      points: known ? [...t.log, point] : t.log,
+      earned: known && known.earned,
+      held: known && known.held,
+      inBots: known && inBots(states!, prices),
+      points: known ? [...t.log, known] : t.log,
     };
+  }
+
+  /** The shared loss limit in USDT and how much the bots are down; null when none runs. */
+  #limit(states: readonly TrendState[] | null, prices: Prices): Record<string, unknown> | null {
+    const l = read(() => (states === null ? null : sharedLimit(states, prices)));
+    if (l === null || l instanceof Error) return { at: null, down: null };
+    return l.limit > 0 ? { at: l.limit, down: l.down } : null;
   }
 
   #coinStatus(view: string): Record<string, unknown> {

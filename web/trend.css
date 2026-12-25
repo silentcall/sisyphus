@@ -5,19 +5,29 @@
   margin: 0;
 }
 
+/* Its empty message rows take no room. */
+.masthead {
+  gap: 0;
+}
+
+.masthead > .notice,
+.alert {
+  margin-top: 0.8rem;
+}
+
 .route {
   display: flex;
   flex-direction: column;
-  gap: 1.35rem;
+  gap: 1.1rem;
 }
 
 /* The page opens with the money, in a sentence. */
 .headline {
   margin: 0.4rem 0 0;
-  font-size: clamp(2rem, 7vw, 3.4rem);
+  font-size: clamp(1.8rem, 5vw, 2.6rem);
   font-weight: 680;
-  letter-spacing: -0.04em;
-  line-height: 1.05;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
   text-wrap: balance;
 }
 
@@ -47,9 +57,8 @@
 }
 
 .headline-detail {
-  margin: 0.55rem 0 0;
-  max-width: 65ch;
-  font-size: 1.05rem;
+  margin: 0.3rem 0 0;
+  max-width: 90ch;
   color: var(--text-dim);
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -78,19 +87,33 @@
 .home-top {
   display: grid;
   gap: 1.1rem;
-  align-items: start;
 }
 
 #first-bot {
   margin-top: 1.4rem;
 }
 
+/* As tall as the chart beside it, with its buttons at the bottom. */
+.safety {
+  display: flex;
+  flex-direction: column;
+}
+
 .safety-line {
-  margin: 0.8rem 0 0;
+  margin: 0.7rem 0 0;
+}
+
+#check-line {
+  margin-top: auto;
+  padding-top: 0.9rem;
 }
 
 .safety .actions {
-  margin-top: 1.2rem;
+  margin-top: 0.8rem;
+}
+
+.safety .hint {
+  margin-top: 0.5rem;
 }
 
 .meter {
@@ -117,7 +140,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 0.8rem;
+  margin: 0.5rem 0 0.7rem;
 }
 
 a.button {
@@ -146,33 +169,29 @@ a.button {
 
 .bot-name {
   margin: 0;
-  font-size: 1.02rem;
-  font-weight: 650;
+  font-size: 1.15rem;
+  font-weight: 680;
+  letter-spacing: -0.015em;
 }
 
 .bot-result {
   margin: 0;
+  font-size: 1.15rem;
   font-weight: 650;
 }
 
 .bot-state {
-  margin: 0.7rem 0 0;
-  font-size: 1.35rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  margin: 0.25rem 0 0;
+  text-wrap: pretty;
+  color: var(--text-dim);
 }
 
-.bot .hint {
-  margin: 0.3rem 0 0.9rem;
+.bot-state strong {
+  color: var(--text);
 }
 
 .bot .notice {
-  margin: 0.5rem 0 0.9rem;
-}
-
-.bot .chart-summary {
-  margin-top: 0.4rem;
+  margin: 0.5rem 0 0;
 }
 
 .bot .actions {
@@ -180,10 +199,15 @@ a.button {
   padding-top: 1rem;
 }
 
-.chart-small {
+.chart {
   aspect-ratio: auto;
-  height: 9rem;
+  height: 14rem;
   min-height: 0;
+  margin-top: 0.8rem;
+}
+
+.chart-small {
+  height: 9rem;
 }
 
 .finished-row {
@@ -197,10 +221,6 @@ a.button {
   color: var(--text-dim);
 }
 
-.ai {
-  margin-top: 1.35rem;
-}
-
 .coin-pick {
   display: flex;
   align-items: center;
@@ -211,9 +231,17 @@ a.button {
   cursor: pointer;
 }
 
+/* The whole row chooses the coin. */
+.coin-pick::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
 .coin-pick input {
   width: 1.15rem;
   height: 1.15rem;
+  margin: 0;
   accent-color: var(--live);
 }
 
@@ -232,17 +260,22 @@ a.button {
   vertical-align: bottom;
 }
 
+.coins-table tbody tr {
+  position: relative;
+}
+
+.coins-table tbody th,
+.coins-table tbody td {
+  padding-block: 0;
+  border-bottom-color: var(--slab-hover);
+}
+
+.coins-table tbody tr:hover,
 .coins-table tr.chosen {
   background: var(--slab-hi);
 }
 
-.ai-title {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 650;
-}
-
-.ai .advice p {
+.new-ai .advice p {
   margin-top: 0.6rem;
 }
 
@@ -253,41 +286,47 @@ a.button {
   align-items: start;
 }
 
-.market-line {
-  margin: 0.3rem 0 0.8rem;
+.card-line {
+  margin: 0.3rem 0 0;
+  font-size: 0.9rem;
   color: var(--text-dim);
 }
 
-.facts + .line-legend {
+.new-coins .table-scroll {
+  margin-top: 0.6rem;
+}
+
+.year-title {
+  margin: 1.1rem 0 0;
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+/* The amount and its button are one step. */
+.start-form {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) auto;
+  gap: 0.6rem;
+  align-items: end;
   margin-top: 1.1rem;
 }
 
-.line-legend {
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem 1.2rem;
-  margin: 0 0 0.6rem;
-  padding: 0;
-  font-size: 0.82rem;
-  color: var(--text-dim);
+.start-form .hint {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
-.line-legend li::before {
-  content: "";
-  display: inline-block;
-  width: 1.4rem;
-  margin-right: 0.45rem;
-  vertical-align: middle;
-  border-top: 2px solid var(--live);
+.grid-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin-top: 1rem;
 }
 
-.line-legend .key-bots::before {
-  border-top-color: var(--text);
-}
-
-.line-legend .key-average::before {
-  border-top: 2px dashed var(--text-faint);
+.grid-form .hint,
+.grid-form .button {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .chart-stop {
@@ -303,12 +342,34 @@ a.button {
   vector-effect: non-scaling-stroke;
 }
 
-.chart-tag-left {
-  right: auto;
-  left: 0.35rem;
+/* The scale and the names have their own room beside the lines, so that they cover no prices. */
+.market-chart {
+  font-size: 0.72rem;
+  touch-action: pan-y; /* a finger moving sideways reads the chart */
 }
 
-.chart-tag-strong {
+.market-chart .chart-svg {
+  width: calc(100% - var(--scale, 0ch) - 5.4rem);
+  margin-left: calc(var(--scale, 0ch) + 1rem);
+}
+
+.chart-tag {
+  padding: 0;
+  background: none;
+}
+
+.chart-scale {
+  right: auto;
+  left: 0.5rem;
+}
+
+.chart-name {
+  right: auto;
+  left: calc(100% - 4.1rem);
+  color: var(--text-dim);
+}
+
+.chart-name.strong {
   color: var(--text);
   font-weight: 650;
 }
@@ -316,9 +377,21 @@ a.button {
 .chart-dates {
   display: flex;
   justify-content: space-between;
+  min-height: 1.2rem;
   margin: 0.35rem 0 0;
-  font-size: 0.78rem;
-  color: var(--text-faint);
+  padding: 0 4.4rem 0 calc(var(--scale, 0ch) + 1rem);
+  font-size: 0.72rem;
+  line-height: 1.2rem;
+  color: var(--text-dim);
+}
+
+.chart-words {
+  padding: 0;
+  font-size: 0.8rem;
+}
+
+.card .all-settings {
+  margin-top: 0.4rem;
 }
 
 .table-short {
@@ -326,26 +399,27 @@ a.button {
   overflow-y: auto;
 }
 
+/* Name above number, in columns. */
 .facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem 1rem;
   margin: 0.8rem 0 0;
 }
 
-.facts > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--slab-hover);
+.facts:empty {
+  display: none;
 }
 
 .facts dt {
+  font-size: 0.8rem;
   color: var(--text-dim);
 }
 
 .facts dd {
   margin: 0;
   font-weight: 600;
-  text-align: right;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
@@ -360,11 +434,7 @@ a.button {
   flex: 1 1 9rem;
 }
 
-.actions .button-alarm {
-  flex-basis: 100%;
-}
-
-/* Filled red is only for selling everything. */
+/* Filled red is only for what is wrong now and for the last step of a sale. */
 .button-sell {
   color: var(--loss);
 }
@@ -407,6 +477,11 @@ a.button {
   margin-top: 0.8rem;
 }
 
+/* The page scrolls, not a box inside it. */
+.route .rows {
+  max-height: none;
+}
+
 .history-row {
   padding: 0.6rem 0;
   border-bottom: 1px solid var(--slab-hover);
@@ -439,13 +514,46 @@ dialog.confirm::backdrop {
   background: var(--scrim);
 }
 
+/* On a phone the pages are at the thumb. Not on a short or zoomed screen: there it would cover too much. */
 @media (max-width: 47.99rem) {
   .masthead-top .primary-nav {
     order: 1;
+    width: 100%;
+  }
+
+  .coins-table th,
+  .coins-table td {
+    padding-inline: 0.35rem;
+  }
+
+  .nav-item {
+    flex: 1;
+    padding: 0.65rem 0.3rem;
+    text-align: center;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 47.99rem) and (min-height: 32rem) {
+  .panel {
+    padding-bottom: 6rem;
+  }
+
+  .masthead-top .primary-nav {
+    position: fixed;
+    z-index: 5;
+    inset: auto 0 0;
+    padding: 0.4rem 0.6rem max(0.4rem, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--slab-hover);
+    border-radius: 0;
   }
 }
 
 @media (min-width: 48rem) {
+  .facts-wide {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   .bots {
     grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
   }
@@ -467,17 +575,22 @@ dialog.confirm::backdrop {
 @media (min-width: 64rem) {
   .home-top {
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-    gap: 1.35rem;
   }
 
   .new-bot {
     grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
     grid-template-rows: auto 1fr;
-    gap: 1.35rem;
   }
 
   .new-chosen {
     grid-column: 2;
     grid-row: 1 / span 2;
+  }
+}
+
+/* Lower rows for a mouse; a finger keeps its room. */
+@media (pointer: fine) {
+  .coin-pick {
+    min-height: 2.3rem;
   }
 }

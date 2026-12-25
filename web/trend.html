@@ -75,16 +75,12 @@
         <div id="home-top" class="home-top">
           <section id="earned" class="card" aria-labelledby="earned-title" hidden>
             <h3 id="earned-title" class="section-title"></h3>
-            <ul class="line-legend">
-              <li class="key-bots">Your bots</li>
-              <li class="key-average">The same money in BTC</li>
-            </ul>
             <div id="earned-chart"></div>
           </section>
 
           <section class="card safety" aria-labelledby="safety-title">
             <h3 id="safety-title" class="section-title">Safety</h3>
-            <div id="limit" hidden>
+            <div>
               <p id="limit-line" class="safety-line"></p>
               <div
                 id="limit-meter"
@@ -102,9 +98,9 @@
             <p id="watchdog" class="hint" hidden>
               Nothing outside this server tells you if it stops. Set WATCHDOG_URL, as the README explains.
             </p>
-            <div class="actions">
+            <div id="safety-actions" class="actions">
               <button id="check" class="button" type="button">Check now</button>
-              <button id="sell-everything" class="button button-alarm" type="button">Sell everything</button>
+              <button id="sell-everything" class="button button-sell" type="button">Sell everything</button>
             </div>
           </section>
         </div>
@@ -112,7 +108,7 @@
         <section id="bots-section" aria-labelledby="bots-title">
           <div class="bots-head">
             <h3 id="bots-title" class="section-title">Your bots</h3>
-            <a class="button button-primary" href="#new">New bot</a>
+            <a class="button button-primary button-compact" href="#new">New bot</a>
           </div>
           <p id="no-bots" class="empty" hidden>
             No bot is running. The ones below have stopped and hold nothing.
@@ -128,13 +124,13 @@
       <div id="new" class="route new-bot" hidden>
         <section class="card new-coins" aria-labelledby="coins-title">
           <h2 id="coins-title" class="section-title">Choose a coin</h2>
-          <p id="coins-line" class="market-line"></p>
+          <p id="coins-line" class="card-line"></p>
           <div class="table-scroll">
             <table class="days-table coins-table">
               <thead>
                 <tr>
                   <th scope="col">Coin</th>
-                  <th scope="col">Today it would</th>
+                  <th scope="col">Today</th>
                   <th scope="col">This bot, 12 months</th>
                   <th scope="col">Price, 12 months</th>
                   <th scope="col">Traded per day</th>
@@ -144,35 +140,27 @@
               <tbody id="coins-rows"></tbody>
             </table>
           </div>
-          <section class="ai" aria-labelledby="ai-title">
-            <h3 id="ai-title" class="ai-title">What the AI thinks</h3>
-            <div id="ai-text" class="advice"></div>
-            <p id="ai-score" class="hint"></p>
-          </section>
         </section>
 
         <section class="card new-chosen" aria-labelledby="chosen-title">
           <h2 id="chosen-title" class="section-title"></h2>
-          <p class="market-line">
+          <p class="card-line">
             Buys after two days in a row close above the 50-day average. Sells when a day closes below it, or
             25% under the price it paid.
           </p>
+          <p id="market-line" class="card-line"></p>
           <div id="year" hidden>
-            <h3 id="year-title" class="ai-title"></h3>
+            <h3 class="year-title">What 100 USDT became in the last 12 months</h3>
             <dl id="year-facts" class="facts"></dl>
-            <ul class="line-legend">
-              <li class="key-bots">This bot</li>
-              <li id="key-hold" class="key-average"></li>
-            </ul>
             <div id="year-chart"></div>
           </div>
-          <form id="start-form" class="stack">
+          <form id="start-form" class="start-form">
             <label class="field">
               <span id="start-label" class="field-label"></span>
               <input id="start-amount" class="field-input" inputmode="decimal" placeholder="50" required />
             </label>
-            <p id="start-hint" class="hint"></p>
             <button id="start-go" class="button button-primary" type="submit"></button>
+            <p id="start-hint" class="hint"></p>
           </form>
           <p class="hint">
             Past results do not promise future ones. Coins usually fall together, so more bots protect you
@@ -180,27 +168,23 @@
           </p>
         </section>
 
-        <section class="card new-price" aria-labelledby="price-title">
-          <h2 id="price-title" class="section-title"></h2>
-          <p id="market-line" class="market-line"></p>
-          <ul class="line-legend">
-            <li id="key-price" class="key-price"></li>
-            <li class="key-average">50-day average</li>
-          </ul>
-          <div id="price-chart"></div>
+        <section class="card new-ai" aria-labelledby="ai-title">
+          <h2 id="ai-title" class="section-title">What the AI thinks</h2>
+          <div id="ai-text" class="advice"></div>
+          <p id="ai-score" class="hint"></p>
         </section>
       </div>
 
       <div id="hand" class="route hand" hidden>
         <section class="card desk-grid" aria-labelledby="grid-title">
           <h2 id="grid-title" class="section-title">Grid on Binance</h2>
-          <p class="card-eyebrow">
+          <p class="card-line">
             You run it in Binance's own Spot Grid. This only records it and says when to act.
           </p>
           <p id="grid-advice" class="advice"></p>
           <p id="grid-error" class="notice notice-alarm" hidden></p>
           <dl id="grid-facts" class="facts"></dl>
-          <form id="grid-form" class="stack" hidden>
+          <form id="grid-form" class="grid-form" hidden>
             <p class="hint">Started one? Enter the prices you typed into Binance.</p>
             <label class="field">
               <span class="field-label">Lower price</span>
@@ -211,7 +195,7 @@
               <input id="grid-upper" class="field-input" inputmode="decimal" required />
             </label>
             <label class="field">
-              <span class="field-label">Stop-loss price</span>
+              <span class="field-label">Stop-loss</span>
               <input id="grid-stop" class="field-input" inputmode="decimal" required />
             </label>
             <button class="button" type="submit">Record this grid</button>
@@ -225,7 +209,7 @@
 
         <section class="card desk-results" aria-labelledby="results-title">
           <h2 id="results-title" class="section-title">Results of all your money</h2>
-          <p class="card-eyebrow">Coins, grid and USDT together. Enter the total from Binance once a week.</p>
+          <p class="card-line">Coins, grid and USDT together. Enter the total from Binance once a week.</p>
           <div id="results-lines" class="advice"></div>
           <p id="results-due" class="notice notice-warn" hidden>Your weekly total is due.</p>
           <form id="results-form" class="stack">

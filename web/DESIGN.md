@@ -1,5 +1,17 @@
 # Sisyphus control panel design
 
+## 2026-12-25 Trading bots, tightened
+
+Same tokens, less height: Home is a quarter shorter and New bot fits one laptop screen.
+
+- **Charts:** the names and the scale have their own room beside the lines, so they no longer cover the newest
+  prices, and the legends are gone. The words of a reading take the place of the dates while it lasts.
+- **Facts:** name above number, in two or three columns, instead of one full-width row each.
+- **Red:** a filled red button appears only as the last step of a sale. "Sell everything" on the Safety card
+  is red text like "Sell and stop", because a filled band means that something is wrong now.
+- **New bot:** the second price chart is gone, and a whole table row chooses its coin.
+- **Phones:** the four pages are a bar at the bottom, except on short or zoomed screens.
+
 ## 2026-12-25 Trading bots (`trend.html`)
 
 The trader now runs several bots, so the page no longer has one state to open with.

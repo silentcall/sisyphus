@@ -9,7 +9,7 @@ import { runInNewContext } from "node:vm";
 
 import { BinanceRest } from "./binanceRest.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
-import { saveTotal, type Total } from "./botTotal.js";
+import { saveTotal } from "./botTotal.js";
 import { GridStore } from "./state.js";
 import { loadTracks } from "./tracks.js";
 import { loadTrend as load, saveTrend, trendAssets, trendFile, type TrendState } from "./trendState.js";
@@ -382,11 +382,12 @@ test("trend page: a damaged record is an alarm, never 'not started'", async () =
 });
 
 test("trend page: the shared limit stops the bots, and without its count the check fails", async () => {
-  const count: Total = { since: 1, own: 150, btc: 0.001, past: -10, limitAt: null, log: [] };
+  const old = { earned: -10, held: 5, btc: 1, ended: true };
+  const mine = { earned: 0, held: 0, btc: 200_000, ended: false };
   const problem = (d: Desk) => (d.status().check as { last: { problem: string | null } }).last.problem;
   // Waiting to buy with 100 of its 100 USDT; an earlier bot lost 10. BTC is at 100,000.
   reset(idle);
-  saveTotal(count);
+  saveTotal({ since: 1, bots: { "ETH-0": old, "BTC-1": mine }, log: [] });
   const { d, told, pings } = desk({ now: Date.UTC(2026, 11, 25, 12) });
   d.d.rest.signed = async () => ({ balances: [{ asset: "USDT", free: "100", locked: "0" }] });
   d.d.rest.exchangeInfo = async () => ({
@@ -414,13 +415,11 @@ test("trend page: the shared limit stops the bots, and without its count the che
   assert.ok(told.some((t) => t.includes("Together the bots lost 10 USDT since 1970-01-01")));
   await d.refresh();
   const total = d.status().total as Record<string, unknown>;
-  assert.deepEqual(
-    [total.earned, total.held, total.inBots, total.limit, total.limitAt],
-    [-10, -50, 100, 60, null],
-  );
+  assert.deepEqual([total.earned, total.held, total.inBots], [-10, -45, 100]);
   assert.equal((total.points as unknown[]).length, 2, "the check and now");
 
-  saveTotal({ ...count, past: -60 });
+  assert.deepEqual(d.status().limit, { at: 40, down: 0 });
+  saveTrend({ ...idle, cash: 60 });
   await check();
   assert.match(loadTrend()!.stopped!, /all bots together reached their loss limit of -40%/);
   assert.ok(told.some((t) => t.includes("all bots together")));
@@ -429,9 +428,41 @@ test("trend page: the shared limit stops the bots, and without its count the che
   writeFileSync("bots.json", "{");
   await check();
   assert.match(problem(d)!, /bots\.json is damaged/);
+  const warnings = () => told.filter((t) => t.startsWith("All bots: PROBLEM: the shared loss limit")).length;
+  assert.equal(warnings(), 1);
+  await check();
+  assert.equal(warnings(), 1, "once a day");
   assert.equal(pings(), 2, "no ping while the shared limit does not work");
   assert.match((d.status().total as { error: string }).error, /is damaged/);
   assert.equal(loadTrend()!.stopped, null);
+  assert.deepEqual(d.status().limit, { at: 40, down: 0 }, "the limit does not need the count");
+  writeFileSync("trend-ETH.json", "{");
+  assert.deepEqual(d.status().limit, { at: null, down: null }, "unknown is not zero");
+  reset();
+  assert.equal(d.status().limit, null);
+});
+
+test("trend page: a pause survives a sale that was cancelled, and never follows one that was not", async () => {
+  const both = async (cancel: boolean) => {
+    reset(idle);
+    const { d } = desk();
+    const waiting = () => (d.status().jobs as { asset: string; id: number }[]).length;
+    const lock = acquireDatabaseLock(TREND_FILE);
+    assert.equal(d.command("pause", "BTC"), true);
+    assert.equal(d.sellEverything(), true);
+    await until(() => waiting() === 2);
+    if (cancel) {
+      assert.equal(d.cancel(job(d, "")!.id as number), true);
+      await until(() => waiting() === 1);
+    }
+    lock.release();
+    await until(() => waiting() === 0);
+    return loadTrend()!;
+  };
+  const kept = await both(true);
+  assert.deepEqual([kept.paused, kept.stopped], [true, null]);
+  assert.equal((await both(false)).stopped, "you ran sell-all");
+  reset();
 });
 
 test("trend page: the headline names the most urgent thing", () => {
@@ -538,10 +569,9 @@ test("trend page: coins are checked and reported apart; selling everything leave
   assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 202);
   assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 409, "already on its way");
   assert.equal(job(t.d, "")!.command, "sell-all");
-  await until(() => job(t.d) === null && job(t.d, "ETH") === null);
-  assert.equal(t.store.eventsPage({ limit: 1 })[0]!.message.includes("you chose to sell instead"), true);
+  assert.equal(job(t.d)!.command, "start", "they wait too, because the sale can still be cancelled");
   busy.release();
-  await until(() => job(t.d, "") === null);
+  await until(() => job(t.d, "") === null && job(t.d) === null && job(t.d, "ETH") === null);
   for (const asset of ["BTC", "ETH", "SOL"]) {
     assert.equal(loadTrend(asset)!.stopped, "you ran sell-all", asset);
     assert.match(outcome(t.d, asset)!.problem!, /The next check tries again to sell it/, asset);
