@@ -58,7 +58,7 @@ Evaluated continuously from live 1m klines + bookTicker. ALL must be green to pl
 
 Every gate transition (green→red, red→green) and every halt is logged and pushed to Telegram.
 
-**Do not put an LLM in the trade decision loop.** Deterministic, auditable rules only. (An LLM-generated daily plain-English summary report is an acceptable optional later feature — reporting layer, never decision layer.)
+**Do not put an LLM in the trade decision loop.** Deterministic, auditable rules only. (One exception, simulated money only: Amendment 2026-12-23b.) (An LLM-generated daily plain-English summary report is an acceptable optional later feature — reporting layer, never decision layer.)
 
 ## 4. Architecture and repo structure
 
@@ -737,7 +737,8 @@ deliberately short and closable.
 - **Martingale/DCA, permanently**: re-proposed and re-refused 2026-07-19 with
   the full risk-of-ruin argument on record. RERANGE (13.3) is this project's
   answer to "idle capital in a drawdown". Any future "DCA mode" proposal is
-  Section-2-locked regardless of framing.
+  Section-2-locked regardless of framing. (One exception, for the trend trader's
+  bots only: item 5 of Amendment 2026-12-25c.)
 
 ## 17.4 The go-live sequence itself (operations, not code)
 
@@ -2213,3 +2214,554 @@ touched: no order type, no level, no size changes.
 
 Build order: 73. Refused orders, bounded pairing retries, reprice direction. 74.
 Layer 2 at startup. 75. Alert channel proof at startup. 76. Coalesced book updates and the local order-rate guard. 77. Review refinements (item 7). 78. Live requires Telegram (item 8). 79. Round-3 review fixes (item 9).
+
+## Amendment 2026-12-23 — Halts stay halted, held coin survives a range change, reconnects are serialized (amends Sections 3 and 4, 13.3 and 24.3a/b)
+
+Found by a whole-repo review; approved by the operator as one testnet batch.
+Section 2 is not touched: a paired SELL still goes one level above its BUY on
+the grid that bought it. Item 3 only decides where a lot goes when that grid no
+longer exists, which nothing specified.
+
+1. **A stale-data exit never undoes another halt (amends Section 3).** Stale
+   market data still halts and exits for a supervised restart, but only when
+   staleness is what halted the bot. If it was already halted, or the kill
+   switch is pressed while the stale halt is cleaning up, the process stays up
+   and halted until the operator restarts it. A kill also survives a crash or a
+   host reboot (Amendment 2026-12-23d); other halts do not.
+2. **Nothing is placed after a halt.** The halt latch is checked at the REST
+   boundary, for BUYs and SELLs alike, and by the arming loop. A placement
+   already on the wire when the halt begins can land after cancel-all, so the
+   cleanup waits for that one call and then issues a second cancel-all. If it
+   was a SELL, its obligation is preserved first, as for every other SELL.
+3. **A lot from an older grid is never offered below its cost.** Its SELL goes
+   to the level its price translates to, but never lower than the first level
+   that covers its unit cost plus the sell fee. If no level of the current
+   range does, the lot is HELD as PENDING_PAIR and alerted, not sold. The
+   trade-off: a held lot can wait a long time. It still counts toward the
+   capital cap and the unrealized-loss halt.
+4. **A re-range keeps held coin (completes the 2026-08-01 RR5 amendment).**
+   Unless disposal was authorized, a RERANGE carries every unsold lot across as
+   its PENDING_PAIR and the new session places it under item 3. The machine no
+   longer applies `maxRotateInventoryQuote` to a RERANGE, nor folds its lots
+   into disposal: both stopped the machine after the engine was already down.
+   The cap still guards the page and CLI requests before anything stops, and a
+   rotation to another symbol is unchanged.
+5. **The reconnect reconcile runs inside the engine queue.** Run beside it, a
+   SELL being placed was closed as never-placed while live on the exchange, and
+   a fill landing mid-snapshot read as a disagreement and quarantined.
+6. **Startup reconciles again once the fill feed is subscribed (amends startup
+   step 7).** A fill between step 6 and the subscription was otherwise unseen
+   until the next reconnect, up to 24 hours. It refuses exactly as step 6 does.
+7. **A failed reconnect reconcile is retried every 60 s** while its gap is
+   still the current one, and alerted once per gap. It is not retried once the
+   engine is halted or quarantined; an HTTP 418 hard-halts (Section 3).
+
+Build order: 80. Halts (items 1, 2). 81. Lots across grids (items 3, 4). 82.
+Reconnect and startup reconcile (items 5, 6, 7).
+
+## Amendment 2026-12-23b — Paper trading agent and ±20% range trial (amends Section 3, 11.10, 11.12, 11.16, 12.0 and 12.2)
+
+Approved by the operator with all three steps. Section 2 is not touched. `useTestnet`, the Layer 2 halts and every order path of
+the real bot are unchanged.
+
+**1. What changes in the "no LLM" rule**
+
+The ban stays for live, canary, testnet, the paper service, rotation, the
+scanner and the autopilot. One exception: **one variant in the shadow lab may be
+steered by an LLM, with simulated fills only.** A good result does not
+authorize anything beyond the lab. That would need its own amendment.
+
+Rebuttal required by 18.4 (17.3 re-read; its refusal of martingale and DCA stands):
+
+- The ban exists because decisions must be auditable and replayable. In the lab
+  a bad decision costs no money, so the harm it prevents is absent there.
+- Replay is weakened, and this does not hide it. The same input can give a
+  different answer. What can be replayed is the recorded answer: the exact input
+  and output are stored, and the rules that apply them are deterministic.
+- Backtests cannot answer the question, because the model may already know what
+  past prices did. Only new data counts.
+
+**2. The variants**
+
+All three start together, on one USDT pair, with live market data, simulated
+fills and the same capital, order size, 10 grids, fee and halts.
+
+| Variant | Range                 | Steered by                     |
+| ------- | --------------------- | ------------------------------ |
+| `rules` | ±8% around the price  | rules only                     |
+| `wide`  | ±20% around the price | rules only                     |
+| `agent` | starts at ±20%        | the same rules, plus the agent |
+
+`rules` stands in for today's bot. `wide` tests the range width. `agent` against
+`wide` tests the agent alone.
+
+Every variant re-centres at its own current width when 13.3 RR1–RR6 pass. The
+lab did not re-range before, so without this a three-month trial would only
+measure which fixed range the price happened to stay in. RR6 is kept as it
+is, so a variant holding coin that no level can sell does not re-centre until
+that coin is sold.
+
+**3. One lab mechanism: halt and rebuild**
+
+A range change, a pause and a restart all use the same path: halt the variant
+(which cancels its orders and keeps held coin as PENDING_PAIR), then rebuild it
+from its own database. Held coin follows Amendment 2026-12-23 item 3: it is
+never offered below cost, and is held if the new range does not cover it.
+
+- **Restart keeps held coin (defect fix).** A lab restart used to
+  expire the simulated SELLs and never replace them, stranding held coin. Leftover
+  protective SELLs become PENDING_PAIR before their rows are expired. The paper
+  service has the same startup code and gets the same fix.
+- **Stale data no longer ends the trial.** One stale feed used to halt
+  every variant until someone restarted the lab. The lab now exits with an error
+  instead, and the `lab` service in `compose.yaml` restarts it.
+- **Any halt that is not a rebuild is final**, for every lab variant. It is
+  stored, survives restarts, and the variant stays halted to the end of the
+  trial, valued at the market price.
+- Leaving the range pauses a trial variant's buys and does not halt it:
+  re-centring exists for that moment, and a halt is final.
+- The current width, bounds and pause are stored and restored.
+
+**4. What the agent can do**
+
+It is called at 00:00, 06:00, 12:00 and 18:00 UTC and picks one action:
+
+- `keep`: change nothing.
+- `pause_buys`: cancel resting buys and place no new ones. Held coin can still sell.
+- `resume_buys`: allow buys again. The regime gate must still be green.
+- `set_range`: re-centre at ±8%, ±12% or ±20%. RR3–RR6 must pass: at least 48
+  hours apart, at most 4 in 30 days shared with the automatic ones, the new top
+  covers average cost, and not near a halt.
+
+It cannot set prices or order sizes, choose a pair, sell held coin, or change or
+clear a halt. A disallowed action is logged as refused and nothing changes.
+
+**5. What the agent sees**
+
+Daily candles for 90 days and hourly candles for 48 hours, the regime gate
+readings, its own state (width, position in range, held coin, unrealized and
+realized profit, changes left) and its last five decisions. Prices are sent as a
+percentage of the current price and money as a percentage of capital. The pair,
+account details, keys and the other variants' results are not sent. No news,
+social media, web access or tools: planted text could steer it.
+
+**6. The call**
+
+- One HTTP call over built-in `fetch`, so no new dependency. The provider, model
+  and token limit are in Amendment 2026-12-23d, item 2. The model, prompt and
+  effort are fixed for the whole trial; changing any of them restarts it.
+- The answer is JSON matching a fixed schema: `action`, `widthPct` (8, 12, 20 or
+  null) and `reason`. Code checks it again before use.
+- One attempt, 120-second timeout, no retry. A timeout, HTTP error, invalid
+  answer or any status other than `completed` means `keep`. No fallback
+  model: a second model's decisions would blur the result.
+- The call never blocks market data or the engines.
+- Three failures in a row lift an agent pause, so an outage cannot leave the
+  variant stuck. It then runs exactly like `wide` at its current width.
+- A 5 USD monthly cap (25 before 2026-12-23d), checked before each call against recorded usage plus the
+  most the next call can cost. At the cap, calls stop until the next month.
+
+**7. Security**
+
+- The key is `OPENAI_API_KEY` (2026-12-23d), read from the environment of the lab process
+  only. It is never in config, a database, a log or an error message. Use a
+  separate key with a spending limit set at the provider.
+- The lab still holds no Binance key. Its gateway can only simulate.
+- `api.openai.com` (2026-12-23d) is the one new outbound host, and the only exception to
+  11.12. If no variant is named as the agent, no call is made.
+
+**8. Records and report**
+
+Each call is stored as an event in the agent's database: time, model, full
+input, raw answer, action, applied or refused and why, tokens and cost.
+
+`npm run lab -- --report` adds, per variant: total profit (realized plus
+unrealized), largest drawdown, cycles, days halted and re-ranges. For the agent
+it also shows calls, failures, refusals, and profit before and after API cost.
+
+**9. Decision rule, fixed before the start**
+
+- Read the result once, at 90 days. If the leading variant has under 30 cycles,
+  extend once to 120 days. Still under 30 means no result.
+- `wide` passes if its total profit beats `rules` and its largest drawdown is no
+  worse. Adopting ±20% on the real bot is then a separate amendment, because
+  re-ranges would have to keep that width.
+- `agent` passes only if it beats both `wide` and `rules` after API cost, with a
+  drawdown no worse than `wide`. A pass allows a second trial, not live use.
+- One 90-day run on one pair is a screening test, not proof.
+
+**10. Tests**
+
+Each needs a test that fails when the rule is broken: held coin survives a
+restart, a pause and a range change with exactly one SELL; a pause leaves no
+resting buys; a Layer 2 halt survives a restart; every failure in item 6 means
+`keep`; refused actions change nothing; the spending cap stops the call; the key
+never appears in a log, event or error; the real bot cannot load the agent.
+
+**11. Not included**
+
+Live or testnet orders by the agent, choice of pair, news input, more than one
+agent, a web page for it, and agent runs in the backtester.
+
+Build order: 83. Halt and rebuild, restart and stale-data fixes (item 3). 84.
+±8% and ±20% variants with re-centring, and the report (items 2, 8, 9). 85. The
+agent (items 4 to 8).
+
+**Review fixes (2026-12-23), found by `/code-review` on steps 80 to 85**
+
+- The `lab` service sits behind the Compose profile `lab`. Its required env file
+  otherwise failed every Compose command, so a reboot could not bring live back.
+  The boot unit therefore does not start the lab.
+- Simulated trade ids continue from the ledger. They restarted at 1 with every
+  session, and the ledger dropped the reused ones as duplicates, fee included.
+- A rotation or re-range is refused while an imported SELL with no recorded BUY
+  is open, before the engine stops and again before cancel-all. Its coin has no
+  BUY to carry across, so cancelling it would leave it unprotected.
+
+## Amendment 2026-12-23c — No buy at the top level (clarifies Section 2)
+
+Approved by the operator. Section 2 pairs every BUY at level `i` with a SELL at
+`i+1`. The top level has no `i+1`, so no BUY is placed there. With the price just
+above the range the engine used to place one, sell it at the same price and lose
+both fees. "Every level strictly below current price" now means every level that
+has one above it. At most `numGrids` buys rest, which is what the capital check
+already assumes. A top-level BUY already resting from an older version is left
+alone.
+
+Build order: 86.
+
+## Amendment 2026-12-23d — Kill survives a restart; the paper agent uses OpenAI
+
+Approved by the operator. Section 2, `useTestnet` and the dependencies are
+unchanged. The trial has not started, so its settings can still change.
+
+**1. Kill survives a restart (amends Sections 3, 4 and 2026-12-23 item 1)**
+
+- Pressing the kill switch, on the dashboard or the control page, records the
+  time in the ledger before the halt begins. If that write fails, the halt still
+  happens and the failure is logged.
+- Every later start reads it before any missed fill is replayed. The bot
+  reconciles, cancels resting orders, places nothing and stays up, halted. A fill
+  missed meanwhile keeps its coin as PENDING_PAIR and gets its SELL after the
+  resume.
+- Only a person resumes: Restart, Save and restart, or a confirmed re-range or
+  rotation on the control page, each of which says that it resumes trading; or
+  `npm run resume` with the bot stopped, which refuses while it runs.
+- Stop, a crash, a reboot, `docker compose up`, the autopilot, and `rotate` or
+  `recenter.sh` from the command line never resume a killed bot.
+- `npm run flatten` is unchanged: it cancels orders and records no kill, because
+  it must work without the database.
+- Loss-limit and other halts keep their existing rules.
+
+**2. The paper agent calls OpenAI (amends 2026-12-23b items 5 to 7)**
+
+- Model `gpt-6-luna` through the Responses API, medium effort, strict JSON
+  schema, `store: false`, standard service tier. No other model has a price in
+  the code, so no other is accepted.
+- The price used, 0.10 USD in and 0.50 USD out per million tokens, came from
+  search results and must be confirmed on the provider's page before the start.
+- At most 25,000 output tokens a call, because reasoning counts towards it. All
+  124 calls of a month at that maximum cost under 2 USD, so the cap is 5 USD.
+- The model that answered is recorded with each call. A name can be pointed at a
+  newer version during the trial, and the record shows it.
+- A refusal, an incomplete or failed answer means `keep`, like any failure.
+
+**3. Could the result be luck? (adds to 2026-12-23b items 8 and 9)**
+
+- Each variant stores its total profit after API cost once a day.
+- From 28 days, the report shows `wide` minus `rules` and `agent` minus `wide`
+  with a 90% range: the trial's own daily differences, redrawn 2,000 times in
+  blocks of 7 days. If the range includes zero it says "could be luck".
+- It is information only. The pass rule in item 9 is unchanged, but a pass that
+  "could be luck" is not a reason to change the real bot.
+- It cannot show that another pair or another period would give the same result.
+
+Build order: 87. Kill (item 1). 88. OpenAI and the range (items 2 and 3).
+
+**Review fix (2026-12-23), found by `/code-review` on steps 86 to 88**
+
+- A Stop or Restart pressed during any halt's cancel-all runs when the cancel-all
+  ends, whoever started the halt. After a startup, loss-limit or stale-data halt
+  it was queued and never run; after stale data the bot restarted instead.
+
+## Amendment 2026-12-23e — Daily signal for a grid run by hand
+
+The operator runs Binance's own Spot Grid by hand and asked for a daily alert.
+`npm run grid-signal` is separate from the bot: no Binance key, no orders, no
+ledger, and nothing in Sections 2 and 3 reads it. It does not change how
+Sisyphus trades.
+
+- **START:** BTCUSDT closed above its 50-day average two days in a row (daily
+  candles, 00:00 UTC). **CLOSE:** one close below it. Otherwise KEEP RUNNING or WAIT.
+- START and KEEP RUNNING give the settings: -20% to +40%, 10 grids, stop-loss -25%.
+- It does not know whether a grid is running, so WAIT repeats "close it" in case
+  a CLOSE was missed.
+- Missing, late or invalid candles send CHECK FAILED, never a signal.
+
+Build order: 89. Daily signal.
+
+## Amendment 2026-12-24 — Two tracks by hand: position check and results log
+
+Extends 2026-12-23e. Still no Binance key, no orders, no ledger, and nothing in
+Sections 2 and 3 reads it.
+
+- Two tracks follow the same daily signal: trend (50%, buy on START, sell on CLOSE)
+  and grid (20%, Binance's own Spot Grid). 30% stays in USDT.
+- `npm run tracks` records what the operator opened, closed or was stopped out of,
+  in `tracks.json` in the working directory. A price that does not fit the current
+  BTC price is refused.
+- **Position check**, in the daily message: reset the grid after 24 hourly closes in
+  a row above its upper limit, only while the signal is START or KEEP RUNNING; report
+  a stop-loss price that was reached, and say to close the track if it did not sell; hold a 7-day wait per track after a stop.
+- **Results log:** the operator enters the total weekly. It is compared with the
+  starting money and with holding BTC. At -35% the message says to close both tracks
+  and stop for good, until a new `start`. Money added or taken out moves the
+  comparison in proportion, so earlier losses still count.
+- If only the position check fails, the signal still goes out with a warning. If the
+  record cannot be read, the message never says to buy.
+
+Build order: 90. Position check and results log.
+
+## Amendment 2026-12-24b — Trend trader (real money, no testnet run)
+
+The operator asked for the trend track to trade by itself, on the live exchange, and
+decided to skip the testnet run. This covers `src/trend.ts` only. Sisyphus keeps
+`useTestnet: true`, Section 2 and its `LIMIT_MAKER`-only rule.
+
+- Own API key, state file, volume and compose service. It shares no ledger or order
+  with Sisyphus.
+- START or KEEP RUNNING with nothing held: one MARKET buy of its own cash, then a
+  `STOP_LOSS` order at 75% of the average buy price. Any other signal: cancel the
+  stop, MARKET sell of the BTC it bought. At most one buy per signal day.
+- An order is recorded before it is sent, and booked from Binance's own trade list.
+  While its result is unknown, nothing else is ordered.
+- After a stop-loss: no buy for 7 days, also after a new `start`. A sale is
+  tried 3 times; BTC still left over gets its stop-loss back in the same run. While BTC may
+  be unprotected, each step keeps trying for 3 minutes, not until the next hourly run. At -50% of its own money, after `sell-all`,
+  or when its BTC is missing: stopped until a new `start`. It never adds to a losing
+  position.
+- `sell-all` waits for a busy hourly run, then records the stop before it contacts Binance,
+  so an exchange failure cannot lose it. If it could not record it, it says so.
+- `start` refuses a key that can withdraw, is not tied to an IP address or has any other
+  permission on than reading and Spot, known to this code or not. `/api/v3/order/test` checks both orders without placing them.
+- Runs hourly from cron. Exit 1 on any problem, so an outside watchdog also reports it.
+
+Build order: 91. Trend trader.
+
+## Amendment 2026-12-24c — Control page for the trend trader
+
+The operator wants to control the trend trader from a web page on their server, private
+through Tailscale, with the password asked again for sensitive actions. This covers
+`src/trendWeb.ts` and `web/trend.*`. Sisyphus's own page keeps its behaviour.
+
+- One service stays up and replaces the cron lines of 2026-12-24b: a check every hour at
+  minute 7 and at start-up, a retry 5 minutes after a failed one, the daily message once
+  after the first check that follows 00:07 UTC, and a ping to `WATCHDOG_URL` after each good check.
+- The page uses the same commands, lock and record as `npm run trend`. It has Section 21's
+  sign-in, lockout, CSRF header, security headers and login alert (shared code).
+- Asked again for the password, checked by the server with the same lockout: start (also a
+  changed amount), resume, sell everything, and restarting the count of results.
+  Not asked: check now, pause, recording the hand-run grid and totals.
+- After an IP ban (HTTP 418) it sends nothing until the time Binance gives, or for an hour
+  when it gives none, and then goes on by itself. The daily message counts as sent only when
+  its check worked; a failure is told once and the next check tries again.
+- New: pause. No new buy; what it holds keeps its stop-loss and is still sold on CLOSE.
+- Sell everything waits for a running check, says that nothing is stopped yet, and can be
+  cancelled until it has its turn. A sale that could not start is also reported on Telegram.
+- The page never shows, takes or changes an API key. It listens on 127.0.0.1:8790 of the host only.
+
+Build order: 92. Control page for the trend trader.
+
+## Amendment 2026-12-25 — Choice of coin, with an AI analysis
+
+The operator wants to choose which coins the trend trader trades, helped by an AI analysis that
+is ready when they sign in. This changes 2026-12-24b and 24c (BTC only) and lifts, for this page
+only, two limits of 2026-12-23b: choice of pair, and no AI next to the live bot. Sisyphus is unchanged.
+
+**1. Up to three coins**
+
+- Each coin has its own money, record, lock, stop-loss, 7-day wait and -50% limit, under the
+  rules of 2026-12-24b. BTC keeps `trend.json`; another coin uses `trend-COIN.json`.
+- At most 3 coins trade at once. A coin that is stopped and holds nothing does not count.
+- `start` also needs enough free USDT for what the other coins have not spent yet.
+- The hourly check takes the coins one after another. A problem with one does not keep the
+  others from being checked.
+- Commands name a coin. Without one, `run`, `sell-all`, `pause` and `resume` mean every coin,
+  and `start` means BTC.
+
+**2. The list of coins** (`src/coins.ts`)
+
+- Once a day after the daily close: the 10 USDT coins with the highest trading volume over 30
+  days. Left out: stablecoins, wrapped coins, gold, and coins with less than 14 months of prices.
+- For each: signal, volume, usual daily move, price change and the result of the trader's own
+  rule over 12 months, after costs. The page's `start` accepts only BTC, a coin on the list or a coin
+  with a record.
+
+**3. The AI's view**
+
+- One OpenAI call a day with the model, price table and 5 USD monthly cap of 2026-12-23d. The
+  key is `OPENAI_API_KEY` in `env/trend.env`; without it the list works on its own. A failed call is
+  tried at most 3 times a day.
+- It gets the numbers of the list and nothing about the account, money, positions or keys. It
+  answers with none, one or two coins from the list, the reason and the main risk.
+- It cannot start, stop, buy or sell. Nothing in the trader reads its answer; only the operator
+  chooses, with the password. A failure is shown on the page and never counts as a failed check.
+- Its picks are stored. After 30 days each is compared with BTC over the same days, and the page
+  shows the average.
+
+**4. Out of scope**
+
+Automatic switching between coins, news, other exchanges, and more than one AI call a day.
+
+Build order: 93. Choice of coin (items 1 to 3).
+
+## Amendment 2026-12-25b — One command at a time
+
+The code review of 2026-12-25 found that coins trading side by side in one account can get in
+each other's way. This replaces the lock per coin of 2026-12-25 and "sell everything waits for
+a running check" of 2026-12-24c.
+
+- All commands, from the page and the terminal, share one lock for the whole account. So two
+  starts never count the same USDT or pass the limit of 3 coins together, and no coin is
+  bought or sold while another one waits for its stop-loss.
+- `start`, `pause`, `resume` and `sell-all` wait for their turn and can be cancelled until they have it. The
+  hourly check does not wait; it gives way between coins and comes back a minute later.
+- Selling everything is one command. When it has its turn it stops every coin, then sells them
+  one after another, then reports. It cancels a start, pause or resume that still waits.
+- A coin that is stopped and empty is no longer checked. A damaged record is reported for its own
+  coin only. An error outside the trader itself is a failed check and does not end the service.
+
+Build order: 94. One command at a time.
+
+## Amendment 2026-12-25c — Bots, one shared result, and room for a second strategy
+
+The operator asked for a platform with several strategies that they may publish later, and approved
+this order: the review's fixes (94), this amendment, then the dip buyer, then an automatic grid that
+runs only in an uptrend. The last two are built only after going back to the operator, and every
+step is reviewed before real money.
+
+**1. A bot is a coin, a strategy and its own money**
+
+The page shows each running coin of the trend trader as one bot. "Trend" is the only strategy for now.
+Records, orders and rules of a single bot are unchanged.
+
+**2. One result for all bots (`bots.json`)**
+
+- After each check: what all bots earned or lost since the count began, and what the same money
+  would have done in BTC, bought on the days it was put in. Every check is kept for 3 days, before
+  that the last one of each day.
+- Only the operator's own money counts as put in: the most that was in bots at once. Money that
+  bots earned and that starts again is not new money. A new start on a coin keeps its old result.
+- The daily message says the result in one sentence.
+
+**3. One loss limit for all bots: -40%**
+
+- When all bots together have lost 40% of the operator's own money, every bot sells and stops. The next
+  start begins a new count. The limit of -50% for one bot stays; a single bot now stops at -40%.
+- In tests on 1 to 3 coins since 2018 it was reached in 1 to 7 of 100 12-month periods. -35% was
+  reached in ordinary bad months and is too strict.
+- It is checked once an hour, so a sudden fall can end below it. The limit is written down before the
+  first sale: if the sale is cut off, the next check goes on. A damaged `bots.json` or an unreadable
+  record is a failed check and blocks a start; it never counts as "no loss".
+
+**4. The page**
+
+- Home: the result in one sentence, the chart against BTC, the shared limit, "Sell everything" and one
+  card for each bot. New bot: the coin list and AI view, what the strategy did on the chosen coin over the last 12
+  months next to just holding, and the start. By hand: the grid on Binance and the weekly total. History.
+- A failure or stop shows above every page.
+
+**5. The rule against buying more on the way down**
+
+17.3 refuses "Martingale/DCA, permanently". The operator approved one exception, only for the bots of
+this trader and never for Sisyphus's grid: the **dip buyer** may buy in equal parts while the price
+dips, up to a maximum set at the start, only while the coin is in an uptrend, and with a stop-loss.
+A buy that is bigger than the one before it stays refused, and so does buying without a maximum.
+
+Build order: 95. Bots, the shared result and limit, and the new page (items 1 to 4).
+Then: 96. Dip buyer. 97. Automatic grid in an uptrend.
+
+## Amendment 2026-12-25d — The shared limit looks at running bots only
+
+A review of 95 found that the shared limit could sell bots when it should not, or stay too large to
+ever trigger, because it was worked out from the whole history. This replaces items 2 and 3 of
+Amendment 2026-12-25c where they differ.
+
+- **The limit.** Every bot sells and stops when the bots that run now are together down 40% of the
+  money they were given. Nothing else counts: no old loss, no earlier and larger amount. It needs no
+  stored history, so it also works when `bots.json` is damaged. A single bot always stops at -40%.
+- **What this gives up.** A bot that has stopped no longer counts, so three bots that fail one after
+  the other can lose about 47% together instead of 40%. A new start always begins with a full limit.
+- **What a coin counts for.** Its market price, or its stop-loss price if that is higher and the order is
+  on Binance: below that price the order has sold. While the result of an order is not known, the limit
+  waits and the bot's own check reports the problem.
+- **A coin sold or moved by hand** counts at the market price of that moment, because the operator has
+  the coin or its money. The bot still stops.
+- **The count.** `bots.json` keeps one result per bot, by coin and start. A bot that ended keeps its final
+  result, and none can count twice after a restart. The count goes on after the limit was reached.
+- If the limit or the count cannot be worked out, Telegram says so once a day.
+- A sale cancels a waiting start or resume at once, so that neither holds it up. It cancels a waiting
+  pause only when its own turn comes, so that the pause is not lost when the sale is cancelled.
+- **After the limit.** The bots' records, and the page's own memory, keep when it was last reached. A bot
+  from before that time that still runs, for example because the disk was full, is stopped at the start of
+  its own next check: before it can buy, and whatever is wrong with another coin. A bot started since is
+  left alone.
+- **A new count,** also after `bots.json` was deleted, begins at zero for the bots that are there.
+
+The page is tighter: names and scale beside the chart lines, facts in columns, no second price chart on
+New bot, and on phones the pages in a bar at the bottom.
+
+Build order: 96. The limit, the count and the page as above. The dip buyer (97) and the automatic grid
+(98) follow after going back to the operator.
+
+## Amendment 2026-12-25e — The dip buyer
+
+The operator handed over the remaining decisions of this plan on 2026-12-25 ("U owned everything").
+Item 5 of Amendment 2026-12-25c still binds: equal buys, a fixed maximum, an uptrend, a stop-loss.
+
+**The rule.** The bot's money is split into 5 equal parts. The first is spent when the trend bot would buy.
+Each next one is spent when an hourly check finds the price 4% or more below the last buy, one buy per
+check. Everything is sold on a daily close below the average, or by one stop-loss order 25% under the
+**first** buy. There is no profit target. At least 50 USDT, so that no part is too small to protect.
+
+**Why this one.** 37 rules were tested with hourly prices of 8 coins since 2018, after costs, in 12-month
+periods that start every two months. Average / worst tenth of the periods, in percent:
+
+| Rule                            | Periods ending to 2022 | From 2023 |
+| ------------------------------- | ---------------------- | --------- |
+| Trend bot                       | 228 / -49              | 30 / -50  |
+| **5 buys, 4% apart, no target** | 97 / -19               | 8 / -18   |
+| 5 buys, 4% apart, sell at +6%   | 19 / -26               | 2 / -29   |
+| 3 buys, 4% apart, sell at +12%  | 52 / -35               | 6 / -37   |
+
+Selling at a small profit cut the gains and kept the losses. The dip buyer has no edge over the trend bot:
+it risks less because less of its money is used. The page says that it earned less.
+
+**What is new for the money.** After each further buy the stop-loss order must cover more coin. The old
+order stays until the buy is booked, then it is cancelled and one for everything is placed at the same
+price. Any check that finds an order for too little replaces it, so a crash in between is repaired.
+BNB is refused: Binance takes other bots' fees from it, and a stop-loss for several buys could then be
+refused. When losses leave parts too small for a stop-loss of 5 USDT, the bot stops and says so.
+A coin has one bot at a time, whatever its strategy; the shared limit counts both alike.
+
+**From the review of 96, fixed with this:** a stopped bot is sold without waiting for a signal; with a full
+disk the message says that nothing was stopped or sold; a stopped coin without a price, or a bot that an
+earlier limit missed, no longer affects the shared limit of the others.
+
+Build order: 97. The dip buyer.
+
+## Amendment 2026-12-25f — No automatic grid
+
+Step 98 is not built. 12 automatic grids that run only in an uptrend were tested in the same way as the dip buyer
+(levels 1, 2 or 3% apart, 5 or 10 on each side, with and without following the price up). Average /
+worst tenth of the 12-month periods, in percent:
+
+| Rule                                           | Periods ending to 2022 | From 2023 |
+| ---------------------------------------------- | ---------------------- | --------- |
+| Trend bot with half the money                  | 114 / -24              | 15 / -25  |
+| Highest average to 2022: 5 a side, 3%, follows | 46 / -35               | 5 / -33   |
+| Highest average since: 10 a side, 3%, follows  | 35 / -26               | 7 / -29   |
+
+A smaller trend bot earned more at about the same risk. A grid would also need many resting orders at once,
+the largest risk of a mistake with real money of anything here. The hand-run grid in Binance stays as it
+is. This is opened again only if the operator asks, or with new evidence.

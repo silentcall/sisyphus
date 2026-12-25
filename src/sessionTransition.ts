@@ -17,7 +17,8 @@ export interface SessionTransitionHooks<T> {
   /** `restart` asks the supervisor to bring the process back: the shutdown is
    *  identical, only the exit code differs. */
   stop: (reason: string, restart: boolean) => void;
-  haltCleanupPending?: () => boolean;
+  /** A halt cleanup still running, whoever started it. */
+  haltCleanup?: () => Promise<void> | null;
 }
 
 export class SessionTransitions<T> {
@@ -34,7 +35,7 @@ export class SessionTransitions<T> {
   get phase(): ControlPhase {
     // A stop owns process teardown even if the engine was already halted.
     if (this.#transition === "stop") return "stopping";
-    if (this.#halting || this.#hooks.haltCleanupPending?.()) return "halting";
+    if (this.#halting || this.#hooks.haltCleanup?.()) return "halting";
     return this.#transition === "rotate" ? "rotating" : "running";
   }
 
@@ -63,7 +64,7 @@ export class SessionTransitions<T> {
 
   /** Claim rotation synchronously; hand off only after the stop/drain barrier. */
   requestRotation(value: T): boolean {
-    if (this.#transition !== null || this.#halting || this.#hooks.haltCleanupPending?.()) return false;
+    if (this.#transition !== null || this.#halting || this.#hooks.haltCleanup?.()) return false;
     this.#transition = "rotate";
     this.#hooks.installRotationShutdown();
     this.#hooks.rotationAlert(value);
@@ -76,10 +77,13 @@ export class SessionTransitions<T> {
   /** Stop remains available after a completed kill; queued requests may only become safer. */
   requestStop(reason: string, restart = false): boolean {
     if (this.#transition !== null) return false;
-    if (this.#halting || this.#hooks.haltCleanupPending?.()) {
+    if (this.#halting || this.#hooks.haltCleanup?.()) {
       if (this.#queuedStop === null || (this.#queuedStop.restart && !restart)) {
         this.#queuedStop = { reason, restart };
       }
+      // A halt nobody marked (startup, risk limit, stale data) must run the queue too.
+      const cleanup = this.#hooks.haltCleanup?.();
+      if (cleanup && this.#haltCleanup === null) this.markHalting(cleanup);
       return false;
     }
     this.#transition = "stop";

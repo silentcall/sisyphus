@@ -363,6 +363,41 @@ test("authorized resume captures protective SELL inventory before flatten and di
   store.close();
 });
 
+test("an open imported SELL stops every plan kind before cancel-all; one gone from the exchange does not", async () => {
+  for (const over of [
+    { kind: "rerange", toSymbol: "AVAXUSDT" },
+    { kind: "rotate" },
+    { disposeAuthorized: true },
+  ] as const) {
+    const store = freshStore();
+    persistOrder(store, {
+      clientOrderId: "manual-sell-1",
+      exchangeOrderId: 900,
+      symbol: "AVAXUSDT",
+      side: "SELL",
+      generation: 0,
+      level: 0,
+      price: "35",
+      origQty: "1",
+      executedQty: "0",
+      cummulativeQuoteQty: "0",
+      status: "NEW",
+      pairClientOrderId: null,
+    });
+    const open = [ownershipOrder({ clientOrderId: "manual-sell-1", side: "SELL" })];
+    const d = fakeDeps(store, { openOrdersForOwnership: async () => open });
+    await assert.rejects(
+      executeRotation(d, plan(over)),
+      (e: unknown) => e instanceof RotationStop && /imported sell.*manual-sell-1/.test(e.message),
+    );
+    assert.deepEqual(d.calls, [], "the imported SELL must stay open");
+    open.length = 0;
+    await executeRotation(d);
+    assert.equal(d.calls[0], "cancel:AVAXUSDT", "once it filled, the plan resumes");
+    store.close();
+  }
+});
+
 test("reconcile mismatch is a hard stop at FLATTENED — never proceeds to config", async () => {
   const store = freshStore();
   const d = fakeDeps(store, {
@@ -988,4 +1023,40 @@ test("the rotate CLI refuses in shadow mode before loading a key or resuming a p
     const at = main.indexOf(later);
     assert.ok(at !== -1 && refuseAt < at, `the refusal precedes ${later}`);
   }
+});
+
+test("a re-range keeps held coin: no cap, no disposal, and every obligation crosses (Amendment 2026-12-23)", async () => {
+  const lot = {
+    originClientOrderId: "g2_B_L5_held",
+    symbol: "AVAXUSDT",
+    side: "SELL" as const,
+    level: 6,
+    generation: 2,
+    qty: "1.55",
+    dustQty: "0.005",
+    costBasisQuote: 10,
+    createdAt: 1000,
+  };
+  const target = { kind: "rerange" as const, toSymbol: "AVAXUSDT", lowerBound: 6.1, upperBound: 6.9 };
+  const store = freshStore();
+  store.addPendingPair(lot);
+  const d = fakeDeps(store, {
+    maxRotateInventoryQuote: 5,
+    inventoryBeforeFlatten: () => ({ openSellQty: 1.55, costQuote: 10 }),
+  });
+  await executeRotation(d, plan({ ...target, disposeQty: "1.55" }));
+  assert.deepEqual(d.calls, ["cancel:AVAXUSDT", "reconcile:AVAXUSDT", "config:AVAXUSDT:6.1:6.9"]);
+  assert.equal(readRotation(store), null);
+  assert.deepEqual(
+    store.pendingPairs("AVAXUSDT").map((p) => [p.qty, p.dustQty, p.costBasisQuote]),
+    [["1.55", "0.005", 10]],
+  );
+  store.close();
+
+  const sold = freshStore();
+  sold.addPendingPair(lot);
+  const authorized = fakeDeps(sold);
+  await executeRotation(authorized, plan({ ...target, disposeAuthorized: true }));
+  assert.ok(authorized.calls.includes("dispose:AVAXUSDT:1.55"), "authorized disposal still sells");
+  sold.close();
 });

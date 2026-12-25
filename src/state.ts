@@ -1364,6 +1364,26 @@ export class GridStore {
       .all(symbol) as OrderRow[];
   }
 
+  /** Open SELLs (imported ones) with no filled source BUY. Cancelled, they cannot
+   *  become a PENDING_PAIR, so their coin would be left with no SELL. */
+  sellsWithoutSourceBuy(symbol: string): string[] {
+    return this.openProtectiveSells(symbol)
+      .filter((sell) => {
+        const buy = sell.pairClientOrderId ? this.getOrder(sell.pairClientOrderId) : undefined;
+        return !(buy?.side === "BUY" && Number(buy.executedQty) > 0);
+      })
+      .map((sell) => sell.clientOrderId);
+  }
+
+  /** First unused trade id. A simulated exchange must not reuse one: applyTrade
+   *  takes a known id for a duplicate and drops the fill's fee. */
+  nextTradeId(symbol: string): number {
+    const row = this.#db.prepare(`SELECT MAX(tradeId) AS last FROM fills WHERE symbol = ?`).get(symbol) as {
+      last: number | null;
+    };
+    return (row.last ?? 0) + 1;
+  }
+
   /** Latest durable write-ahead placement for a symbol, across both authorized
    * ledgers. Migration seals record this so an internally inconsistent or
    * hand-edited cutoff is refused before it can be promoted. */

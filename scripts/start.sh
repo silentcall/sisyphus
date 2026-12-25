@@ -4,6 +4,7 @@
 #   scripts/start.sh                # canary (testnet) — the safe default
 #   scripts/start.sh paper          # shadow mode on live data, no orders
 #   scripts/start.sh canary paper   # both
+#   scripts/start.sh lab            # range trial: simulated variants, no orders
 #   scripts/start.sh --live live    # the real trader; --live is required
 #
 # Never starts `live` without --live, so a bare invocation can never trade.
@@ -20,8 +21,8 @@ services=()
 for arg in "$@"; do
   case "$arg" in
     --live) allow_live=1 ;;
-    live|canary|paper) services+=("$arg") ;;
-    *) echo "unknown argument: $arg (expected live, canary, paper, --live)" >&2; exit 2 ;;
+    live|canary|paper|lab) services+=("$arg") ;;
+    *) echo "unknown argument: $arg (expected live, canary, paper, lab, --live)" >&2; exit 2 ;;
   esac
 done
 [ "${#services[@]}" -eq 0 ] && services=(canary)
@@ -29,6 +30,9 @@ done
 for svc in "${services[@]}"; do
   if [ "$svc" = live ] && [ "$allow_live" -ne 1 ]; then
     echo "refusing to start 'live' without --live" >&2; exit 2
+  fi
+  if [ "$svc" = lab ] && [ ! -f env/lab.env ]; then
+    echo "missing env/lab.env — create it with only OPENAI_API_KEY in it, or empty if lab.trial.json has no agent. Never put a Binance key there. chmod 0600" >&2; exit 2
   fi
   if [ ! -f "env/$svc.env" ]; then
     echo "missing env/$svc.env — copy .env.example there, fill it in, chmod 0600" >&2; exit 2

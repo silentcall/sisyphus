@@ -110,7 +110,89 @@ services:
         max-size: 10m
         max-file: "3"
 
+  # Range trial (Amendment 2026-12-23b): the shadow lab on LIVE market data.
+  # Holds NO Binance key and publishes no port. env/lab.env carries only
+  # OPENAI_API_KEY, for the one simulated variant steered by the agent.
+  lab:
+    # Opt-in: without the profile, a missing env/lab.env fails EVERY compose
+    # command, so the boot unit could not bring live back after a reboot.
+    profiles: [lab]
+    build:
+      context: .
+      target: runtime
+      args:
+        SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
+    image: sisyphus:local
+    command:
+      [
+        "node",
+        "/opt/sisyphus/dist/lab.js",
+        "--matrix",
+        "/opt/sisyphus/defaults/lab.trial.json",
+        "--live-data",
+      ]
+    restart: on-failure
+    env_file:
+      - env/lab.env
+    volumes:
+      - sisyphus-lab:/var/lib/sisyphus
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # Trend trader (Amendment 2026-12-24b): trades REAL money on the daily signal.
+  # Stays up: checks every hour, sends the daily message and serves the control page.
+  # env/trend.env holds its own key, never Sisyphus's.
+  trend:
+    profiles: [trend] # same reason as lab: a missing env file must not block live
+    build:
+      context: .
+      target: runtime
+      args:
+        SISYPHUS_BUILD_SHA: ${SISYPHUS_BUILD_SHA:-unknown}
+    image: sisyphus:local
+    entrypoint: ["/usr/bin/tini", "--", "node", "/opt/sisyphus/dist/trendWeb.js"]
+    command: []
+    restart: unless-stopped # also after a reboot: nobody sells on CLOSE while it is down
+    stop_grace_period: 20m # an order that is under way finishes first
+    env_file:
+      - env/trend.env
+    environment:
+      WEB_CONTROL_BIND_ADDRESS: "0.0.0.0"
+      WEB_TRUST_PROXY_GATEWAY: "true"
+    ports:
+      - "127.0.0.1:8790:8790"
+    volumes:
+      - sisyphus-trend:/var/lib/sisyphus
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
 volumes:
+  sisyphus-trend:
+  sisyphus-lab:
   sisyphus-live:
   sisyphus-canary:
   sisyphus-paper:

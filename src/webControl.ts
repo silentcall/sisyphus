@@ -545,6 +545,7 @@ export type RotationRefusalReason =
   | "the latest scan could not derive a current-symbol range"
   | "the latest scan data is invalid"
   | "the chosen range is not valid"
+  | "an imported sell order is still open; wait for it to fill"
   | "the latest scan's range would not start now";
 
 /** 24.3b: a re-range may carry the operator's own range; both bounds or none. */
@@ -722,7 +723,10 @@ export async function runControlAction(
       break;
     }
     case "kill":
-      summary = ["halt the engine now and cancel all resting orders"];
+      summary = [
+        "halt the engine now and cancel all resting orders",
+        "it stays halted, also after a crash or a reboot, until you restart it from here",
+      ];
       break;
     case "stop":
       summary = ["stop the engine; resting orders are LEFT on the exchange"];
@@ -796,6 +800,7 @@ export async function runControlAction(
         kind === "rerange"
           ? `re-range ${deps.config.symbol} (flatten, reconcile, restart on new bounds)`
           : `rotate ${deps.config.symbol} -> ${to} (flatten, reconcile, restart on the new pair)`,
+        "if the engine is halted, restarting resumes trading",
       ];
       break;
     }

@@ -148,6 +148,8 @@ export class BinanceRest {
    *  Binance allows 50 orders per 10 s per account; the header is the only place
    *  it says how close we are. */
   orderCount10s: { count: number; seenAtMs: number } | null = null;
+  /** When the ban behind an HTTP 418 ends, from Binance's Retry-After; null when it did not say. */
+  banEndsAtMs: number | null = null;
 
   readonly #apiKey: string;
   readonly #apiSecret: string;
@@ -287,6 +289,8 @@ export class BinanceRest {
 
       if (res.status === 418) {
         this.#banned = true;
+        const seconds = Number(res.headers.get("retry-after") ?? NaN);
+        if (seconds > 0) this.banEndsAtMs = this.#nowFn() + seconds * 1000;
         throw new BinanceHaltError(
           `HTTP 418 (IP auto-ban) from ${path} — hard halt; do NOT retry, retrying extends the ban`,
         );

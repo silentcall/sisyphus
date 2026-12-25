@@ -398,6 +398,8 @@ npm run bot:supervised  # same, but auto-restarts through a fresh full startup
                    # Ctrl+C) stops it instead of respawning.
 npm run flatten    # standalone kill switch: cancel ALL open orders and exit.
                    # Works even if the main process is dead.
+npm run resume     # lift the kill switch on a stopped bot; it trades again
+                   # at the next start
 npm run report     # performance report: cycles, PnL, banked profit
 npm run scan       # autopilot Stage A: score candidate pairs, health-check the
                    # incumbent, print the R1-R6 rotation checklist
@@ -462,7 +464,7 @@ When the incumbent has been unhealthy ≥ 72 h but a rule blocks rotation, it
 sends one Telegram alert per 24 h naming the blocker. The dashboard and the
 30 s status line show the next scan time and the last decision.
 
-Dashboard keys: `k` twice within 3 s = kill switch (cancel all, halt). `q` = graceful shutdown (resting orders are left on the exchange — the screen says so).
+Dashboard keys: `k` twice within 3 s = kill switch (cancel all, halt). A killed bot stays halted through any restart until you press Restart on the control page, or stop it and run `npm run resume`. `q` = graceful shutdown (resting orders are left on the exchange — the screen says so).
 
 Startup refuses to run unless everything checks out: credentials present, config
 valid (fingerprint logged), `quotePerOrder` ≥ 1.5× the symbol's minNotional,
@@ -495,6 +497,31 @@ completed cycles before its parameters are adopted — and adoption is a manual
 config change. Caveat: shadow fills are simulated by price-cross and ignore
 queue position, so fill rates are slightly optimistic — uniformly across
 variants; valid for comparing them, weak for projecting income.
+
+**Range trial with a paper agent** (BUILD_SPEC Amendment 2026-12-23b): three
+simulated variants of the same USDT pair on live prices: `rules` (±8%), `wide`
+(±20%) and `agent` (±20%, steered four times a day by the OpenAI model named in
+`lab.trial.json`). No real orders, and no Binance key.
+
+1. Create an OpenAI API key for this alone, set a spending limit on it at the
+   provider, and put `OPENAI_API_KEY=...` in `env/lab.env` (gitignored).
+   The lab's own cap is 5 USD a month. Never put a Binance key in this file.
+2. Choose the pair and the model before starting: `symbol` in
+   `gridbot.config.example.json` (BTCUSDT as shipped; it is copied into the lab's
+   volume on its first start) and `agentModel` in `lab.trial.json`. Changing the
+   pair, capital, loss limits, gate settings or model later means a new trial.
+3. Start it: `scripts/build.sh`, then `scripts/start.sh lab`. The container
+   restarts itself after a lost price feed. Without Docker,
+   `npm run lab -- --matrix lab.trial.json --live-data` works too, but you must
+   restart it yourself. After a host reboot, run `scripts/start.sh lab` again:
+   the boot unit leaves the lab out on purpose. Held coin and the trial's progress are kept either way.
+4. Read it: `docker compose exec lab node /opt/sisyphus/dist/lab.js --report`.
+   The verdict appears at day 90, or day 120 if there are too few cycles. From
+   day 28 it also says whether the gap between variants could be luck.
+
+To run the first two variants without any AI, delete the `agent` entry from
+`lab.trial.json` before the first start. `env/lab.env` must still exist, but can
+be empty.
 
 **Try it without keys**: set `"shadowMode": true` in `gridbot.config.json` and use
 any dummy values for the Binance env vars — shadow mode runs the full engine
@@ -667,6 +694,164 @@ Read it for the split, not the total: infra halts argue for ops work, risk
 halts argue the regime filter is earning its keep, and a capture ratio of
 `n/a` means the market offered no reversals at your step — a different
 finding from catching none of the ones it did.
+
+## Daily signal for the tracks you run by hand
+
+`npm run grid-signal` checks BTCUSDT's daily closes against their 50-day average
+and sends one Telegram message: START, KEEP RUNNING, CLOSE or WAIT, and what to
+do with each track. You place every trade yourself on Binance:
+
+- **Trend** (50% of the money): buy BTC on START, sell it all on CLOSE.
+- **Grid** (20%): Binance's own Spot Grid, only between START and CLOSE.
+- The other 30% stays in USDT.
+
+It reads public prices, needs only `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`,
+and places no orders. The trading bot does not use it.
+
+Record what you do with `npm run tracks`, using the prices you typed into Binance:
+
+```sh
+npm run tracks -- start 1000                     # your starting money in USDT
+npm run tracks -- open trend 43500               # stop-loss price
+npm run tracks -- open grid 46400 81200 43500    # lower, upper, stop-loss
+npm run tracks -- close grid                     # you closed it
+npm run tracks -- stop grid                      # its stop-loss sold it: 7-day wait
+npm run tracks -- value 950                      # total value, once a week
+npm run tracks -- add 100 800                    # you added 100; the total is now 800
+npm run tracks -- take 100 700                   # you took out 100; the total is now 700
+npm run tracks                                   # show what is recorded
+```
+
+With Docker, run it in the canary's volume, where the daily signal reads it:
+
+```sh
+docker compose run --rm --no-deps -T --entrypoint node canary /opt/sisyphus/dist/tracks.js open grid 46400 81200 43500
+```
+
+The daily message then also says when to reset the grid (24 hours above its upper
+limit), when a stop-loss price was reached, and when the 7-day wait ends. `value`
+compares your total with just holding BTC and says to stop for good at -35%. Use
+`add` or `take` when you move money, so earlier losses still count; `start` again
+forgets them. It only knows what you record.
+
+The trend trader's page (next section) sends this message and keeps this record itself.
+Without it, schedule the message a few minutes after 00:00 UTC, when the daily candle closes. Cron
+uses the server's time zone, so 00:05 UTC is 08:05 in Malaysia:
+
+```sh
+# Server clock in UTC
+5 0 * * * cd /opt/sisyphus && /usr/bin/docker compose run --rm --no-deps -T --entrypoint node canary /opt/sisyphus/dist/gridSignal.js >> /var/log/sisyphus-grid-signal.log 2>&1
+```
+
+A failed check sends CHECK FAILED instead of a signal. No message at all by
+00:15 UTC means the server, cron or Telegram is down: look at the chart yourself.
+
+## Trend trader: automatic buying and selling with real money
+
+`trend` trades up to three coins you choose. It buys a coin on START, puts a stop-loss
+order on Binance at 25% below the buy price, and sells everything it bought on CLOSE. **It trades on the live exchange;
+there is no testnet mode.** It is separate from Sisyphus: own key, own record, and
+market orders. The grid track stays in Binance's own bot, run by hand.
+
+1. On Binance, create a **new** API key: Spot trading on, withdrawals and everything
+   else off, restricted to the server's IP address. Do not reuse Sisyphus's key.
+2. Put it in `env/trend.env` (gitignored), then `chmod 600 env/trend.env`. The page's
+   password is `WEB_CONTROL_TOKEN`, 32 characters or more: make one with
+   `openssl rand -hex 32` and save it in your phone's and browser's password manager.
+   `WATCHDOG_URL` is optional but recommended: a ping address from a service such as
+   healthchecks.io, which messages you when the hourly check stops arriving (set it to
+   1 hour, with 2 hours of grace):
+
+   ```sh
+   BINANCE_API_KEY=...
+   BINANCE_API_SECRET=...
+   TELEGRAM_BOT_TOKEN=...
+   TELEGRAM_CHAT_ID=...
+   WEB_CONTROL_TOKEN=...
+   WATCHDOG_URL=https://hc-ping.com/YOUR-ID
+   OPENAI_API_KEY=...
+   ```
+
+   `OPENAI_API_KEY` is optional: it adds the AI's view to the list of coins. Create a key for
+   this alone and set a spending limit on it at OpenAI. A ChatGPT subscription does not include one.
+
+   Compose reads every service's file, so create the others if they are missing:
+   `touch env/live.env env/canary.env env/paper.env` leaves existing ones unchanged.
+
+3. Build it and start the page. Nothing trades yet:
+
+   ```sh
+   scripts/build.sh trend
+   docker compose up -d trend
+   ```
+
+4. Make the page reachable from your own devices only, through Tailscale. Never use
+   `tailscale funnel`, and do not open port 8790 in the server's firewall:
+
+   ```sh
+   sudo tailscale serve --bg --https=8445 http://127.0.0.1:8790
+   tailscale serve status
+   ```
+
+5. Open the address it shows, sign in, choose "New bot", then a coin, and start it with 20 to 50 USDT.
+   This checks the key, your balance and both order types with Binance's order check,
+   which places nothing. Trading begins at the next hourly check.
+
+The page stays up and does the hourly check and the daily message itself, so no cron
+lines are needed; remove any you had for `trend` or `gridSignal.js`. After a failed
+check it tries again in 5 minutes; if Binance blocks the server for too many requests, it
+waits until the block ends.
+
+- **Home** shows what your bots earned together, next to the same money in BTC, and a card for each
+  bot: a coin, a strategy and its own money. You can check now, pause or resume new buys, change the
+  amount, and sell one bot or everything.
+- **New bot** shows the coins, and what the strategy did on the chosen one over the last 12 months
+  next to just holding it. A bot is a "Trend" bot, which buys once, or a "Dip buyer" (50 USDT or more),
+  which makes up to five equal buys as the price falls. In tests the dip buyer fell less and earned less.
+- **By hand** records the grid you run on Binance and your weekly total. **History** lists it all.
+  Starting, resuming, selling everything and restarting the count of
+  your results ask for the password again; 5 wrong ones lock that address out for 15 minutes.
+
+**Choosing a coin.** Once a day the page lists the 10 most traded USDT coins, without
+stablecoins, wrapped coins, gold and coins with less than 14 months of prices. For each it shows today's
+signal, trading volume, usual daily move, and how the price and this trader's rule did over 12
+months. With an OpenAI key, the AI explains the list and picks two at most, or none. It sees only
+those numbers, cannot trade, costs at most 5 USD a month, and does not know the news. After 30
+days its picks are compared with BTC.
+
+- Each coin has its own money, stop-loss, 7-day wait and -50% limit. To switch, sell one coin
+  and start another. A coin that is waiting to buy also counts towards the three.
+- If Binance is going to delist a coin, sell it before trading ends: afterwards the trader cannot.
+- The page never shows or changes the API key, and it cannot run Binance's own grid bot.
+- Signing in to Sisyphus's own page on the same server signs you out here, and the
+  other way round: browsers share cookies between ports.
+
+If the page is not reachable, the same commands work on the server:
+
+```sh
+docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js
+docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js sell-all
+```
+
+`sell-all` is for every coin; add a name, such as `sell-all ETH`, for one.
+
+- It never spends more than you gave it, and never sells a coin it did not buy.
+- Each coin stops for good at -50% of its own money. All running bots sell and stop when together they
+  are down 40% of the money they were given, so a single bot stops at -40%. Bots that already stopped
+  do not count. This is checked once an hour, so a sudden fall can cost more. After any stop, only a
+  new `start` lets it trade again.
+- If you sell or move a bot's coin yourself, that bot stops. The coin counts at its price of that moment,
+  not as a loss.
+- After a stop-loss it waits 7 days, even if you run `start` again.
+- One command runs at a time, for all coins together. `sell-all` and the others first wait for a
+  check that is still busy, up to an hour. Keep it open; Ctrl-C cancels it while it waits.
+- `sell-all` stops every coin first and then sells them one after another.
+  If it then fails but says "It has stopped", the next check sells the coin. Without
+  those words nothing was stopped: run it again, or sell on Binance yourself.
+- Do not run Sisyphus live on the same account: its `flatten` cancels every BTCUSDT
+  order, this stop-loss included. Turn off Simple Earn's Auto-Subscribe, which moves
+  USDT out of Spot.
+- Without Docker: `npm run trend-page`, and `npm run trend -- sell-all` for the commands.
 
 ## Security posture
 

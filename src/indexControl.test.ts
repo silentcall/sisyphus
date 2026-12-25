@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,9 +10,9 @@ import {
   assertStartupLedgerReady,
   resolvePeerLinks,
   captureStagedConfigSnapshot,
+  haltOnStaleData,
   LIVE_WEB_CONTROL_WARNING,
   assertLockedLedgerUnchanged,
-  postReconnectAction,
   prepareManualRotation,
   redactControlToken,
   resolveWebControlBindAddress,
@@ -23,6 +23,7 @@ import {
   stopQueuedMessage,
   synchronizeControlTokenAtStartup,
 } from "./index.js";
+import { postReconnectAction } from "./gapReconcile.js";
 import type { ReconcileReport } from "./reconcile.js";
 import { GridStore } from "./state.js";
 import { WebAuth } from "./webAuth.js";
@@ -223,6 +224,26 @@ test("manual rotate and rerange plans come only from a fresh persisted scan", ()
   store.close();
 });
 
+test("an open imported SELL refuses a manual re-range while the engine still runs", () => {
+  const store = freshStore();
+  scan(store);
+  store.recordPendingNew({
+    clientOrderId: "manual-sell-1",
+    symbol: "LINKUSDT",
+    side: "SELL",
+    generation: 0,
+    level: 0,
+    price: "9",
+    origQty: "1",
+    pairClientOrderId: null,
+  });
+  for (const bounds of [{}, { lowerBound: 8, upperBound: 9 }]) {
+    const req = { kind: "rerange", toSymbol: "LINKUSDT", ...bounds } as const;
+    assert.match(refusal(prepareManualRotation(req, store, config, NOW)), /imported sell order/);
+  }
+  store.close();
+});
+
 test("manual rotation failures are mapped to the closed web reason set", () => {
   const empty = freshStore();
   assert.deepEqual(prepareManualRotation({ kind: "rotate", toSymbol: "ADAUSDT" }, empty, config, NOW), {
@@ -373,4 +394,28 @@ test("a mode edit between sessions is refused rather than run against an unlocke
     () => assertLockedLedgerUnchanged("gridbot.shadow.db", { useTestnet: false, shadowMode: true }),
     /gridbot\.shadow\.live\.db/,
   );
+});
+
+test("stale data restarts the bot only when staleness is what halted it (Amendment 2026-12-23)", async () => {
+  const engine = (halted: boolean) => ({
+    halted,
+    async haltNow() {
+      this.halted = true;
+    },
+  });
+  assert.equal(await haltOnStaleData(engine(false), "stale", () => false), true);
+  assert.equal(
+    await haltOnStaleData(engine(true), "stale", () => false),
+    false,
+    "already halted: stay halted",
+  );
+  assert.equal(await haltOnStaleData(engine(false), "stale", () => true), false, "killed during the cleanup");
+});
+
+test("startup reconciles again after the fill feed subscribes and before the engine starts", () => {
+  const index = readFileSync(join(import.meta.dirname, "..", "src", "index.ts"), "utf8");
+  const subscribed = index.indexOf("engineStarted = true;");
+  const second = index.indexOf("await engine.runExclusive(runReconcile)");
+  const start = index.indexOf("await engine.start(");
+  assert.ok(subscribed > 0 && subscribed < second && second < start, `${subscribed} ${second} ${start}`);
 });

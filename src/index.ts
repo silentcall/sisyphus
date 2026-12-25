@@ -29,14 +29,20 @@ import { GridStore, ledgerDatabasePath, ledgerEnvironment, modeLabel } from "./s
 import {
   reconcile,
   formatReconcileReport,
-  reconcileDisagreements,
   type ExchangeOrder,
   type ExchangeView,
   type ReconcileReport,
 } from "./reconcile.js";
 import { FeeConverter } from "./feeConverter.js";
+import { GapReconciler } from "./gapReconcile.js";
 import { MarketStream, UserDataStream, type ExecutionReport } from "./binanceWs.js";
-import { Engine, OrderRefused, WouldMatchRejection, type OrderGateway } from "./engine.js";
+import {
+  Engine,
+  OrderRefused,
+  preserveProtectiveSells,
+  WouldMatchRejection,
+  type OrderGateway,
+} from "./engine.js";
 import { RiskMonitor, utcMidnight } from "./risk.js";
 import { TelegramAlerts } from "./alerts.js";
 import {
@@ -54,10 +60,12 @@ import {
   executeRotation,
   makeRotateDeps,
   planFromScan,
+  importedSellRefusal,
   rerangeFromScan,
   RotationStop,
   type RotationPlan,
 } from "./rotate.js";
+import { clearKill, killHold, recordKill } from "./resume.js";
 import { synchronizeControlToken, validateControlToken, WebAuth } from "./webAuth.js";
 import {
   ActionLimiter,
@@ -309,21 +317,19 @@ export function synchronizeControlTokenAtStartup(
   if (config.webControlEnabled && removed) validateControlToken(raw);
 }
 
-export type PostReconnectAction = "quarantine" | "resume" | "resume-deferred";
-
 /**
- * What a reconnect's reconciliation means for a RUNNING engine.
- *
- * A reconnect is routine, so only a genuine ledger/exchange disagreement may
- * quarantine — that cancels every open BUY. `!report.ok` is also false for an
- * unresolved fee gap or a pending deferred consequence, which the engine is
- * already trading through with BUYs paused; escalating those to a cancel-all
- * because Binance dropped a socket is the bug this function exists to prevent.
- * Startup keeps the stricter `!ok` rule: refusing to begin is not a teardown.
+ * Amendment 2026-12-23: halt on stale data, then say whether this process may
+ * exit for a supervised restart. Staleness needs no human, but a restart drops
+ * the halt latch, so it must never undo a kill or any other halt.
  */
-export function postReconnectAction(report: ReconcileReport): PostReconnectAction {
-  if (reconcileDisagreements(report).length > 0) return "quarantine";
-  return report.ok ? "resume" : "resume-deferred";
+export async function haltOnStaleData(
+  engine: Pick<Engine, "halted" | "haltNow">,
+  reason: string,
+  killed: () => boolean,
+): Promise<boolean> {
+  const alreadyHalted = engine.halted;
+  await engine.haltNow(reason);
+  return !alreadyHalted && !killed();
 }
 
 /**
@@ -548,12 +554,20 @@ export type ManualRotationPreparation =
 
 export function prepareManualRotation(
   req: { kind: "rotate" | "rerange"; toSymbol: string; lowerBound?: number; upperBound?: number },
-  store: Pick<GridStore, "latestScanRows">,
+  store: Pick<GridStore, "latestScanRows" | "sellsWithoutSourceBuy">,
   config: Pick<GridBotConfig, "shadowMode" | "symbol" | "scanIntervalHours">,
   nowMs: number,
 ): ManualRotationPreparation {
   if (config.shadowMode) {
     return { ok: false, reason: "shadow mode cannot rotate", detail: "shadow mode has no real orders" };
+  }
+  const imported = store.sellsWithoutSourceBuy(config.symbol);
+  if (imported.length > 0) {
+    return {
+      ok: false,
+      reason: "an imported sell order is still open; wait for it to fill",
+      detail: importedSellRefusal(imported),
+    };
   }
   try {
     return { ok: true, plan: manualRotationPlan(req, store, config, nowMs) };
@@ -685,6 +699,24 @@ interface ShadowOrder {
   qty: string;
 }
 
+/** Shadow orders do not survive a restart. A SELL guards coin already bought, so
+ *  its obligation becomes a PENDING_PAIR before its row is expired; expiring it
+ *  alone stranded that coin for good. */
+export function discardShadowOrders(
+  store: GridStore,
+  symbol: string,
+  filters: SymbolFilters,
+  onEvent: (message: string) => void,
+  nowMs = Date.now(),
+): number {
+  const leftovers = store.openOrders();
+  store.transaction(() => {
+    preserveProtectiveSells(store, symbol, filters, onEvent, nowMs);
+    for (const row of leftovers) store.closeOrder(row.clientOrderId, "EXPIRED", nowMs);
+  });
+  return leftovers.length;
+}
+
 export class ShadowGateway implements OrderGateway {
   readonly #orders = new Map<string, ShadowOrder>();
   readonly #symbol: string;
@@ -692,18 +724,21 @@ export class ShadowGateway implements OrderGateway {
   readonly #onReport: (r: ExecutionReport) => void;
   readonly #onEvent: (message: string) => void;
   #nextId = 1;
-  #nextTradeId = 1;
+  #nextTradeId: number;
   #lastBid = 0;
   #lastAsk = 0;
 
   constructor(opts: {
     symbol: string;
     feePctPerSide: number;
+    /** From GridStore.nextTradeId: ids must stay unique across restarts. */
+    firstTradeId: number;
     onReport: (r: ExecutionReport) => void;
     onEvent?: (message: string) => void;
   }) {
     this.#symbol = opts.symbol;
     this.#feePctPerSide = opts.feePctPerSide;
+    this.#nextTradeId = opts.firstTradeId;
     this.#onReport = opts.onReport;
     this.#onEvent = opts.onEvent ?? (() => {});
   }
@@ -1040,6 +1075,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   if (config.shadowMode) {
     shadowGateway = new ShadowGateway({
       symbol: config.symbol,
+      firstTradeId: store.nextTradeId(config.symbol),
       feePctPerSide: config.feePctPerSide,
       onReport: (r) => void engine.onExecutionReport(r),
       onEvent: (m) => onEvent("shadow", m),
@@ -1070,17 +1106,36 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   // Before reconcile's missed fills can re-arm anything, and before start().
   // Hard-halt mode pauses too, so start() arms nothing before the halt below.
   if (startupRange.kind === "outside") engine.pauseBuysOutOfRangeAtStartup(startupRange.reason);
+  // Amendment 2026-12-23d: a kill holds until a person resumes, across any restart.
+  const killedBefore = killHold(store);
+  if (killedBefore !== null) engine.latchHaltAtStartup(killedBefore);
 
   // 6. Reconcile — halt on unrepairable mismatch.
   // Hoisted: the reconnect-reconciliation barrier (step 7, finding #3) reuses
   // this same view after the initial startup reconcile below.
   let view: ExchangeView | undefined;
+  const runReconcile = (): Promise<ReconcileReport> =>
+    reconcile(store, view!, {
+      quoteAsset: filters.quoteAsset,
+      feeRates: feeConverter ?? undefined,
+      filters,
+      gridLevels: engine.levels,
+      environment: ledgerEnvironment(config),
+    });
+  const acceptStartupReport = async (report: ReconcileReport): Promise<void> => {
+    console.log(formatReconcileReport(report));
+    logger.line("reconcile", formatReconcileReport(report));
+    if (!report.ok) {
+      await alerts.send(
+        `[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`,
+      );
+      throw new Error("reconciliation found unrepairable mismatches — refusing to trade (see report above)");
+    }
+    if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
+  };
   if (config.shadowMode) {
-    // Shadow orders don't survive restarts; discard leftovers from a prior run.
-    const leftovers = store.openOrders();
-    for (const row of leftovers) store.closeOrder(row.clientOrderId, "EXPIRED");
-    if (leftovers.length > 0)
-      onEvent("shadow", `discarded ${leftovers.length} stale shadow order(s) from a previous run`);
+    const discarded = discardShadowOrders(store, config.symbol, filters, (m) => onEvent("shadow", m));
+    if (discarded > 0) onEvent("shadow", `discarded ${discarded} stale shadow order(s) from a previous run`);
   } else {
     view = {
       openOrders: async () =>
@@ -1121,63 +1176,16 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       },
       accountBaseQty: (baseAsset) => gateway.accountBaseQty!(baseAsset),
     };
-    const report = await reconcile(store, view, {
-      quoteAsset: filters.quoteAsset,
-      feeRates: feeConverter ?? undefined,
-      filters,
-      gridLevels: engine.levels,
-      environment: ledgerEnvironment(config),
-    });
-    console.log(formatReconcileReport(report));
-    logger.line("reconcile", formatReconcileReport(report));
-    if (!report.ok) {
-      await alerts.send(
-        `[${mode} ${config.symbol}] STARTUP HALT — reconciliation failed:\n${formatReconcileReport(report)}`,
-      );
-      throw new Error("reconciliation found unrepairable mismatches — refusing to trade (see report above)");
-    }
-    if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
+    await acceptStartupReport(await runReconcile());
   }
 
-  /** Reconnect-reconciliation barrier (finding #3): a reconnect alone proves
-   *  only that the stream is back, not that nothing was missed while it was
-   *  down — re-run the same reconcile the startup sequence trusts, THEN
-   *  resume order placement. A failure here halts, exactly like startup. */
-  const reconcileAfterGap = async (epoch: number): Promise<void> => {
-    if (!view) return; // shadow mode: no real exchange to drift from
-    try {
-      const report = await reconcile(store, view, {
-        quoteAsset: filters.quoteAsset,
-        feeRates: feeConverter ?? undefined,
-        filters,
-        gridLevels: engine.levels,
-        environment: ledgerEnvironment(config),
-      });
-      logger.line("reconcile", `post-reconnect: ${formatReconcileReport(report)}`);
-      const action = postReconnectAction(report);
-      if (action === "quarantine") {
-        onEvent(
-          "reconcile",
-          `post-reconnect reconciliation failed — halting:\n${formatReconcileReport(report)}`,
-        );
-        await engine.quarantineNow("post-reconnect reconciliation found unrepairable mismatches");
-        return;
-      }
-      if (action === "resume-deferred") {
-        onEvent(
-          "reconcile",
-          "post-reconnect reconciliation agrees with the exchange, but consequences remain deferred " +
-            "behind unresolved fee evidence — resuming with BUYs paused (npm run resolve-fee-gap)",
-        );
-      }
-      if (report.missedFills.length > 0) await engine.processMissedFills(report.missedFills);
-      await engine.resumeAfterStreamGap(epoch);
-    } catch (e) {
-      // Network still unstable, most likely: stay paused: new orders remain
-      // blocked until a LATER reconnect's reconciliation succeeds.
-      onEvent("reconcile", `post-reconnect reconciliation errored: ${(e as Error).message} — staying paused`);
-    }
-  };
+  const gapReconciler = new GapReconciler({
+    engine,
+    reconcile: runReconcile,
+    alert: (text) => void alerts.send(`[${mode} ${config.symbol}] ${text}`),
+    onEvent,
+    log: (m) => logger.line("reconcile", m),
+  });
 
   // 23.3: the bot keeps its own daily ledger from the candles it already
   // receives. No REST; a day it did not observe gets no row from here.
@@ -1188,6 +1196,13 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   });
 
   // 7. WebSockets + staleness watchdog.
+  let killPressed = false;
+  let stopRequested = false;
+  const kill = (reason: string): Promise<void> => {
+    killPressed = true;
+    recordKill(store, Date.now(), (m) => logger.line("halt", m));
+    return engine.haltNow(reason);
+  };
   const market = new MarketStream({
     symbol: config.symbol,
     useTestnet: config.useTestnet,
@@ -1211,9 +1226,15 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     // cancel-all finishes so an external supervisor (npm run bot:supervised)
     // restarts the process; the full startup sequence re-validates everything
     // from scratch and refuses again if the underlying problem hasn't cleared.
+    // Never when something else halted the bot: see haltOnStaleData.
     onStale: (ms) => {
       const reason = `market data stale for ${(ms / 1000).toFixed(1)}s (> ${config.staleDataHaltSec}s) — never trade blind`;
-      void engine.haltNow(reason).then(() => {
+      void haltOnStaleData(engine, reason, () => killPressed).then((mayExit) => {
+        if (stopRequested) return; // the queued stop owns the exit, and its exit code
+        if (!mayExit) {
+          log("stale data while halted for another reason — staying halted, not restarting");
+          return;
+        }
         log("exiting after stale-data halt cleanup for a supervised restart");
         process.exit(1);
       });
@@ -1243,11 +1264,11 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         if (firstSubscribeResolve) {
           firstSubscribeResolve();
           firstSubscribeResolve = null;
-          return; // the pre-engine-start reconcile above already covers this window
+          return; // the second startup reconcile below covers this window
         }
         if (engineStarted) {
           const epoch = engine.userStreamGapEpoch;
-          if (epoch !== null) void reconcileAfterGap(epoch);
+          if (epoch !== null) void gapReconciler.run(epoch);
         }
       },
       onDisconnected: () => {
@@ -1266,17 +1287,19 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       ),
     ]);
     engineStarted = true;
+    // Amendment 2026-12-23: a fill between step 6 and the subscription reached
+    // neither. In the queue, because reports are already arriving.
+    const second = await engine.runExclusive(runReconcile);
+    if (second) await acceptStartupReport(second);
   }
 
   // 8. Enter the engine loop (initial buys only when the gate is green).
   // Amendment 2026-10-17: Layer 2 first. A breach already in the ledger means
   // nothing may be armed; the halt itself is issued below, after lastStartAt,
   // so `scan` reads the bot as halted (lastHalt after lastStartAt).
-  const startupHalt = startupRiskHalt(
-    risk,
-    Date.now(),
-    lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : startMid,
-  );
+  const startupHalt =
+    killedBefore ??
+    startupRiskHalt(risk, Date.now(), lastBid > 0 && lastAsk > 0 ? (lastBid + lastAsk) / 2 : startMid);
   // Nothing below may `await` before the halt is issued (a test pins it): the
   // engine is neither started nor halted until then, and the user stream is
   // already subscribed.
@@ -1339,6 +1362,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
     dailyLedgerTimer = null;
     market.stop();
     userStream?.stop();
+    gapReconciler.stop();
     feeConverter?.stop();
     ui?.unmount();
     controlServer?.close();
@@ -1377,7 +1401,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       store.deleteMeta("enginePid");
       resolveRotation(handoff);
     },
-    haltCleanupPending: () => engine.haltCleanupPending,
+    haltCleanup: () => engine.haltCleanup,
     stop: (reason, restart) => {
       onEvent("shutdown", reason);
       // Tearing down sockets makes their in-flight promises reject, and those
@@ -1407,6 +1431,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
   });
 
   const requestStop = (reason: string, restart = false): void => {
+    stopRequested = true;
     if (!transitions.requestStop(reason, restart)) {
       onEvent(
         "shutdown",
@@ -1415,6 +1440,12 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           : `${reason} ignored — a safety transition is already in flight`,
       );
     }
+  };
+
+  /** The operator confirmed something that restarts trading. Only while the
+   *  request will be accepted: a kill still cleaning up came later, and stays. */
+  const resumeByOperator = (): void => {
+    if (transitions.phase === "running") clearKill(store);
   };
 
   const getModel = (): DashboardModel => {
@@ -1464,7 +1495,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       getModel,
       onKillPress: () => {
         if (armer.press() === "fired") {
-          const cleanup = engine.haltNow("kill switch (k pressed twice)");
+          const cleanup = kill("kill switch (k pressed twice)");
           transitions.markHalting(cleanup);
         }
         ui?.refresh();
@@ -1777,12 +1808,15 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
         currentPrice: () => (lastBid + lastAsk) / 2,
         rangeMarginViolation,
         kill: async (reason) => {
-          const cleanup = engine.haltNow(reason);
+          const cleanup = kill(reason);
           transitions.markHalting(cleanup);
           await cleanup;
         },
         stop: requestStop,
-        restart: (reason) => requestStop(reason, true),
+        restart: (reason) => {
+          resumeByOperator();
+          requestStop(reason, true);
+        },
         // 24.3a: the plan, with the same checks requestRotation runs, shown
         // before any confirmation token exists. The fingerprint binds the token
         // to these bounds and this scan; a newer scan invalidates it.
@@ -1887,8 +1921,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
               // Pre-live: the flatten cancels by symbol on the exchange, not
               // by this ledger, so an order placed any other way goes too.
               `and cancels EVERY other open ${config.symbol} order on this account, including any this bot did not place`,
-              `held coin costing ${cost.toFixed(2)} is not sold: it stays in the account outside the new grid ` +
-                `(a re-range allows up to ${cap})`,
+              `held coin costing ${cost.toFixed(2)} is not sold now (a re-range allows up to ${cap}): its sell orders ` +
+                "are placed again on the new grid, never below what it cost; coin no new step covers is held",
               "then restarts on the new grid and places the buys below the price by itself",
               ...consequences,
             ],
@@ -1945,6 +1979,7 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
           return {
             ok: true,
             handoff: () => {
+              resumeByOperator();
               if (!transitions.requestRotation({ plan: prepared.plan, store })) {
                 onEvent("web-control", `manual ${req.kind} ignored — a transition is already in flight`);
               }
@@ -1993,6 +2028,8 @@ async function runSession(): Promise<{ plan: RotationPlan; store: GridStore }> {
       // The scan report goes to the log, not the dashboard's stdout.
       scan: () => performScan(config, store, (s) => logger.line("scan", s), rest),
       requestRotation: (req) => {
+        const imported = store.sellsWithoutSourceBuy(config.symbol);
+        if (imported.length > 0) return importedSellRefusal(imported);
         if (req.kind === "rerange") {
           // Review 2026-09-22: the checks a manual re-range gets. The restart
           // loads the saved file with these bounds; if that config cannot start

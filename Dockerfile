@@ -48,6 +48,7 @@ COPY --from=builder /opt/sisyphus/dist /opt/sisyphus/dist
 COPY package.json package-lock.json /opt/sisyphus/
 COPY web /opt/sisyphus/web
 COPY gridbot.config.example.json /opt/sisyphus/defaults/gridbot.config.json
+COPY lab.trial.json /opt/sisyphus/defaults/lab.trial.json
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/sisyphus-entrypoint
 
 # The runtime runs the engine under an OS `flock` and nothing else — npm, npx, corepack

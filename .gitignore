@@ -7,6 +7,11 @@ env/*.env
 # Local state (deploy-specific; keep the .example committed instead)
 gridbot.config.json
 lab.config.json
+tracks.json
+bots.json
+trend.json
+trend-*.json
+trend*.json.lock
 *.db
 *.db-wal
 *.db-shm

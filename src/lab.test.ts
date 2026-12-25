@@ -12,6 +12,8 @@ import {
   labReport,
   parseLabArgs,
   shadowDbPath,
+  startInstance,
+  finalHalt,
   type LabInstance,
 } from "./lab.js";
 import type { BinanceRest } from "./binanceRest.js";
@@ -323,23 +325,35 @@ test("lab integration: variants trade the same ticks into separate DBs; tighter 
   for (const i of instances) i.store.close();
 });
 
-test("lab fanOut: haltAll halts every variant", async () => {
+test("lab fanOut: a halt ends the variant for good, across a restart; a detached one hears no ticks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gridbot-lab-"));
-  const instances = createInstances({
-    variants: [
-      { label: "a", overrides: {} },
-      { label: "b", overrides: {} },
-    ],
-    baseRaw: BASE_RAW,
-    filters: FILTERS,
-    seedCandles: [],
-    onEvent: () => {},
-    gateFactory: greenGate,
-    dbPathFor: (label) => join(dir, `${label}.db`),
-  });
-  for (const i of instances) await i.engine.start(55_499, 55_501);
-  fanOut(instances).haltAll("stale feed");
+  const open = (): LabInstance[] =>
+    createInstances({
+      variants: [
+        { label: "a", overrides: {} },
+        { label: "b", overrides: {} },
+      ],
+      baseRaw: BASE_RAW,
+      filters: FILTERS,
+      seedCandles: [],
+      onEvent: () => {},
+      gateFactory: greenGate,
+      dbPathFor: (label) => join(dir, `${label}.db`),
+    });
+  let instances = open();
+  for (const i of instances) await startInstance(i, 55_499, 55_501);
+  const [a, b] = instances as [LabInstance, LabInstance];
+  await a.engine.haltNow("unrealized loss");
+  b.detached = true;
+  fanOut(instances).onBookTicker(54_000, 54_001);
   await new Promise((r) => setTimeout(r, 10));
-  for (const i of instances) assert.equal(i.engine.halted, true);
+  assert.equal(b.store.filledOrders().length, 0, "a detached variant must not fill");
+  for (const i of instances) i.store.close();
+
+  instances = open();
+  for (const i of instances) await startInstance(i, 55_499, 55_501);
+  assert.match(finalHalt(instances[0]!.store) ?? "", /unrealized loss/);
+  assert.equal(instances[0]!.gateway.openCount, 0, "a halted variant must not re-arm on restart");
+  assert.ok(instances[1]!.gateway.openCount > 0);
   for (const i of instances) i.store.close();
 });

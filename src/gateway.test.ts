@@ -186,6 +186,7 @@ function shadow() {
   const gw = new ShadowGateway({
     symbol: "BTCUSDT",
     feePctPerSide: 0.001,
+    firstTradeId: 1,
     onReport: (r) => reports.push(r),
     onEvent: (m) => events.push(m),
   });

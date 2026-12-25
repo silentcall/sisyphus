@@ -193,6 +193,16 @@ server runs inside the bot process, so a stopped bot has nothing listening.
 | Stop and be flat      | **Halt and cancel all orders**                          |
 | Start after a stop    | `docker compose up -d --no-deps canary`                 |
 
+After **Halt and cancel all orders** the bot stays halted through crashes,
+reboots and `docker compose up`. **Restart the engine** resumes it. If the page
+is out of reach, stop the bot, then:
+
+```sh
+docker compose run --rm --no-deps canary node /opt/sisyphus/dist/resume.js
+```
+
+and start it again.
+
 Restart works by exiting 75 instead of 0, so the supervisor that is already
 watching brings the process straight back. Resting orders stay at the exchange
 through the gap and startup reconciles against them. A stop exits 0, which

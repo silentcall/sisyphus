@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Trading bots</title>
+    <!-- No inline style or script: the CSP refuses them. theme.js runs first so
+         the page never flashes the wrong theme. -->
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/trend.css" />
+  </head>
+  <body>
+    <section id="gate" class="gate" aria-labelledby="gate-title" hidden>
+      <h1 id="gate-title" class="wordmark">Trading bots</h1>
+      <p class="gate-note">Real money on your Binance account.</p>
+      <form id="login" class="login">
+        <input type="text" name="username" autocomplete="username" value="trend-trader" hidden />
+        <label class="field">
+          <span class="field-label">Password</span>
+          <input
+            id="login-password"
+            class="field-input"
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            required
+          />
+        </label>
+        <button class="button button-primary" type="submit">Sign in</button>
+        <p id="login-error" class="notice notice-alarm" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <main id="page" class="panel" hidden>
+      <header class="masthead">
+        <div class="masthead-top">
+          <h1 class="ident-symbol trend-name">Trading bots</h1>
+          <nav class="primary-nav" aria-label="Pages">
+            <a class="nav-item" href="#home">Home</a>
+            <a class="nav-item" href="#new">New bot</a>
+            <a class="nav-item" href="#hand">By hand</a>
+            <a class="nav-item" href="#history">History</a>
+          </nav>
+          <div class="masthead-actions">
+            <label class="theme-pick">
+              <span class="visually-hidden">Theme</span>
+              <select id="theme" class="theme-select">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </label>
+            <button id="sign-out" class="button button-quiet" type="button">Sign out</button>
+          </div>
+        </div>
+        <p id="offline" class="notice notice-alarm" role="alert" hidden></p>
+        <div role="status">
+          <div id="alert" class="alert" hidden>
+            <strong id="alert-title"></strong>
+            <span id="alert-detail"></span>
+          </div>
+        </div>
+        <div id="outcomes" class="outcomes" role="status"></div>
+      </header>
+
+      <div id="home" class="route" hidden>
+        <div>
+          <h2 id="headline" class="headline"></h2>
+          <p id="headline-detail" class="headline-detail"></p>
+          <a id="first-bot" class="button button-primary" href="#new" hidden>New bot</a>
+        </div>
+
+        <div id="home-top" class="home-top">
+          <section id="earned" class="card" aria-labelledby="earned-title" hidden>
+            <h3 id="earned-title" class="section-title"></h3>
+            <div id="earned-chart"></div>
+          </section>
+
+          <section class="card safety" aria-labelledby="safety-title">
+            <h3 id="safety-title" class="section-title">Safety</h3>
+            <div>
+              <p id="limit-line" class="safety-line"></p>
+              <div
+                id="limit-meter"
+                class="meter"
+                role="meter"
+                aria-label="Part of the shared loss limit that is used"
+                aria-valuemin="0"
+                aria-valuemax="100"
+              >
+                <span id="limit-used"></span>
+              </div>
+              <p id="limit-note" class="hint"></p>
+            </div>
+            <p id="check-line" class="safety-line"></p>
+            <p id="watchdog" class="hint" hidden>
+              Nothing outside this server tells you if it stops. Set WATCHDOG_URL, as the README explains.
+            </p>
+            <div id="safety-actions" class="actions">
+              <button id="check" class="button" type="button">Check now</button>
+              <button id="sell-everything" class="button button-sell" type="button">Sell everything</button>
+            </div>
+          </section>
+        </div>
+
+        <section id="bots-section" aria-labelledby="bots-title">
+          <div class="bots-head">
+            <h3 id="bots-title" class="section-title">Your bots</h3>
+            <a class="button button-primary button-compact" href="#new">New bot</a>
+          </div>
+          <p id="no-bots" class="empty" hidden>
+            No bot is running. The ones below have stopped and hold nothing.
+          </p>
+          <div id="bots" class="bots"></div>
+          <details id="finished" class="all-settings" hidden>
+            <summary id="finished-title"></summary>
+            <ul id="finished-rows" class="rows"></ul>
+          </details>
+        </section>
+      </div>
+
+      <div id="new" class="route new-bot" hidden>
+        <section class="card new-coins" aria-labelledby="coins-title">
+          <h2 id="coins-title" class="section-title">Choose a coin</h2>
+          <p id="coins-line" class="card-line"></p>
+          <div class="table-scroll">
+            <table class="days-table coins-table">
+              <thead>
+                <tr>
+                  <th scope="col">Coin</th>
+                  <th scope="col">Today</th>
+                  <th id="rule-head" scope="col"></th>
+                  <th scope="col">Price, 12 months</th>
+                  <th scope="col">Traded per day</th>
+                  <th scope="col">Usual daily move</th>
+                </tr>
+              </thead>
+              <tbody id="coins-rows"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card new-chosen" aria-labelledby="chosen-title">
+          <h2 id="chosen-title" class="section-title"></h2>
+          <fieldset class="strategies">
+            <legend class="field-label">Strategy</legend>
+            <label class="coin-pick"><input type="radio" name="strategy" value="trend" checked />Trend</label>
+            <label class="coin-pick"><input type="radio" name="strategy" value="dip" />Dip buyer</label>
+          </fieldset>
+          <p id="strategy-line" class="card-line"></p>
+          <p id="market-line" class="card-line"></p>
+          <div id="year" hidden>
+            <h3 class="year-title">What 100 USDT became in the last 12 months</h3>
+            <dl id="year-facts" class="facts"></dl>
+            <div id="year-chart"></div>
+          </div>
+          <form id="start-form" class="start-form">
+            <label class="field">
+              <span id="start-label" class="field-label"></span>
+              <input id="start-amount" class="field-input" inputmode="decimal" placeholder="50" required />
+            </label>
+            <button id="start-go" class="button button-primary" type="submit"></button>
+            <p id="start-hint" class="hint"></p>
+          </form>
+          <p class="hint">
+            Past results do not promise future ones. Coins usually fall together, so more bots protect you
+            less than it seems.
+          </p>
+        </section>
+
+        <section class="card new-ai" aria-labelledby="ai-title">
+          <h2 id="ai-title" class="section-title">What the AI thinks</h2>
+          <div id="ai-text" class="advice"></div>
+          <p id="ai-score" class="hint"></p>
+        </section>
+      </div>
+
+      <div id="hand" class="route hand" hidden>
+        <section class="card desk-grid" aria-labelledby="grid-title">
+          <h2 id="grid-title" class="section-title">Grid on Binance</h2>
+          <p class="card-line">
+            You run it in Binance's own Spot Grid. This only records it and says when to act.
+          </p>
+          <p id="grid-advice" class="advice"></p>
+          <p id="grid-error" class="notice notice-alarm" hidden></p>
+          <dl id="grid-facts" class="facts"></dl>
+          <form id="grid-form" class="grid-form" hidden>
+            <p class="hint">Started one? Enter the prices you typed into Binance.</p>
+            <label class="field">
+              <span class="field-label">Lower price</span>
+              <input id="grid-lower" class="field-input" inputmode="decimal" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Upper price</span>
+              <input id="grid-upper" class="field-input" inputmode="decimal" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Stop-loss</span>
+              <input id="grid-stop" class="field-input" inputmode="decimal" required />
+            </label>
+            <button class="button" type="submit">Record this grid</button>
+          </form>
+          <div id="grid-actions" class="actions" hidden>
+            <button id="grid-close" class="button" type="button">I closed it</button>
+            <button id="grid-stopped" class="button" type="button">Its stop-loss sold it</button>
+          </div>
+          <p id="grid-note" class="notice" role="status" hidden></p>
+        </section>
+
+        <section class="card desk-results" aria-labelledby="results-title">
+          <h2 id="results-title" class="section-title">Results of all your money</h2>
+          <p class="card-line">Coins, grid and USDT together. Enter the total from Binance once a week.</p>
+          <div id="results-lines" class="advice"></div>
+          <p id="results-due" class="notice notice-warn" hidden>Your weekly total is due.</p>
+          <form id="results-form" class="stack">
+            <label id="results-kind-field" class="field">
+              <span class="field-label">What are you entering?</span>
+              <select id="results-kind" class="field-input">
+                <option value="value">My total now</option>
+                <option value="add">I added money</option>
+                <option value="take">I took money out</option>
+                <option value="start">Start the count again</option>
+              </select>
+            </label>
+            <label id="results-flow-field" class="field" hidden>
+              <span id="results-flow-label" class="field-label"></span>
+              <input id="results-flow" class="field-input" inputmode="decimal" />
+            </label>
+            <label class="field">
+              <span id="results-total-label" class="field-label"></span>
+              <input id="results-total" class="field-input" inputmode="decimal" required />
+            </label>
+            <button class="button" type="submit">Save</button>
+          </form>
+          <p id="results-note" class="notice" role="status" hidden></p>
+        </section>
+      </div>
+
+      <div id="past" class="route" hidden>
+        <section class="card desk-history" aria-labelledby="history-title">
+          <h2 id="history-title" class="section-title">History</h2>
+          <ol id="history" class="rows"></ol>
+          <button id="older" class="button button-quiet" type="button" hidden>Show older</button>
+        </section>
+      </div>
+    </main>
+
+    <dialog id="ask" class="confirm" aria-labelledby="ask-title" aria-describedby="ask-body">
+      <form id="ask-form" class="stack">
+        <h2 id="ask-title" class="confirm-title"></h2>
+        <ul id="ask-body" class="confirm-body"></ul>
+        <input type="text" name="username" autocomplete="username" value="trend-trader" hidden />
+        <label class="field">
+          <span class="field-label">Your password</span>
+          <input
+            id="ask-password"
+            class="field-input"
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            required
+          />
+        </label>
+        <p id="ask-error" class="notice notice-alarm" role="alert" hidden></p>
+        <div class="confirm-actions">
+          <button id="ask-cancel" class="button button-quiet" type="button">Cancel</button>
+          <button id="ask-go" class="button" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="/trend.js"></script>
+  </body>
+</html>

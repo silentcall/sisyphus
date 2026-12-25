@@ -124,8 +124,9 @@ npm run bot:supervised    # same, but auto-restarts after a stale-data halt
                            # or transient startup failure
 ```
 
-Dashboard keys: `k` twice within 3s = kill switch (cancel all, halt). `q` =
-graceful shutdown (open orders left resting).
+Dashboard keys: `k` twice within 3s = kill switch (cancel all, halt). It stays
+halted through any restart until you press Restart on the control page, or stop
+the bot and run `npm run resume`. `q` = graceful shutdown (open orders left resting).
 
 With no TTY, a status line logs to `gridbot.log` every 30s instead of the
 dashboard. State lives in `gridbot.db` — `gridbot.shadow.db` in shadow mode on testnet
@@ -188,6 +189,9 @@ config), then run. **Decision rule, fixed in advance**: a variant must beat
 the incumbent's net PnL over **≥14 days AND ≥30 completed cycles** before its
 parameters are adopted — and adoption is always a manual config change, never
 automatic.
+
+The 90-day ±20% range trial, with its optional paper trading agent, is described
+under "Range trial with a paper agent" in `README.md`.
 
 ## 11. Testing against the real exchange (testnet)
 

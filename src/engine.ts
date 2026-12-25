@@ -36,6 +36,7 @@ import {
   ledgerEnvironment,
   type GridStore,
   type OrderRow,
+  type PendingPairRow,
 } from "./state.js";
 import type { ExecutionReport } from "./binanceWs.js";
 import {
@@ -146,6 +147,64 @@ const RATE_GUARD_PAUSE_MS = 15_000;
  *  ledger/exchange disagreement nobody explained, and it quarantines. */
 const SELL_BALANCE_REFUSALS_BEFORE_QUARANTINE = 5;
 
+/** Transfer ownership representation before a symbol-wide cancellation can
+ * erase it. replacementClientOrderId prevents double-counting while the old
+ * SELL still rests; reconcile makes the obligation active once cancellation
+ * is exchange-confirmed. */
+export function preserveProtectiveSells(
+  store: GridStore,
+  symbol: string,
+  filters: SymbolFilters,
+  onEvent: (message: string) => void,
+  nowMs: number,
+): number {
+  let preserved = 0;
+  store.transaction(() => {
+    for (const sell of store.openProtectiveSells(symbol)) {
+      if (
+        store
+          .pendingPairs(sell.symbol)
+          .some(
+            (pending) =>
+              pending.sourceClientOrderId === sell.clientOrderId ||
+              pending.replacementClientOrderId === sell.clientOrderId,
+          )
+      ) {
+        continue;
+      }
+      const sourceBuy = sell.pairClientOrderId ? store.getOrder(sell.pairClientOrderId) : undefined;
+      if (!sourceBuy || sourceBuy.side !== "BUY" || !(Number(sourceBuy.executedQty) > 0)) {
+        onEvent(
+          `${sell.clientOrderId}: protective SELL has no durable source BUY identity; ` +
+            "inventory will be surfaced as unrepresented and reconcile must refuse unsafe repair",
+        );
+        continue;
+      }
+      const remainder = subtractBaseQuantities(sell.origQty, sell.executedQty);
+      const sellable = floorToStep(remainder, filters.stepSize);
+      const dust = subtractBaseQuantities(remainder, sellable);
+      if (!(Number(remainder) > 0)) continue;
+      const acquired = Math.max(0, Number(sourceBuy.executedQty) - sourceBuy.feeBase);
+      const cost = Number(sourceBuy.cummulativeQuoteQty) + sourceBuy.feeQuote;
+      store.addPendingPair({
+        sourceClientOrderId: sell.clientOrderId,
+        originClientOrderId: sourceBuy.clientOrderId,
+        symbol: sell.symbol,
+        side: "SELL",
+        level: sell.level,
+        generation: sell.generation,
+        qty: Number(sellable) >= Number(filters.minQty) ? sellable : "0",
+        dustQty: Number(sellable) >= Number(filters.minQty) ? dust : remainder,
+        replacementClientOrderId: sell.clientOrderId,
+        costBasisQuote: acquired > 0 ? (cost * Number(remainder)) / acquired : 0,
+        createdAt: nowMs,
+      });
+      preserved++;
+    }
+  });
+  return preserved;
+}
+
 export class Engine {
   readonly levels: string[];
   readonly #d: Required<
@@ -159,6 +218,8 @@ export class Engine {
   #haltReason: string | null = null;
   #haltCleanup: Promise<void> | null = null;
   #haltCleanupPending = false;
+  /** Settles when the placement REST call now on the wire does; never rejects. */
+  #placing: Promise<unknown> | null = null;
   #quarantined = false;
   #quarantineReason: string | null = null;
   #latestBook: { bid: number; ask: number } | null = null;
@@ -233,8 +294,9 @@ export class Engine {
     return this.#haltReason;
   }
 
-  get haltCleanupPending(): boolean {
-    return this.#haltCleanupPending;
+  /** The halt's cancel-all, while it is still running. */
+  get haltCleanup(): Promise<void> | null {
+    return this.#haltCleanupPending ? this.#haltCleanup : null;
   }
 
   get quarantined(): boolean {
@@ -277,6 +339,23 @@ export class Engine {
       await this.haltNow(`engine error: ${(e as Error).message}`);
     });
     return this.#queue;
+  }
+
+  /** Run work that reads or repairs the ledger with no engine task interleaved.
+   *  Its error reaches the caller instead of halting. Undefined = not run:
+   *  admission is closed. Never call this from inside an engine task. */
+  async runExclusive<T>(work: () => Promise<T>): Promise<T | undefined> {
+    let result: T | undefined;
+    let failure: { error: unknown } | null = null as { error: unknown } | null;
+    await this.#enqueue(async () => {
+      try {
+        result = await work();
+      } catch (error) {
+        failure = { error };
+      }
+    });
+    if (failure) throw failure.error;
+    return result;
   }
 
   /** Latch synchronously; privileged cleanup is appended despite closed admission. */
@@ -407,6 +486,14 @@ export class Engine {
     this.#d.onEvent("risk", `buys paused: ${reason}`);
   }
 
+  /** A kill from an earlier run: latched before reconcile's missed fills, so not
+   *  even their paired SELLs are placed. The caller still issues haltNow. */
+  latchHaltAtStartup(reason: string): void {
+    if (this.#started) throw new Error("latchHaltAtStartup must run before start()");
+    this.#halted = true;
+    this.#haltReason = reason;
+  }
+
   /** Rotation barrier: reject future callbacks immediately and resolve only
    *  after everything already serialized on the engine queue has finished. */
   stopForRotation(): Promise<void> {
@@ -465,6 +552,8 @@ export class Engine {
     this.#d.onEvent("halt", reason);
     this.#d.alert(`HARD HALT: ${reason}`);
     this.#haltCleanupPending = true;
+    // At most one placement can be on the wire, and none starts once halted.
+    const placing = this.#placing;
     this.#haltCleanup = (async () => {
       // Preservation is best-effort bookkeeping; cancel-all is the safety
       // action. `addPendingPair` throws by design on a non-equivalent existing
@@ -487,34 +576,11 @@ export class Engine {
           `durably preserved ${preserved} protective SELL obligation(s) before cancel-all; no order was placed`,
         );
       }
-      // The halt's own cause (usually a network outage) also breaks the first
-      // cancel-all — keep retrying so orders don't rest unmanaged for hours.
-      const delays = [0, ...this.#haltCancelRetryDelaysMs];
-      for (let attempt = 1; attempt <= delays.length; attempt++) {
-        if (delays[attempt - 1]! > 0) await this.#sleep(delays[attempt - 1]!);
-        try {
-          const n = await this.#d.gateway.cancelAllOpen(this.#d.config.symbol);
-          this.#d.onEvent(
-            "halt",
-            `cancel-all issued (${n} orders)${attempt > 1 ? ` on attempt ${attempt}` : ""}`,
-          );
-          if (attempt > 1)
-            this.#d.alert(
-              `Halt cleanup recovered: cancel-all succeeded on attempt ${attempt} (${n} orders).`,
-            );
-          return;
-        } catch (e) {
-          const last = attempt === delays.length;
-          this.#d.onEvent(
-            "halt",
-            `cancel-all attempt ${attempt}/${delays.length} FAILED: ${(e as Error).message}` +
-              (last ? " — flatten manually (npm run flatten)" : " — retrying"),
-          );
-          if (last)
-            this.#d.alert(
-              `cancel-all FAILED after halt (${delays.length} attempts) — run npm run flatten. ${(e as Error).message}`,
-            );
-        }
+      await this.#cancelAllWithRetries();
+      if (placing) {
+        // That order may have landed after the cancel-all above.
+        await placing;
+        await this.#cancelAllWithRetries();
       }
     })().finally(() => {
       this.#haltCleanupPending = false;
@@ -522,57 +588,44 @@ export class Engine {
     return this.#haltCleanup;
   }
 
-  /** Transfer ownership representation before a symbol-wide cancellation can
-   * erase it. replacementClientOrderId prevents double-counting while the old
-   * SELL still rests; reconcile makes the obligation active once cancellation
-   * is exchange-confirmed. */
-  #preserveProtectiveSellObligations(): number {
-    let preserved = 0;
-    this.#d.store.transaction(() => {
-      for (const sell of this.#d.store.openProtectiveSells(this.#d.config.symbol)) {
-        if (
-          this.#d.store
-            .pendingPairs(sell.symbol)
-            .some(
-              (pending) =>
-                pending.sourceClientOrderId === sell.clientOrderId ||
-                pending.replacementClientOrderId === sell.clientOrderId,
-            )
-        ) {
-          continue;
-        }
-        const sourceBuy = sell.pairClientOrderId ? this.#d.store.getOrder(sell.pairClientOrderId) : undefined;
-        if (!sourceBuy || sourceBuy.side !== "BUY" || !(Number(sourceBuy.executedQty) > 0)) {
-          this.#d.onEvent(
-            "halt",
-            `${sell.clientOrderId}: protective SELL has no durable source BUY identity; ` +
-              "inventory will be surfaced as unrepresented and reconcile must refuse unsafe repair",
+  /** The halt's own cause (usually a network outage) also breaks the first
+   *  cancel-all — keep retrying so orders don't rest unmanaged for hours. */
+  async #cancelAllWithRetries(): Promise<void> {
+    const delays = [0, ...this.#haltCancelRetryDelaysMs];
+    for (let attempt = 1; attempt <= delays.length; attempt++) {
+      if (delays[attempt - 1]! > 0) await this.#sleep(delays[attempt - 1]!);
+      try {
+        const n = await this.#d.gateway.cancelAllOpen(this.#d.config.symbol);
+        this.#d.onEvent(
+          "halt",
+          `cancel-all issued (${n} orders)${attempt > 1 ? ` on attempt ${attempt}` : ""}`,
+        );
+        if (attempt > 1)
+          this.#d.alert(`Halt cleanup recovered: cancel-all succeeded on attempt ${attempt} (${n} orders).`);
+        return;
+      } catch (e) {
+        const last = attempt === delays.length;
+        this.#d.onEvent(
+          "halt",
+          `cancel-all attempt ${attempt}/${delays.length} FAILED: ${(e as Error).message}` +
+            (last ? " — flatten manually (npm run flatten)" : " — retrying"),
+        );
+        if (last)
+          this.#d.alert(
+            `cancel-all FAILED after halt (${delays.length} attempts) — run npm run flatten. ${(e as Error).message}`,
           );
-          continue;
-        }
-        const remainder = subtractBaseQuantities(sell.origQty, sell.executedQty);
-        const sellable = floorToStep(remainder, this.#d.filters.stepSize);
-        const dust = subtractBaseQuantities(remainder, sellable);
-        if (!(Number(remainder) > 0)) continue;
-        const acquired = Math.max(0, Number(sourceBuy.executedQty) - sourceBuy.feeBase);
-        const cost = Number(sourceBuy.cummulativeQuoteQty) + sourceBuy.feeQuote;
-        this.#d.store.addPendingPair({
-          sourceClientOrderId: sell.clientOrderId,
-          originClientOrderId: sourceBuy.clientOrderId,
-          symbol: sell.symbol,
-          side: "SELL",
-          level: sell.level,
-          generation: sell.generation,
-          qty: Number(sellable) >= Number(this.#d.filters.minQty) ? sellable : "0",
-          dustQty: Number(sellable) >= Number(this.#d.filters.minQty) ? dust : remainder,
-          replacementClientOrderId: sell.clientOrderId,
-          costBasisQuote: acquired > 0 ? (cost * Number(remainder)) / acquired : 0,
-          createdAt: this.#d.nowFn(),
-        });
-        preserved++;
       }
-    });
-    return preserved;
+    }
+  }
+
+  #preserveProtectiveSellObligations(): number {
+    return preserveProtectiveSells(
+      this.#d.store,
+      this.#d.config.symbol,
+      this.#d.filters,
+      (message) => this.#d.onEvent("halt", message),
+      this.#d.nowFn(),
+    );
   }
 
   // ---- user-data stream health (finding #3) --------------------------------
@@ -1132,11 +1185,11 @@ export class Engine {
         .find((p) => p.originClientOrderId === row.clientOrderId);
       if (existingPending) {
         if (Number(existingPending.qty) <= 0) return;
-        const originLevel = this.#levelForFilledOrder(row);
-        if (originLevel === null) return;
+        const level = this.#pairingLevel(row, existingPending, 1);
+        if (level === null) return;
         await this.#placePaired(
           existingPending.side,
-          originLevel + 1,
+          level,
           existingPending.qty,
           row.clientOrderId,
           existingPending.costBasisQuote,
@@ -1148,11 +1201,21 @@ export class Engine {
       // recorded level indexes a grid that no longer exists (processMissedFills
       // replays exactly these). Translate through the price it actually filled
       // at rather than pairing against an unrelated level of the new grid.
-      const originLevel = this.#levelForFilledOrder(row);
-      if (originLevel === null) {
+      const sellLevel = this.#pairingLevel(
+        row,
+        {
+          qty: String(Number(row.executedQty) - row.feeBase),
+          dustQty: "0",
+          costBasisQuote: Number(row.cummulativeQuoteQty) + row.feeQuote,
+          level: row.level + 1,
+          generation: row.generation,
+        },
+        1,
+      );
+      if (sellLevel === null) {
         this.#d.onEvent(
           "warn",
-          `${row.clientOrderId}: filled at ${row.price}, which is outside the current grid — ` +
+          `${row.clientOrderId}: filled at ${row.price}, and no level of the current grid covers its cost — ` +
             `holding ${row.executedQty} as PENDING_PAIR rather than selling it at an unrelated level`,
         );
         // Decompose exactly as every other obligation does. Storing the raw
@@ -1180,7 +1243,6 @@ export class Engine {
         });
         return;
       }
-      const sellLevel = originLevel + 1;
       const sellable = sellableBuyObligation(
         row.executedQty,
         row.feeBase,
@@ -1212,11 +1274,12 @@ export class Engine {
     const durableRemainder = this.#d.store
       .pendingPairs(this.#d.config.symbol)
       .find((p) => p.sourceClientOrderId === row.clientOrderId);
+    const remainderLevel = durableRemainder ? this.#pairingLevel(row, durableRemainder, 0) : null;
     if (
       this.#d.store.cycleExistsForSell(row.clientOrderId) &&
       !this.#newSellConsequences.delete(row.clientOrderId)
     ) {
-      if (durableRemainder && Number(durableRemainder.qty) > 0 && this.#levelForFilledOrder(row) !== null) {
+      if (durableRemainder && Number(durableRemainder.qty) > 0 && remainderLevel !== null) {
         this.#d.onEvent(
           "fill",
           `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
@@ -1224,7 +1287,7 @@ export class Engine {
         );
         await this.#placePaired(
           durableRemainder.side,
-          this.#levelForFilledOrder(row)!,
+          remainderLevel,
           durableRemainder.qty,
           durableRemainder.originClientOrderId,
           durableRemainder.costBasisQuote,
@@ -1287,14 +1350,14 @@ export class Engine {
             `durably tracked for manual resolution`,
         );
       }
-      if (durableRemainder && this.#levelForFilledOrder(row) === null) {
+      if (durableRemainder && remainderLevel === null) {
         this.#d.onEvent(
           "warn",
           `${row.clientOrderId}: unsold remainder ${addBaseQuantities(durableRemainder.qty, durableRemainder.dustQty)} ` +
-            `rested at ${row.price}, outside the current grid — held as PENDING_PAIR`,
+            `rested at ${row.price}, and no level of the current grid covers its cost — held as PENDING_PAIR`,
         );
       }
-      if (durableRemainder && Number(durableRemainder.qty) > 0 && this.#levelForFilledOrder(row) !== null) {
+      if (durableRemainder && Number(durableRemainder.qty) > 0 && remainderLevel !== null) {
         this.#d.onEvent(
           "fill",
           `${row.clientOrderId}: partial fill sold ${row.executedQty} of ${row.origQty} — ` +
@@ -1302,7 +1365,7 @@ export class Engine {
         );
         await this.#placePaired(
           durableRemainder.side,
-          this.#levelForFilledOrder(row)!,
+          remainderLevel,
           durableRemainder.qty,
           durableRemainder.originClientOrderId,
           durableRemainder.costBasisQuote,
@@ -1456,26 +1519,39 @@ export class Engine {
       if (pendingId !== undefined) this.#d.store.setPendingPairReplacement(pendingId, clientOrderId);
     });
     try {
-      // Quarantine may have latched while this work was preparing its durable
+      // A halt or quarantine may have latched while this work was preparing its durable
       // write-ahead row. The REST boundary is the final admission check.
-      if (this.#quarantined || (side === "BUY" && this.#userStreamGapEpoch !== null)) {
+      if (this.#halted || this.#quarantined || (side === "BUY" && this.#userStreamGapEpoch !== null)) {
         this.#d.store.closeOrder(clientOrderId, "REJECTED", this.#d.nowFn());
         if (pendingId !== undefined) this.#d.store.clearPendingPairReplacement(pendingId);
         return "halted";
       }
-      const res = await this.#d.gateway.placeLimitMaker({
+      const call = this.#d.gateway.placeLimitMaker({
         symbol: this.#d.config.symbol,
         side,
         price,
         qty,
         clientOrderId,
       });
+      this.#placing = call.catch(() => {});
+      let res: { orderId: number };
+      try {
+        res = await call;
+      } finally {
+        this.#placing = null;
+      }
       if (pairOf) {
         this.#d.store.ackOrderAndLinkPair(clientOrderId, res.orderId, pairOf, this.#d.nowFn());
       } else {
         this.#d.store.ackOrder(clientOrderId, res.orderId, this.#d.nowFn());
       }
       this.#d.onEvent("order", `${side} ${qty} @ ${price} (L${level}) placed as ${clientOrderId}`);
+      if (this.#halted && side === "SELL") {
+        // Halted mid-call: the cleanup is about to cancel this SELL, so its
+        // obligation takes the preserved form now. The caller's settle is a no-op.
+        if (pendingId !== undefined) this.#d.store.settlePendingPair(pendingId);
+        this.#preserveProtectiveSellObligations();
+      }
       return "placed";
     } catch (e) {
       if (e instanceof WouldMatchRejection) {
@@ -1604,8 +1680,10 @@ export class Engine {
     if (!(bid > 0)) return;
     this.#recordGenerationStart();
 
-    for (let level = this.levels.length - 1; level >= 0; level--) {
-      if (this.#userStreamGapEpoch !== null || this.#quarantined) return;
+    // Never the top level: it has no level above to sell at, so its lot would be
+    // sold at the price it was bought at and lose both fees.
+    for (let level = this.levels.length - 2; level >= 0; level--) {
+      if (this.#halted || this.#userStreamGapEpoch !== null || this.#quarantined) return;
       const price = Number(this.levels[level]);
       if (price >= bid) continue;
       if (this.#levelOccupied(level) || this.#levelOccupied(level + 1, "SELL")) continue;
@@ -1667,11 +1745,11 @@ export class Engine {
         continue;
       }
       if (Number(pending.qty) <= 0) continue;
-      const originLevel = origin ? this.#levelForFilledOrder(origin) : null;
-      const intendedLevel = originLevel === null ? pending.level : originLevel + 1;
-      const level = this.#placeableAsMaker(pending.side, intendedLevel)
-        ? intendedLevel
-        : this.#nearestPlaceableLevel(pending.side, intendedLevel);
+      const intendedLevel = this.#pairingLevel(origin, pending, 1);
+      const level =
+        intendedLevel === null || this.#placeableAsMaker(pending.side, intendedLevel)
+          ? intendedLevel
+          : this.#nearestPlaceableLevel(pending.side, intendedLevel);
       if (level !== null && validateOrder(this.#d.filters, this.levels[level]!, pending.qty).length === 0) {
         const now = this.#d.nowFn();
         const notBefore = this.#pairRetryAt.get(pending.sourceClientOrderId);
@@ -1696,7 +1774,9 @@ export class Engine {
       if (!pending.alerted && this.#d.nowFn() - pending.createdAt > PENDING_PAIR_ALERT_MS) {
         this.#d.store.markPendingPairAlerted(pending.id);
         this.#d.alert(
-          `Pairing for ${pending.originClientOrderId} still unplaced after 5 min (${pending.side} ${pending.qty} intended L${pending.level})`,
+          intendedLevel === null
+            ? `Holding ${pending.qty} bought by ${pending.originClientOrderId}: no level of this range covers its cost, so it is not offered for sale`
+            : `Pairing for ${pending.originClientOrderId} still unplaced after 5 min (${pending.side} ${pending.qty} intended L${intendedLevel})`,
         );
       }
     }
@@ -1787,6 +1867,27 @@ export class Engine {
       }
     }
     return bestDistance <= half ? best : null;
+  }
+
+  /**
+   * The level a SELL for this lot belongs at, or null to hold it. On the grid
+   * that bought it, its own level plus `offset`. A lot from an older grid has no
+   * level here: translate through its price, but never below the first level
+   * that covers its unit cost plus the sell fee (Amendment 2026-12-23).
+   */
+  #pairingLevel(
+    order: OrderRow | undefined,
+    lot: Pick<PendingPairRow, "qty" | "dustQty" | "costBasisQuote" | "level" | "generation">,
+    offset: 0 | 1,
+  ): number | null {
+    if ((order ?? lot).generation === this.#d.generation) return order ? order.level + offset : lot.level;
+    const unitCost = lot.costBasisQuote / (Number(lot.qty) + Number(lot.dustQty));
+    const floor = this.levels.findIndex((p) => Number(p) * (1 - this.#d.config.feePctPerSide) >= unitCost);
+    if (floor < 0) return null;
+    const translated = order ? this.#levelForFilledOrder(order) : null;
+    return translated === null
+      ? floor
+      : Math.min(Math.max(translated + offset, floor), this.levels.length - 1);
   }
 
   /** Half the gap between adjacent levels; 0 when there is no grid to measure. */

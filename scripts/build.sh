@@ -4,7 +4,7 @@
 #   scripts/build.sh            # all services
 #   scripts/build.sh canary     # one service
 #
-# Use this instead of a bare `docker compose build`. All three services publish
+# Use this instead of a bare `docker compose build`. All services publish
 # to the single tag `sisyphus:local`, so a bare build with SISYPHUS_BUILD_SHA
 # unset stamps "unknown" and overwrites the shared tag — which silently
 # de-stamps the LIVE image too, and recenter.sh will then refuse to touch live.

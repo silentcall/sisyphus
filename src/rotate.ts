@@ -108,6 +108,15 @@ function clearRotation(store: GridStore): void {
 /** Stops the machine WITHOUT clearing state — resolve, then rerun to resume. */
 export class RotationStop extends Error {}
 
+/** Refused before anything is cancelled: reconcile will not invent an owner for
+ *  an imported SELL's coin, so the machine would stop with it unprotected. */
+export function importedSellRefusal(ids: readonly string[]): string {
+  return (
+    `imported sell order(s) still open: ${ids.join(", ")} — ` +
+    "their coin has no recorded BUY, so it could not be re-placed; wait for them to fill"
+  );
+}
+
 /** disposeInventory sold SOME but not all of the target quantity — carries
  *  the true remainder so the caller can persist it instead of resubmitting
  *  the original (already-partially-sold) amount on the next attempt. */
@@ -466,9 +475,13 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     out("engine confirmed stopped");
   }
 
+  // Amendment 2026-12-23: a re-range keeps its coin, so no cap or disposal
+  // applies: each lot crosses as its PENDING_PAIR and the new session places it.
+  const keepsHeldCoin = plan.kind === "rerange" && !plan.disposeAuthorized;
+
   if (!done("FLATTENED")) {
     const inventory = deps.inventoryBeforeFlatten();
-    if (inventory.costQuote > deps.maxRotateInventoryQuote && !plan.disposeAuthorized) {
+    if (!keepsHeldCoin && inventory.costQuote > deps.maxRotateInventoryQuote && !plan.disposeAuthorized) {
       throw new RotationStop(
         `held inventory costs ${inventory.costQuote.toFixed(2)} quote ` +
           `(cap ${deps.maxRotateInventoryQuote}) — protective SELLs were left open; ` +
@@ -488,6 +501,10 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
           "rotation refused before cancel-all; import or remove them, then resume",
       );
     }
+    const imported = store
+      .sellsWithoutSourceBuy(plan.fromSymbol)
+      .filter((id) => exchangeOpen.some((o) => o.clientOrderId === id));
+    if (imported.length > 0) throw new RotationStop(importedSellRefusal(imported));
     // This refusal covers only the snapshot above. Binance has no atomic
     // "verify ownership then cancel all" operation, so an order placed after
     // openOrders returns but before cancelOpenOrders is not checked here.
@@ -512,14 +529,14 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     const missedSells = recordMissedSellCycles(store, sells, now(), deps.environment);
     if (missedSells.recorded > 0)
       out(`recorded ${missedSells.recorded} cycle(s) from sell fills that landed while the bot was down`);
-    if (missedSells.strandedQty > 0) {
+    if (missedSells.strandedQty > 0 && !keepsHeldCoin) {
       plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, missedSells.strandedQty) };
       out(
         `+${missedSells.strandedQty} base from a partially-filled sell canceled during flatten joins the disposal`,
       );
     }
     const missedBuys = report.missedFills.filter((m) => m.side === "BUY");
-    if (missedBuys.length > 0) {
+    if (missedBuys.length > 0 && !keepsHeldCoin) {
       const extra = missedBuys.reduce((s, m) => s + Number(m.executedQty), 0);
       plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, extra) };
       out(`buy fill(s) landed while the bot was down: +${extra} base joins the disposal`);
@@ -531,7 +548,10 @@ export async function executeRotation(deps: RotateDeps, newPlan?: RotationPlan):
     // rotation can carry an old pending pair into the new symbol"). Fold it
     // into disposal, same as a missed buy fill, and clear the rows.
     const stranded = store.pendingPairs(plan.fromSymbol);
-    if (stranded.length > 0) {
+    if (keepsHeldCoin) {
+      plan = { ...plan, disposeQty: "0" };
+      out(`${stranded.length} unsold lot(s) kept for the new range`);
+    } else if (stranded.length > 0) {
       const extra = stranded.reduce((s, p) => s + Number(p.qty), 0);
       let trackedDust = 0;
       plan = { ...plan, disposeQty: addBaseQuantities(plan.disposeQty, extra) };
@@ -907,6 +927,12 @@ async function main(): Promise<void> {
       return;
     }
 
+    const imported = store.sellsWithoutSourceBuy(config.symbol);
+    if (imported.length > 0) {
+      out(importedSellRefusal(imported));
+      process.exitCode = 1;
+      return;
+    }
     const inventoryQty = inventoryQtyFromOpenSells(store.openOrders());
     const unrealized = new RiskMonitor(config, store).unrealized(0); // cost basis only; mark needs no price here
     if (unrealized.costQuote > config.maxRotateInventoryQuote && !dispose) {
@@ -928,7 +954,7 @@ async function main(): Promise<void> {
         `re-range plan: ${config.symbol} stays; range ${config.lowerBound}-${config.upperBound} -> ${range.lowerBound}-${range.upperBound}`,
       );
       out(
-        `  step ${range.stepPctAtTop.toFixed(2)}% at top; inventory to dispose: ${inventoryQty} base ${dispose ? "(authorized, maker-only)" : "(none expected)"}`,
+        `  step ${range.stepPctAtTop.toFixed(2)}% at top; held inventory: ${inventoryQty} base ${dispose ? "(disposal authorized, maker-only)" : "(kept, not sold)"}`,
       );
     } else {
       const target = planFromScan(store.latestScanRows(), config, Date.now(), toOverride);
