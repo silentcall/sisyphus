@@ -9,6 +9,16 @@ import { pathToFileURL } from "node:url";
 
 import { TelegramAlerts } from "./alerts.js";
 import { BinanceApiError, BinanceRest, placementRefusal } from "./binanceRest.js";
+import {
+  countStart,
+  limitReached,
+  loadTotal,
+  pointNow,
+  saveTotal,
+  TOTAL_LIMIT,
+  withPoint,
+  type Prices,
+} from "./botTotal.js";
 import { loadCredentials } from "./config.js";
 import { CREDENTIAL_RESTRICTION_PATH } from "./credentials.js";
 import { floorToStep, parseSymbolFilters, type SymbolFilters } from "./exchangeFilters.js";
@@ -20,6 +30,7 @@ import {
   formatPrice,
   formatTrend,
   formatTrends,
+  isActive,
   isAsset,
   loadTrend,
   saveTrend,
@@ -90,6 +101,20 @@ async function balances(
     return { free: Number(b?.free ?? 0), all: Number(b?.free ?? 0) + Number(b?.locked ?? 0) };
   };
   return { coin: of(asset), usdt: of("USDT") };
+}
+
+async function priceNow(rest: TrendDeps["rest"], asset: string): Promise<number> {
+  const price = parseKlines(await rest.klines(symbolOf(asset), "1m", 1))[0]?.close;
+  if (!(price !== undefined && price > 0)) throw new Error(`no ${asset} price from Binance`);
+  return price;
+}
+
+/** What the sums over all bots need: BTC and every coin that a bot holds. */
+async function pricesOf(rest: TrendDeps["rest"], states: readonly TrendState[]): Promise<Prices> {
+  const held = states.filter((s) => isActive(s) && s.coin > 0).map((s) => s.asset);
+  const prices = new Map<string, number>();
+  for (const asset of new Set(["BTC", ...held])) prices.set(asset, await priceNow(rest, asset));
+  return prices;
 }
 
 async function openStop(rest: TrendDeps["rest"], asset: string): Promise<string | null> {
@@ -436,8 +461,7 @@ export async function checkStart(
     const kept = reserved > 0 ? `, and your other coins may still spend ${usd(reserved)} of it` : "";
     throw new Error(`only ${usd(free)} USDT is free in Spot${kept}`);
   }
-  const price = parseKlines(await rest.klines(symbolOf(asset), "1m", 1))[0]?.close;
-  if (!(price !== undefined && price > 0)) throw new Error(`no ${asset} price from Binance`);
+  const price = await priceNow(rest, asset);
   // Binance checks these like real orders, but does not place them.
   for (const params of [
     { side: "BUY", type: "MARKET", quoteOrderQty: floorToStep(money, "0.01") },
@@ -564,7 +588,11 @@ async function report(
 
 /** Its turn is taken. All of them stop before the first one is sold, and the messages come last: neither
  *  a failing sale nor a slow Telegram holds up the next coin. */
-async function sell(assets: readonly string[], d: CommandDeps): Promise<Map<string, string | null>> {
+async function sell(
+  assets: readonly string[],
+  d: CommandDeps,
+  why = "you ran sell-all",
+): Promise<Map<string, string | null>> {
   const sales = assets.map((asset) => {
     const sale = {
       asset,
@@ -575,7 +603,7 @@ async function sell(assets: readonly string[], d: CommandDeps): Promise<Map<stri
     };
     try {
       Object.assign(sale, open(asset, d));
-      sale.trend!.stop("you ran sell-all");
+      sale.trend!.stop(why);
       sale.stopped = true;
     } catch (e) {
       sale.problem = (e as Error).message;
@@ -586,7 +614,7 @@ async function sell(assets: readonly string[], d: CommandDeps): Promise<Map<stri
     if (!sale.stopped) continue;
     try {
       await sale.trend!.sellAll();
-      sale.said.push("Everything it bought is sold, and it has stopped.");
+      sale.said.push(`Everything it bought is sold, and it has stopped: ${why}.`);
     } catch (e) {
       sale.problem = `${(e as Error).message}\nIt has stopped and buys no more, but may still hold ${sale.asset}. The next check tries again to sell it.`;
     }
@@ -611,6 +639,31 @@ export async function sellEverything(d: CommandDeps): Promise<Map<string, string
   }
 }
 
+/** After the coins are checked: counts what all bots earned together, and at the shared loss limit sells
+ *  everything and stops. Returns what went wrong, or null; throws when nothing could be counted. */
+export async function checkTotal(d: CommandDeps): Promise<string | null> {
+  const lock = await takeTurn("run", () => acquireDatabaseLock(ACCOUNT_LOCK), d.sleep, d.tell);
+  try {
+    await d.gotTurn();
+    const states = trendAssets().map((a) => loadTrend(a)!);
+    if (!states.some(isActive)) return null;
+    const now = Date.now();
+    const prices = await pricesOf(d.rest, states);
+    const t = loadTotal() ?? countStart(null, states, states, prices, now); // its file was lost
+    const point = pointNow(t, states, prices, now);
+    const reached = limitReached(t, point);
+    // Written down first: if this is cut off, the next check stops what still trades.
+    saveTotal({ ...withPoint(t, point), limitAt: reached ? (t.limitAt ?? now) : null });
+    const trading = states.filter((s) => s.stopped === null).map((s) => s.asset);
+    if (!reached || trading.length === 0) return null;
+    const why = `all bots together reached their loss limit of -${TOTAL_LIMIT * 100}%`;
+    const problems = [...(await sell(trading, d, why)).values()].filter((p) => p !== null);
+    return problems.length === 0 ? null : problems.join("\n");
+  } finally {
+    lock.release();
+  }
+}
+
 /** One command for one coin, from the terminal or the control page. Returns what went wrong, or null;
  *  throws when nothing was done at all. */
 export async function runCommand(
@@ -623,20 +676,24 @@ export async function runCommand(
   try {
     await d.gotTurn();
     if (command === "start") {
-      const others = activeAssets()
-        .filter((a) => a !== asset)
-        .map((a) => loadTrend(a)!);
+      const before = trendAssets().map((a) => loadTrend(a)!);
+      const kept = before.filter((s) => s.asset !== asset);
+      const others = kept.filter(isActive);
       if (others.length >= MAX_COINS) {
         throw new Error(
           `it already trades ${others.map((o) => o.asset).join(", ")}, and ${MAX_COINS} coins is the most. Stop one first`,
         );
       }
       const reserved = others.reduce((n, o) => n + (o.stopped === null ? o.cash : 0), 0);
-      const state = await checkStart(d.rest, asset, loadTrend(asset), amount, reserved, Date.now());
+      const old = before.find((s) => s.asset === asset) ?? null;
+      const state = await checkStart(d.rest, asset, old, amount, reserved, Date.now());
+      const prices = await pricesOf(d.rest, before);
+      const total = countStart(loadTotal(), before, [...kept, state], prices, Date.now());
       const ready = `all checks passed. From the next hourly check it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
       if (!(await d.send(ready, asset))) {
         throw new Error("the Telegram message did not arrive, so it was not started");
       }
+      saveTotal(total); // first: if it fails, nothing was started
       saveTrend(state);
       return null;
     }
@@ -729,6 +786,10 @@ async function main(args: readonly string[]): Promise<void> {
       console.error(`${asset}: ${(e as Error).message}`);
       failed();
     }
+  }
+  if (command === "run" && coin === undefined) {
+    await new Promise((r) => setTimeout(r, GIVE_WAY_MS));
+    if ((await checkTotal(deps())) !== null) failed();
   }
 }
 

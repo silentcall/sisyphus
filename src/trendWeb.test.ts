@@ -9,6 +9,7 @@ import { runInNewContext } from "node:vm";
 
 import { BinanceRest } from "./binanceRest.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
+import { saveTotal, type Total } from "./botTotal.js";
 import { GridStore } from "./state.js";
 import { loadTracks } from "./tracks.js";
 import { loadTrend as load, saveTrend, trendAssets, trendFile, type TrendState } from "./trendState.js";
@@ -125,6 +126,7 @@ const job = (d: Desk, asset = "BTC") => find(d, "jobs", asset);
 const reset = (s?: TrendState): void => {
   for (const asset of trendAssets()) rmSync(trendFile(asset));
   rmSync("tracks.json", { force: true });
+  rmSync("bots.json", { force: true });
   if (s) saveTrend(s);
 };
 
@@ -162,7 +164,7 @@ test("trend page: nothing is served or done without a session, or from another s
   );
   assert.equal(loadTrend()!.paused, undefined);
   const root = await fetch(p.base);
-  assert.match(await root.text(), /<title>Trend trader<\/title>/);
+  assert.match(await root.text(), /<title>Trading bots<\/title>/);
   assert.match(root.headers.get("content-security-policy")!, /script-src 'self'/);
 });
 
@@ -377,6 +379,59 @@ test("trend page: a damaged record is an alarm, never 'not started'", async () =
   assert.equal((s["traders"] as { unreadable: boolean }[])[0]!.unreadable, true);
   assert.equal((s["headline"] as { title: string }).title, "Check Binance yourself");
   reset();
+});
+
+test("trend page: the shared limit stops the bots, and without its count the check fails", async () => {
+  const count: Total = { since: 1, own: 150, btc: 0.001, past: -10, limitAt: null, log: [] };
+  const problem = (d: Desk) => (d.status().check as { last: { problem: string | null } }).last.problem;
+  // Waiting to buy with 100 of its 100 USDT; an earlier bot lost 10. BTC is at 100,000.
+  reset(idle);
+  saveTotal(count);
+  const { d, told, pings } = desk({ now: Date.UTC(2026, 11, 25, 12) });
+  d.d.rest.signed = async () => ({ balances: [{ asset: "USDT", free: "100", locked: "0" }] });
+  d.d.rest.exchangeInfo = async () => ({
+    symbols: [
+      {
+        symbol: "BTCUSDT",
+        status: "TRADING",
+        orderTypes: ["MARKET", "STOP_LOSS"],
+        quoteOrderQtyMarketAllowed: true,
+        filters: [
+          { filterType: "PRICE_FILTER", tickSize: "0.01", minPrice: "0.01", maxPrice: "1000000" },
+          { filterType: "LOT_SIZE", stepSize: "0.00001", minQty: "0.00001", maxQty: "9000" },
+          { filterType: "NOTIONAL", minNotional: "5" },
+        ],
+      },
+    ],
+  });
+  const check = async () => {
+    assert.equal(d.check(), true);
+    await until(() => !(d.status().check as { running: boolean }).running);
+  };
+  await check();
+  assert.equal(problem(d), null);
+  assert.equal(pings(), 1);
+  assert.ok(told.some((t) => t.includes("Together the bots lost 10 USDT since 1970-01-01")));
+  await d.refresh();
+  const total = d.status().total as Record<string, unknown>;
+  assert.deepEqual(
+    [total.earned, total.held, total.inBots, total.limit, total.limitAt],
+    [-10, -50, 100, 60, null],
+  );
+  assert.equal((total.points as unknown[]).length, 2, "the check and now");
+
+  saveTotal({ ...count, past: -60 });
+  await check();
+  assert.match(loadTrend()!.stopped!, /all bots together reached their loss limit of -40%/);
+  assert.ok(told.some((t) => t.includes("all bots together")));
+
+  reset(idle);
+  writeFileSync("bots.json", "{");
+  await check();
+  assert.match(problem(d)!, /bots\.json is damaged/);
+  assert.equal(pings(), 2, "no ping while the shared limit does not work");
+  assert.match((d.status().total as { error: string }).error, /is damaged/);
+  assert.equal(loadTrend()!.stopped, null);
 });
 
 test("trend page: the headline names the most urgent thing", () => {

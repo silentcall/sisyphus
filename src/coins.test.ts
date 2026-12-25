@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { analyse, coinFacts, followUp, parseAnalysis, ruleResult, score, type CoinFacts } from "./coins.js";
+import { analyse, coinFacts, followUp, parseAnalysis, rulePath, score, type CoinFacts } from "./coins.js";
 import type { Candle } from "./regime.js";
 import { GridStore } from "./state.js";
 
@@ -15,6 +15,7 @@ const candle = (i: number, close: number, low = close, open = close): Candle => 
   close,
 });
 const NET = (1 - 0.0015) ** 2; // a buy and a sale
+const ruleResult = (closed: readonly Candle[], days: number) => rulePath(closed, days).at(-1)! - 1;
 
 test("coins: the rule buys after two closes above, sells below, and pays its costs", () => {
   // 52 flat days, up for five days, then below the average.
@@ -56,6 +57,12 @@ test("coins: young coins and stablecoins are no choice; the open day never count
   const f = facts(499, 5)!;
   assert.equal(f.volume, 5e6);
   assert.ok(f.close <= 105 && f.fall > -0.06);
+  assert.equal(f.curve.length, 54, "the start and 53 weeks, today included");
+  assert.deepEqual(f.curve[0], { at: T0 + 135 * DAY, rule: 1, hold: 1 });
+  const last = f.curve.at(-1)!;
+  assert.equal(last.at, T0 + 500 * DAY);
+  assert.ok(Math.abs(last.hold - 1 - f.year) < 1e-12 && Math.abs(last.rule - 1 - f.rule) < 1e-12);
+  assert.ok(f.ruleFall <= 0 && f.ruleFall > -0.2);
   assert.throws(() => {
     const c = make(499, 5).slice(0, -5); // trading stopped days ago
     coinFacts(
@@ -99,6 +106,8 @@ const fact: CoinFacts = {
   year: 0.5,
   fall: -0.4,
   rule: 0.2,
+  ruleFall: -0.1,
+  curve: [],
 };
 
 test("coins: the AI gets the list's numbers only, within the cap, and the key never leaks", async () => {

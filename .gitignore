@@ -8,6 +8,7 @@ env/*.env
 gridbot.config.json
 lab.config.json
 tracks.json
+bots.json
 trend.json
 trend-*.json
 trend*.json.lock

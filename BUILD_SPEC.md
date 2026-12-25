@@ -737,7 +737,8 @@ deliberately short and closable.
 - **Martingale/DCA, permanently**: re-proposed and re-refused 2026-07-19 with
   the full risk-of-ruin argument on record. RERANGE (13.3) is this project's
   answer to "idle capital in a drawdown". Any future "DCA mode" proposal is
-  Section-2-locked regardless of framing.
+  Section-2-locked regardless of framing. (One exception, for the trend trader's
+  bots only: item 5 of Amendment 2026-12-25c.)
 
 ## 17.4 The go-live sequence itself (operations, not code)
 
@@ -2631,3 +2632,51 @@ a running check" of 2026-12-24c.
   coin only. An error outside the trader itself is a failed check and does not end the service.
 
 Build order: 94. One command at a time.
+
+## Amendment 2026-12-25c — Bots, one shared result, and room for a second strategy
+
+The operator asked for a platform with several strategies that they may publish later, and approved
+this order: the review's fixes (94), this amendment, then the dip buyer, then an automatic grid that
+runs only in an uptrend. The last two are built only after going back to the operator, and every
+step is reviewed before real money.
+
+**1. A bot is a coin, a strategy and its own money**
+
+The page shows each running coin of the trend trader as one bot. "Trend" is the only strategy for now.
+Records, orders and rules of a single bot are unchanged.
+
+**2. One result for all bots (`bots.json`)**
+
+- After each check: what all bots earned or lost since the count began, and what the same money
+  would have done in BTC, bought on the days it was put in. Every check is kept for 3 days, before
+  that the last one of each day.
+- Only the operator's own money counts as put in: the most that was in bots at once. Money that
+  bots earned and that starts again is not new money. A new start on a coin keeps its old result.
+- The daily message says the result in one sentence.
+
+**3. One loss limit for all bots: -40%**
+
+- When all bots together have lost 40% of the operator's own money, every bot sells and stops. The next
+  start begins a new count. The limit of -50% for one bot stays; a single bot now stops at -40%.
+- In tests on 1 to 3 coins since 2018 it was reached in 1 to 7 of 100 12-month periods. -35% was
+  reached in ordinary bad months and is too strict.
+- It is checked once an hour, so a sudden fall can end below it. The limit is written down before the
+  first sale: if the sale is cut off, the next check goes on. A damaged `bots.json` or an unreadable
+  record is a failed check and blocks a start; it never counts as "no loss".
+
+**4. The page**
+
+- Home: the result in one sentence, the chart against BTC, the shared limit, "Sell everything" and one
+  card for each bot. New bot: the coin list and AI view, what the strategy did on the chosen coin over the last 12
+  months next to just holding, and the start. By hand: the grid on Binance and the weekly total. History.
+- A failure or stop shows above every page.
+
+**5. The rule against buying more on the way down**
+
+17.3 refuses "Martingale/DCA, permanently". The operator approved one exception, only for the bots of
+this trader and never for Sisyphus's grid: the **dip buyer** may buy in equal parts while the price
+dips, up to a maximum set at the start, only while the coin is in an uptrend, and with a stop-loss.
+A buy that is bigger than the one before it stays refused, and so does buying without a maximum.
+
+Build order: 95. Bots, the shared result and limit, and the new page (items 1 to 4).
+Then: 96. Dip buyer. 97. Automatic grid in an uptrend.

@@ -1,5 +1,16 @@
 # Sisyphus control panel design
 
+## 2026-12-25 Trading bots (`trend.html`)
+
+The trader now runs several bots, so the page no longer has one state to open with.
+It opens with what they earned together, in a sentence, and what the same money in BTC
+would have done. A failure or stop is a filled band above every page; nothing else is
+filled except "Sell everything". Four pages under one row of pills: Home, New bot, By hand
+and History. One chart function draws every line chart: names at the line ends,
+pushed apart when they meet, lines that differ by dash as well as colour, the moment under
+the pointer or arrow keys in words below, and a table. Checked in headless Chromium
+at 1360 and 390 wide, light and dark.
+
 ## 2026-12-24 Trend trader page (`trend.html`)
 
 A second page for a second program, on the same tokens and components. The trend

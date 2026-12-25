@@ -793,17 +793,23 @@ market orders. The grid track stays in Binance's own bot, run by hand.
    tailscale serve status
    ```
 
-5. Open the address it shows, sign in, choose a coin and start it with 20 to 50 USDT.
+5. Open the address it shows, sign in, choose "New bot", then a coin, and start it with 20 to 50 USDT.
    This checks the key, your balance and both order types with Binance's order check,
    which places nothing. Trading begins at the next hourly check.
 
 The page stays up and does the hourly check and the daily message itself, so no cron
 lines are needed; remove any you had for `trend` or `gridSignal.js`. After a failed
 check it tries again in 5 minutes; if Binance blocks the server for too many requests, it
-waits until the block ends. On the page you can check now, pause or resume new
-buys, change the amount, sell everything, record the Binance grid and your weekly total,
-and read the history. Starting, resuming, selling everything and restarting the count of
-your results ask for the password again; 5 wrong ones lock that address out for 15 minutes.
+waits until the block ends.
+
+- **Home** shows what your bots earned together, next to the same money in BTC, and a card for each
+  bot: a coin, a strategy and its own money. You can check now, pause or resume new buys, change the
+  amount, and sell one bot or everything.
+- **New bot** shows the coins, and what the strategy did on the chosen one over the last 12 months
+  next to just holding it. "Trend" is the only strategy for now.
+- **By hand** records the grid you run on Binance and your weekly total. **History** lists it all.
+  Starting, resuming, selling everything and restarting the count of
+  your results ask for the password again; 5 wrong ones lock that address out for 15 minutes.
 
 **Choosing a coin.** Once a day the page lists the 10 most traded USDT coins, without
 stablecoins, wrapped coins, gold and coins with less than 14 months of prices. For each it shows today's
@@ -829,8 +835,9 @@ docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js sell
 `sell-all` is for every coin; add a name, such as `sell-all ETH`, for one.
 
 - It never spends more than you gave it, and never sells a coin it did not buy.
-- Each coin stops for good at -50% of its own money. With half of your money in it, that is
-  a quarter of the total. After any stop, only a new `start` lets it trade again.
+- Each coin stops for good at -50% of its own money. All of them sell and stop when together they
+  lose 40% of the money you put in, so a single bot stops at -40%. This is checked once an hour, so
+  a sudden fall can cost more. After any stop, only a new `start` lets it trade again.
 - After a stop-loss it waits 7 days, even if you run `start` again.
 - One command runs at a time, for all coins together. `sell-all` and the others first wait for a
   check that is still busy, up to an hour. Keep it open; Ctrl-C cancels it while it waits.

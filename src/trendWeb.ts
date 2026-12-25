@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 import { writeFileAtomic } from "./config.js";
 import { BinanceHaltError, type BinanceRest } from "./binanceRest.js";
+import { formatTotal, inBots, loadTotal, pointNow, TOTAL_LIMIT } from "./botTotal.js";
 import {
   analyse,
   followUp,
@@ -43,6 +44,7 @@ import {
   type Tracks,
 } from "./tracks.js";
 import {
+  checkTotal,
   connect,
   GIVE_WAY_MS,
   MAX_COINS,
@@ -402,11 +404,22 @@ export class Desk {
       if (problem !== null) problems.set(asset, problem);
       else if (this.#outcomes.get(asset)?.problem) this.#outcomes.delete(asset); // repaired
     }
+    // What belongs to no single coin. The first problem is the one that is shown.
+    const add = (problem: string): void => void (problems.has("") || problems.set("", problem));
     try {
-      if (!(await this.#dailyMessage()))
-        problems.set("", "the daily message was not sent, or its check failed");
+      await this.d.sleep(GIVE_WAY_MS);
+      if (this.#stopping) return;
+      const problem = await checkTotal(this.#commandDeps(this.d.sleep, () => {}));
+      if (problem !== null) add(problem);
     } catch (e) {
-      problems.set("", message(e));
+      const why = message(e);
+      if (why.includes("already held")) skipped = true;
+      else add(`the result of all bots, and their shared loss limit, could not be checked: ${why}`);
+    }
+    try {
+      if (!(await this.#dailyMessage())) add("the daily message was not sent, or its check failed");
+    } catch (e) {
+      add(message(e));
     }
     this.#lastCheck = { at: this.d.now(), problems };
     if (problems.size > 0) this.#retrySoon();
@@ -493,7 +506,12 @@ export class Desk {
       klines: () => this.d.rest.klines(SYMBOL, "1d", DAYS_NEEDED + 1),
       hourly: () => this.d.rest.klines(SYMBOL, "1h", 1000),
       tracks: loadTracks,
-      auto: () => formatTrends(now) ?? "has not been started yet",
+      auto: () => {
+        const total = read(() => formatTotal(loadTotal()));
+        const trends = formatTrends(now) ?? "has not been started yet";
+        if (total === null) return trends;
+        return `${trends}. ${total instanceof Error ? total.message : total}`;
+      },
       send: async (text, checked) => {
         const before = this.d.store.getMeta(DAILY_FAILED_META) ?? "";
         const kind = `${today} ${text.split(/[(\n]/)[0]}`; // the signal, or CHECK FAILED
@@ -656,8 +674,9 @@ export class Desk {
       };
     };
     const heads: TraderHead[] = [];
-    const traders = assets.map((asset) => {
-      const s = read(() => loadTrend(asset)!);
+    const states = assets.map((asset) => read(() => loadTrend(asset)!));
+    const traders = assets.map((asset, i) => {
+      const s = states[i]!;
       const { price, signal } = market(asset);
       const problem = this.#lastCheck?.problems.get(asset) ?? null;
       const selling = [...this.#jobs].some(
@@ -670,6 +689,8 @@ export class Desk {
         asset,
         headline: head,
         unreadable: false,
+        over: !isActive(s),
+        points: isActive(s) ? chartPoints(this.#markets.get(asset)?.candles ?? []) : [],
         startedAt: s.startedAt,
         money: s.money,
         cash: s.cash,
@@ -694,7 +715,9 @@ export class Desk {
       headline: overview(heads, problems?.get("") ?? null),
       market: { asset: view, ...market(view), points: chartPoints(this.#markets.get(view)?.candles ?? []) },
       traders,
+      total: this.#total(states, (asset) => market(asset).price, now),
       maxCoins: MAX_COINS,
+      maxLoss: TOTAL_LIMIT,
       check: {
         running: this.#checking,
         last: this.#lastCheck && { at: this.#lastCheck.at, problem: [...problems!.values()][0] ?? null },
@@ -709,9 +732,12 @@ export class Desk {
       })),
       // A failure stays while its coin is traded, because a check can still repair it. Others are old news.
       outcomes: [...this.#outcomes]
-        .filter(([asset, o]) => active.includes(asset) || now - o.at < HOUR_MS)
+        // What went wrong stays until it is repaired; what went well is news for a few minutes.
+        .filter(([asset, o]) =>
+          o.problem === null ? now - o.at < 5 * MINUTE_MS : active.includes(asset) || now - o.at < HOUR_MS,
+        )
         .map(([asset, o]) => ({ asset, ...o })),
-      coins: this.#coinStatus(),
+      coins: this.#coinStatus(view),
       grid: this.#grid(tracks, btc.signal, btc.price, now),
       results:
         tracks instanceof Error
@@ -725,12 +751,41 @@ export class Desk {
     };
   }
 
-  #coinStatus(): Record<string, unknown> {
+  /** All bots together; null before the first start. The numbers are null while a price or a record is missing. */
+  #total(
+    states: readonly (TrendState | Error)[],
+    price: (asset: string) => number | null,
+    now: number,
+  ): Record<string, unknown> | null {
+    const t = read(loadTotal);
+    if (t === null) return null;
+    if (t instanceof Error) return { error: t.message };
+    const bots = states.filter((s): s is TrendState => !(s instanceof Error));
+    const prices = new Map(["BTC", ...bots.map((s) => s.asset)].map((a) => [a, price(a) ?? 0]));
+    const point = read(() => {
+      if (bots.length < states.length) throw new Error("a record is damaged");
+      return pointNow(t, bots, prices, now);
+    });
+    const known = !(point instanceof Error);
+    return {
+      error: null,
+      since: t.since,
+      earned: known ? point.earned : null,
+      held: known ? point.held : null,
+      inBots: known ? inBots(bots, prices) : null,
+      limit: t.own * TOTAL_LIMIT,
+      limitAt: t.limitAt,
+      points: known ? [...t.log, point] : t.log,
+    };
+  }
+
+  #coinStatus(view: string): Record<string, unknown> {
     const list = this.#coins();
     const picks = this.#picks();
     return {
       day: list?.day ?? null,
-      list: list?.coins ?? [],
+      list: (list?.coins ?? []).map((c) => ({ ...c, curve: undefined })),
+      curve: list?.coins.find((c) => c.coin === view)?.curve ?? [],
       ai: list?.ai ?? null,
       aiProblem: list?.aiProblem ?? null,
       aiReady: this.d.analyse !== null,

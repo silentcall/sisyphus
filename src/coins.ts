@@ -36,16 +36,20 @@ export interface CoinFacts {
   volume: number;
   /** The usual size of a daily move, over 90 days. */
   move: number;
-  /** Over 12 months: the price, the deepest fall from a high, and the trader's rule after costs. */
+  /** Over 12 months: the price and the trader's rule after costs, each with its deepest fall from a high. */
   year: number;
   fall: number;
   rule: number;
+  ruleFall: number;
+  /** What 1 USDT became over those 12 months, once a week: with the rule, and just held. */
+  curve: { at: number; rule: number; hold: number }[];
 }
 
 const mean = (x: readonly number[]): number => x.reduce((a, b) => a + b, 0) / x.length;
 
-/** The trader's own rule on past closed days. Ratio of the money at the end to the start, minus 1. */
-export function ruleResult(closed: readonly Candle[], days = YEAR): number {
+/** The trader's own rule on past closed days: what 1 USDT was worth after each of them. */
+export function rulePath(closed: readonly Candle[], days = YEAR): number[] {
+  const path: number[] = [];
   let [cash, coin, stop, waitUntil] = [1, 0, 0, 0];
   const sell = (price: number): void => {
     cash = coin * price * (1 - COST);
@@ -65,8 +69,19 @@ export function ruleResult(closed: readonly Candle[], days = YEAR): number {
       cash = 0;
       stop = c.close * STOP_AT;
     }
+    path.push(cash + coin * c.close);
   }
-  return cash + coin * closed.at(-1)!.close - 1;
+  return path;
+}
+
+/** The deepest fall from an earlier high, as a negative ratio. */
+function deepestFall(values: readonly number[]): number {
+  let [high, fall] = [0, 0];
+  for (const v of values) {
+    high = Math.max(high, v);
+    fall = Math.min(fall, v / high - 1);
+  }
+  return fall;
 }
 
 /** Null for a coin that does not belong on the list. `volumes` are USDT per candle. */
@@ -83,11 +98,11 @@ export function coinFacts(
   const move = mean(recent.slice(1).map((c, i) => Math.abs(c.close / recent[i]!.close - 1)));
   if (!(move >= STABLE_MOVE)) return null;
   const s = gridSignal(closed, nowMs);
-  let [high, fall] = [0, 0];
-  for (const c of last) {
-    high = Math.max(high, c.close);
-    fall = Math.min(fall, c.close / high - 1);
-  }
+  const before = closed.at(-1 - YEAR)!;
+  const path = rulePath(closed);
+  const curve = last
+    .map((c, i) => ({ at: c.openTime + DAY_MS, rule: path[i]!, hold: c.close / before.close }))
+    .filter((_, i) => (YEAR - 1 - i) % 7 === 0);
   return {
     coin,
     day: s.day,
@@ -96,9 +111,11 @@ export function coinFacts(
     gap: s.close / s.average - 1,
     volume: mean(volumes.slice(0, closed.length).slice(-30)),
     move,
-    year: s.close / closed.at(-1 - YEAR)!.close - 1,
-    fall,
-    rule: ruleResult(closed),
+    year: s.close / before.close - 1,
+    fall: deepestFall(last.map((c) => c.close)),
+    rule: path.at(-1)! - 1,
+    ruleFall: deepestFall([1, ...path]),
+    curve: [{ at: before.openTime + DAY_MS, rule: 1, hold: 1 }, ...curve],
   };
 }
 

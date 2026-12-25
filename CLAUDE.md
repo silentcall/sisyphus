@@ -3,6 +3,9 @@
 - BUILD_SPEC.md is the authoritative spec. Implement it phase by phase
   (Section 10 build order). Never skip ahead without asking me.
 - The strategy in Section 2 is LOCKED. Never add martingale/double-down logic.
+  One exception, approved 2026-12-25 for the trend trader's bots only: a "dip buyer"
+  with equal-sized buys, a fixed maximum, only in an uptrend and with a stop-loss
+  (BUILD_SPEC.md Amendment 2026-12-25c). A buy is never bigger than the one before it.
 - useTestnet stays true. Never switch to live without me saying so.
 - Never read, print, or commit .env contents.
 - Only these runtime dependencies: better-sqlite3, ink, react, ws.
