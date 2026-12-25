@@ -832,8 +832,9 @@ docker compose run --rm --entrypoint node trend /opt/sisyphus/dist/trend.js sell
 - Each coin stops for good at -50% of its own money. With half of your money in it, that is
   a quarter of the total. After any stop, only a new `start` lets it trade again.
 - After a stop-loss it waits 7 days, even if you run `start` again.
-- `sell-all` first waits for an hourly run that is still busy, up to an hour. Keep it open;
-  Ctrl-C cancels it while it waits.
+- One command runs at a time, for all coins together. `sell-all` and the others first wait for a
+  check that is still busy, up to an hour. Keep it open; Ctrl-C cancels it while it waits.
+- `sell-all` stops every coin first and then sells them one after another.
   If it then fails but says "It has stopped", the next check sells the coin. Without
   those words nothing was stopped: run it again, or sell on Binance yourself.
 - Do not run Sisyphus live on the same account: its `flatten` cancels every BTCUSDT

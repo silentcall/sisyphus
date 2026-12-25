@@ -2613,3 +2613,21 @@ only, two limits of 2026-12-23b: choice of pair, and no AI next to the live bot.
 Automatic switching between coins, news, other exchanges, and more than one AI call a day.
 
 Build order: 93. Choice of coin (items 1 to 3).
+
+## Amendment 2026-12-25b — One command at a time
+
+The code review of 2026-12-25 found that coins trading side by side in one account can get in
+each other's way. This replaces the lock per coin of 2026-12-25 and "sell everything waits for
+a running check" of 2026-12-24c.
+
+- All commands, from the page and the terminal, share one lock for the whole account. So two
+  starts never count the same USDT or pass the limit of 3 coins together, and no coin is
+  bought or sold while another one waits for its stop-loss.
+- `start`, `pause`, `resume` and `sell-all` wait for their turn and can be cancelled until they have it. The
+  hourly check does not wait; it gives way between coins and comes back a minute later.
+- Selling everything is one command. When it has its turn it stops every coin, then sells them
+  one after another, then reports. It cancels a start, pause or resume that still waits.
+- A coin that is stopped and empty is no longer checked. A damaged record is reported for its own
+  coin only. An error outside the trader itself is a failed check and does not end the service.
+
+Build order: 94. One command at a time.

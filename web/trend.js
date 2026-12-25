@@ -218,21 +218,35 @@ const NAMES = { start: "Start trading", "sell-all": "Sell and stop", pause: "Pau
 
 function renderOutcomes(s) {
   const lines = [];
+  const name = (x) => (x.asset === "" ? "Sell everything" : `${x.asset}: ${NAMES[x.command]}`);
   for (const j of s.jobs) {
+    const yet = j.command === "sell-all" ? "NOTHING IS STOPPED OR SOLD YET." : "Nothing is changed yet.";
     const text = j.waiting
-      ? "Waiting for a running check to finish. NOTHING IS STOPPED OR SOLD YET. This can take some minutes; you may close the page."
-      : `${NAMES[j.command]}: working on it.`;
-    lines.push([`${j.asset}: ${text}`, false]);
+      ? `waiting for a running check to finish. ${yet} This can take some minutes; you may close the page.`
+      : "working on it.";
+    lines.push([`${name(j)}: ${text}`, false, j.waiting ? j.id : null]);
   }
   for (const o of s.outcomes) {
     if (o.problem === null && s.now - o.at >= 120_000) continue;
-    lines.push([`${o.asset}: ${NAMES[o.command]}: ${o.problem ?? "done."}`, o.problem !== null]);
+    lines.push([`${name(o)}: ${o.problem ?? "done."}`, o.problem !== null, null]);
   }
   const key = JSON.stringify(lines);
   if ($("outcomes").dataset.key === key) return; // the same words are not read out again
   $("outcomes").dataset.key = key;
   $("outcomes").replaceChildren(
-    ...lines.map(([text, bad]) => el("p", `notice${bad ? " notice-alarm" : ""}`, text)),
+    ...lines.map(([text, bad, job]) => {
+      const line = el("div", `notice outcome${bad ? " notice-alarm" : ""}`);
+      line.append(el("p", "", text));
+      if (job !== null) {
+        const stop = el("button", "button button-quiet", "Cancel");
+        stop.type = "button";
+        stop.addEventListener("click", async () => {
+          if (await act({ action: "cancel", args: [String(job)] }, $("offline"))) await refresh();
+        });
+        line.append(stop);
+      }
+      return line;
+    }),
   );
 }
 
@@ -263,7 +277,6 @@ function traderBlock(asset) {
     pause: button("Pause new buys", send("pause")),
     resume: button("Resume buying", () => askResume(asset)),
     change: button("Change the amount", () => choose(asset, true)),
-    cancel: button("Cancel the sale", send("cancel")),
     sell: button("", () => askSell(asset), "button button-alarm"),
   };
   box.append(title, detail, rows, actions);
@@ -275,7 +288,7 @@ const holds = (t) => t.unreadable || t.holding || t.pending;
 function renderTrader(t, s) {
   if (!blocks.has(t.asset)) blocks.set(t.asset, traderBlock(t.asset));
   const b = blocks.get(t.asset);
-  const job = s.jobs.find((j) => j.asset === t.asset);
+  const job = s.jobs.find((j) => j.asset === t.asset || j.asset === "");
   b.title.textContent = t.headline.title.includes(t.asset)
     ? t.headline.title
     : `${t.asset}: ${t.headline.title}`;
@@ -307,10 +320,10 @@ function renderTrader(t, s) {
   show(b.pause, active && !t.paused);
   show(b.resume, active && t.paused);
   show(b.change, active && !holds(t));
-  show(b.cancel, Boolean(job?.waiting));
   show(b.sell, !t.unreadable && (active || holds(t)));
   b.sell.textContent = holds(t) ? `Sell all ${t.asset} and stop` : `Stop trading ${t.asset}`;
-  for (const x of [b.pause, b.resume, b.change, b.sell]) x.disabled = Boolean(job);
+  for (const x of [b.pause, b.resume, b.change]) x.disabled = Boolean(job);
+  b.sell.disabled = job?.command === "sell-all";
   return b.box;
 }
 
@@ -423,8 +436,7 @@ function renderStart(s) {
         : null;
   $("start-hint").textContent =
     blocked ?? "Begin with 20 to 50 USDT for each coin. Add more only after one full buy and sell.";
-  $("start-go").disabled =
-    blocked !== null || s.jobs.some((j) => j.command === "start" || j.asset === chosen);
+  $("start-go").disabled = blocked !== null || s.jobs.some((j) => j.asset === chosen || j.asset === "");
 }
 
 /** Chooses a coin for the picker and the chart; `write` goes on to the amount. */

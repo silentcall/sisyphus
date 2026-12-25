@@ -50,6 +50,17 @@
   margin-top: 0.6rem;
 }
 
+.outcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.outcome p {
+  margin: 0;
+}
+
 .chart-head {
   display: flex;
   align-items: center;

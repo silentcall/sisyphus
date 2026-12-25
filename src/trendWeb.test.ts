@@ -117,7 +117,7 @@ const until = async (ok: () => boolean): Promise<void> => {
     await new Promise((r) => setTimeout(r, 5));
   }
 };
-type Row = { asset: string; waiting: boolean; problem: string | null };
+type Row = { id: number; asset: string; command: string; waiting: boolean; problem: string | null };
 const find = (d: Desk, what: string, asset: string) =>
   (d.status()[what] as Row[]).find((r) => r.asset === asset) ?? null;
 const outcome = (d: Desk, asset = "BTC") => find(d, "outcomes", asset);
@@ -186,13 +186,14 @@ test("trend page: a sale waits for a busy check, can be cancelled, and otherwise
   let lock = acquireDatabaseLock(TREND_FILE);
   assert.equal((await p.act({ action: "sell-all", coin: "BTC", password: PASSWORD })).status, 202);
   await until(() => job(t.d)?.waiting === true);
-  assert.equal((await p.act({ action: "pause", coin: "BTC" })).status, 409, "one command at a time");
-  assert.equal((await p.act({ action: "cancel", coin: "BTC" })).status, 202);
+  assert.equal((await p.act({ action: "sell-all", coin: "BTC", password: PASSWORD })).status, 409, "once");
+  const { id } = job(t.d)!;
+  assert.equal((await p.act({ action: "cancel", args: [String(id)] })).status, 202);
   await until(() => job(t.d) === null);
   lock.release();
   assert.match(outcome(t.d)!.problem!, /NOTHING WAS STOPPED OR SOLD/);
   assert.equal(loadTrend()!.stopped, null);
-  assert.equal((await p.act({ action: "cancel", coin: "BTC" })).status, 409);
+  assert.equal((await p.act({ action: "cancel", args: [String(id)] })).status, 409);
 
   lock = acquireDatabaseLock(TREND_FILE);
   await p.act({ action: "sell-all", coin: "BTC", password: PASSWORD });
@@ -458,28 +459,72 @@ test("trend page: the opening line with several coins", () => {
   );
 });
 
-test("trend page: coins are checked, sold and reported apart from each other", async () => {
+test("trend page: coins are checked and reported apart; selling everything leaves none out", async () => {
   reset(holding);
   saveTrend({ ...holding, asset: "ETH" });
   saveTrend({ ...idle, asset: "SOL" });
   const t = desk({ now: Date.UTC(2026, 11, 24, 3, 20) });
   const p = await page(t);
-  const busy = acquireDatabaseLock(trendFile("BTC"));
   t.d.tick();
   await until(() => !(t.d.status()["check"] as { running: boolean }).running);
   const problems = t.told.filter((m) => m.includes("PROBLEM"));
-  assert.deepEqual(problems.map((m) => m.split(":")[0]).sort(), ["Trend trader ETH", "Trend trader SOL"]);
-  // A sale of ETH does not wait for BTC, and BTC's sale can still be cancelled.
+  assert.deepEqual(problems.map((m) => m.split(":")[0]).sort(), [
+    "Trend trader BTC",
+    "Trend trader ETH",
+    "Trend trader SOL",
+  ]);
+
+  // Something else has its turn, and a pause and a start are waiting for theirs.
+  const busy = acquireDatabaseLock(TREND_FILE);
+  assert.equal((await p.act({ action: "pause", coin: "ETH" })).status, 202);
+  const start = { action: "start", coin: "BTC", args: ["50"], password: PASSWORD };
+  assert.equal((await p.act(start)).status, 202);
+  await until(() => job(t.d)?.waiting === true && job(t.d, "ETH")?.waiting === true);
   assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 202);
-  await until(() => job(t.d, "ETH") === null && job(t.d, "SOL") === null);
-  assert.equal(loadTrend("ETH")!.stopped, "you ran sell-all");
-  assert.equal(loadTrend("SOL")!.stopped, "you ran sell-all");
-  assert.equal((await p.act({ action: "cancel", coin: "BTC" })).status, 202);
-  await until(() => job(t.d) === null);
+  assert.equal((await p.act({ action: "sell-all", password: PASSWORD })).status, 409, "already on its way");
+  assert.equal(job(t.d, "")!.command, "sell-all");
+  await until(() => job(t.d) === null && job(t.d, "ETH") === null);
+  assert.equal(t.store.eventsPage({ limit: 1 })[0]!.message.includes("you chose to sell instead"), true);
   busy.release();
-  assert.equal(loadTrend()!.stopped, null);
+  await until(() => job(t.d, "") === null);
+  for (const asset of ["BTC", "ETH", "SOL"]) {
+    assert.equal(loadTrend(asset)!.stopped, "you ran sell-all", asset);
+    assert.match(outcome(t.d, asset)!.problem!, /The next check tries again to sell it/, asset);
+  }
   assert.equal((await p.act({ action: "pause", coin: "DOGE" })).status, 400, "never started");
   assert.equal((await p.act({ action: "pause", coin: "../x" })).status, 400);
+  reset();
+});
+
+test("trend page: a sold coin that Binance removed fails no check, and old failures leave the page", async () => {
+  reset({ ...idle, asset: "SOL", stopped: "you ran sell-all", cash: 90 });
+  const t = desk({ now: Date.UTC(2026, 11, 24, 3, 20) });
+  t.d.tick();
+  await until(() => !(t.d.status()["check"] as { running: boolean }).running);
+  const { last } = t.d.status()["check"] as { last: { problem: string | null } };
+  assert.equal(last.problem, null);
+  assert.equal(t.pings(), 1);
+  t.d.command("start", "BTC", 50);
+  await until(() => job(t.d) === null);
+  assert.match(outcome(t.d)!.problem!, /Binance is down/);
+  t.x.now += 61 * 60_000;
+  assert.equal(outcome(t.d), null);
+  reset();
+});
+
+test("trend page: a failing database or folder is a failed check, never the end of the service", async () => {
+  reset();
+  const t = desk({ now: Date.UTC(2026, 11, 24, 3, 20) });
+  const getMeta = t.store.getMeta.bind(t.store);
+  t.store.getMeta = () => {
+    throw new Error("disk I/O error");
+  };
+  t.d.tick();
+  await new Promise((r) => setTimeout(r, 50));
+  t.store.getMeta = getMeta;
+  const { last } = t.d.status()["check"] as { last: { problem: string } };
+  assert.match(last.problem, /disk I\/O error/);
+  assert.match(String((t.d.status()["coins"] as { problem: string }).problem), /disk I\/O error/);
   reset();
 });
 

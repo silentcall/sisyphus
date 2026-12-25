@@ -2,15 +2,23 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BinanceApiError, type RequestParams } from "./binanceRest.js";
 import { acquireDatabaseLock } from "./exclusiveLock.js";
-import { checkStart, runCommand, takeTurn, Trend } from "./trend.js";
-import { formatTrend, loadTrend, saveTrend, trendAssets, type TrendState } from "./trendState.js";
+import { checkStart, runCommand, sellEverything, takeTurn, Trend, type CommandDeps } from "./trend.js";
+import {
+  activeAssets,
+  formatTrend,
+  formatTrends,
+  loadTrend,
+  saveTrend,
+  trendAssets,
+  type TrendState,
+} from "./trendState.js";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 11, 24, 0, 5);
@@ -188,7 +196,11 @@ async function setup(money = 500, asset = "BTC") {
       x.now += hours * 3_600_000;
       await load().run();
     },
-    sellAll: () => load().sellAll(),
+    sellAll: () => {
+      const trend = load();
+      trend.stop("you ran sell-all");
+      return trend.sellAll();
+    },
   };
 }
 
@@ -506,7 +518,7 @@ test("trend: start refuses an unsafe key, too little money or an open position",
   await assert.rejects(start(null, 100), /still open on Binance/, "even when its record was lost");
 });
 
-test("trend: sell-all waits for a busy hourly run; other commands and real errors do not", async () => {
+test("trend: commands wait for a busy hourly run; the run itself and real errors do not", async () => {
   const turn = async (command: string, busyFor: number, error = "database lock is already held for x") => {
     let tries = 0;
     const told: string[] = [];
@@ -532,12 +544,22 @@ test("trend: sell-all waits for a busy hourly run; other commands and real error
   assert.match(broken.got, /^NOTHING WAS STOPPED OR SOLD\. cannot start/);
   const run = await turn("run", Infinity);
   assert.equal(run.tries, 1);
-  assert.match(run.got, /^another trend command is running/);
+  assert.match(run.got, /^another command is running/);
+  const pause = await turn("pause", 3);
+  assert.equal(pause.got, "lock");
+  assert.match(pause.told[0]!, /Nothing is changed yet/);
 });
 
 test("trend: Ctrl-C cancels a sell-all that is still waiting for its turn", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "trend-"));
   const lock = acquireDatabaseLock("trend.json", { cwd });
+  const { state } = await setup();
+  for (const [file, asset] of [
+    ["trend.json", "BTC"],
+    ["trend-ETH.json", "ETH"],
+  ]) {
+    writeFileSync(join(cwd, file!), JSON.stringify({ ...state(), asset }));
+  }
   const child = spawn(process.execPath, [fileURLToPath(new URL("./trend.js", import.meta.url)), "sell-all"], {
     cwd,
     env: {
@@ -558,6 +580,7 @@ test("trend: Ctrl-C cancels a sell-all that is still waiting for its turn", asyn
     if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
     assert.equal(child.exitCode, 130);
     assert.match(text, /Cancelled\. NOTHING WAS STOPPED OR SOLD/);
+    assert.equal(JSON.parse(readFileSync(join(cwd, "trend-ETH.json"), "utf8")).stopped, null);
   } finally {
     child.kill("SIGKILL");
     lock.release();
@@ -667,6 +690,128 @@ test("trend: at most three coins, and no USDT is promised twice", async () => {
   } finally {
     process.chdir(before);
   }
+});
+
+/** Runs `work` in an empty folder, with one exchange that knows every coin and logs what it is asked. */
+async function together(work: (x: ReturnType<typeof market>, d: CommandDeps) => Promise<void>) {
+  const before = process.cwd();
+  process.chdir(mkdtempSync(join(tmpdir(), "trend-")));
+  try {
+    const x = market();
+    const d: CommandDeps = {
+      rest: x.rest,
+      send: async (text, asset) => x.log.push(`tell ${asset} ${text}`) > 0,
+      log: () => {},
+      tell: () => {},
+      sleep: () => new Promise((r) => setTimeout(r, 1)),
+      gotTurn: () => {},
+    };
+    await work(x, d);
+  } finally {
+    process.chdir(before);
+  }
+}
+function market() {
+  const coins = new Map<string, Exchange>();
+  const log: string[] = [];
+  const of = (symbol: string): Exchange => {
+    const asset = symbol.replace(/USDT$/, "");
+    if (!coins.has(asset)) {
+      coins.set(asset, new Exchange(asset));
+      coins.get(asset)!.now = Date.now();
+    }
+    return coins.get(asset)!;
+  };
+  const rest: CommandDeps["rest"] = {
+    exchangeInfo: (symbol) => of(symbol!).exchangeInfo(),
+    klines: (symbol, interval) => of(symbol).klines(symbol, interval),
+    signed: async (method, path, params = {}) => {
+      const symbol = String(params["symbol"] ?? "");
+      if (method !== "GET") log.push(`${method} ${symbol} ${String(params["type"] ?? "")}`.trim());
+      await new Promise((r) => setImmediate(r)); // whatever else is running gets its chance here
+      if (symbol) return of(symbol).signed(method, path, params);
+      if (path !== "/api/v3/account") return of("BTC").signed(method, path, params);
+      const each = await Promise.all([...coins.values()].map((c) => c.signed(method, path, params)));
+      const rows = each.flatMap((a) => (a as { balances: { asset: string }[] }).balances);
+      return { balances: rows.filter((b, i) => rows.findIndex((o) => o.asset === b.asset) === i) };
+    },
+  };
+  return { rest, of, log };
+}
+
+test("trend: two starts at once count each other's coins and USDT", async () => {
+  await together(async (x, d) => {
+    const base = (await setup(100, "BTC")).state();
+    saveTrend(base);
+    saveTrend({ ...base, asset: "ETH" });
+    for (const c of ["ETH", "SOL", "ADA"]) x.of(c);
+    const both = await Promise.allSettled([
+      runCommand("start", "SOL", 50, d),
+      runCommand("start", "ADA", 50, d),
+    ]);
+    assert.equal(both.filter((r) => r.status === "fulfilled").length, 1);
+    assert.equal(activeAssets().length, 3);
+  });
+});
+
+test("trend: a sale of one coin waits until another one's buy has its stop-loss", async () => {
+  await together(async (x, d) => {
+    for (const c of ["ETH", "BNB"]) {
+      x.of(c);
+      assert.equal(await runCommand("start", c, 100, d), null);
+    }
+    assert.equal(await runCommand("run", "ETH", 0, d), null);
+    x.log.length = 0;
+    const buy = runCommand("run", "BNB", 0, d);
+    const sale = runCommand("sell-all", "ETH", 0, d);
+    assert.deepEqual(await Promise.all([buy, sale]), [null, null]);
+    assert.deepEqual(
+      x.log.filter((l) => !l.startsWith("tell")),
+      ["POST BNBUSDT MARKET", "POST BNBUSDT STOP_LOSS", "DELETE ETHUSDT", "POST ETHUSDT MARKET"],
+    );
+  });
+});
+
+test("trend: selling everything stops all coins first, includes a start still under way, and tells last", async () => {
+  await together(async (x, d) => {
+    for (const c of ["BTC", "ETH"]) {
+      x.of(c);
+      await runCommand("start", c, 100, d);
+      await runCommand("run", c, 0, d);
+    }
+    x.of("SOL");
+    x.of("BTC").exchangeInfo = async () => {
+      assert.equal(loadTrend("ETH")!.stopped, "you ran sell-all", "stopped before the first sale");
+      throw new Error("maintenance");
+    };
+    x.log.length = 0;
+    const starting = runCommand("start", "SOL", 100, d).catch((e: unknown) => (e as Error).message);
+    const results = await sellEverything(d);
+    assert.equal(await starting, null);
+    assert.deepEqual([...results.keys()], ["BTC", "ETH", "SOL"]);
+    assert.match(results.get("BTC")!, /maintenance[^]*It has stopped and buys no more/);
+    assert.equal(results.get("ETH"), null);
+    assert.equal(results.get("SOL"), null);
+    assert.equal(loadTrend("ETH")!.stopAt, null);
+    assert.equal(loadTrend("SOL")!.stopped, "you ran sell-all");
+    const told = x.log.findIndex((l) => l.startsWith("tell BTC"));
+    assert.ok(told > x.log.lastIndexOf("POST ETHUSDT MARKET"), "a slow Telegram holds up no sale");
+    writeFileSync("trend-ADA.json", "{");
+    const again = await sellEverything(d);
+    assert.deepEqual([...again.keys()], ["BTC", "ADA"], "only what may still hold something");
+    assert.match(again.get("ADA")!, /damaged/);
+  });
+});
+
+test("trend: one damaged record does not hide the other coins, and a finished coin is not active", async () => {
+  await together(async () => {
+    const base = (await setup(100, "ETH")).state();
+    saveTrend(base);
+    saveTrend({ ...base, asset: "SOL", stopped: "you ran sell-all" });
+    writeFileSync("trend-ADA.json", "{");
+    assert.match(formatTrends(Date.now())!, /trend-ADA\.json is damaged.*It holds no ETH.*It holds no SOL/);
+    assert.deepEqual(activeAssets(), ["ADA", "ETH"]);
+  });
 });
 
 test("trend: a pause blocks new buys only; what it holds is protected and still sold", async () => {

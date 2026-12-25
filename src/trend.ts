@@ -16,10 +16,10 @@ import { acquireDatabaseLock } from "./exclusiveLock.js";
 import { DAYS_NEEDED, gridSignal } from "./gridSignal.js";
 import { parseKlines } from "./index.js";
 import {
+  activeAssets,
   formatPrice,
   formatTrend,
   formatTrends,
-  isActive,
   isAsset,
   loadTrend,
   saveTrend,
@@ -378,10 +378,13 @@ export class Trend {
     await this.#ensureStop();
   }
 
-  /** Sell what this program bought and stop. Nothing else in the account is touched. */
+  /** Before any request to Binance: whatever fails after this, it buys no more and the next run sells. */
+  stop(why: string): void {
+    this.#save({ stopped: why });
+  }
+
+  /** Sell what this program bought. Nothing else in the account is touched. */
   async sellAll(): Promise<void> {
-    // Before any request to Binance: whatever fails below, it buys no more and the next run sells.
-    this.#save({ stopped: "you ran sell-all" });
     await this.#sync();
     if (this.s.stopAt !== null) await this.#sell();
   }
@@ -475,8 +478,15 @@ const USAGE = `Usage (REAL money, on your live Binance account):
   (nothing)              show what it holds
 Without a coin, a command is for every coin it trades. COIN is a name such as ETH.`;
 
-/** One command per coin at a time. `sell-all` waits for its turn: an hourly run can be busy for many minutes
- *  exactly when Binance is in trouble, and a refused sell-all would stop nothing. */
+/** Every command takes its turn on this one lock, whatever its coin, because the coins share one account:
+ *  two starts must not count the same USDT, and a fee paid in BNB must not come from BNB that was just
+ *  bought and has no stop-loss yet. */
+const ACCOUNT_LOCK = trendFile("BTC");
+/** Longer than the time between two tries in takeTurn, so that whoever waits goes first. */
+export const GIVE_WAY_MS = 2_500;
+
+/** Commands wait for their turn: an hourly run can be busy for many minutes exactly when Binance is in
+ *  trouble, and a refused sell-all would stop nothing. The hourly run itself does not wait; it comes again. */
 export async function takeTurn<T>(
   command: string,
   acquire: () => T,
@@ -489,16 +499,15 @@ export async function takeTurn<T>(
     } catch (e) {
       const why = (e as Error).message;
       const busy = why.includes("already held");
-      if (command !== "sell-all" || !busy || waited >= 3600) {
+      if (command === "run" || !busy || waited >= 3600) {
         const notStopped = command === "sell-all" ? "NOTHING WAS STOPPED OR SOLD. " : "";
-        const hint = busy
-          ? "another trend command is running for this coin; try again in a few minutes"
-          : "cannot start";
+        const hint = busy ? "another command is running; try again in a few minutes" : "cannot start";
         throw new Error(`${notStopped}${hint} (${why})`, { cause: e });
       }
       if (waited === 0) {
+        const yet = command === "sell-all" ? "NOTHING IS STOPPED YET: keep" : "Nothing is changed yet: keep";
         tell(
-          "An hourly check is still running. Waiting for it to finish. NOTHING IS STOPPED YET: keep this open, or press Ctrl-C to cancel.",
+          `A check or another command is still running. Waiting for it to finish. ${yet} this open, or press Ctrl-C to cancel.`,
         );
       }
       await sleep(2000);
@@ -511,7 +520,7 @@ export type Command = "start" | "run" | "sell-all" | "pause" | "resume";
 export interface CommandDeps {
   rest: TrendDeps["rest"];
   /** Tells the operator on Telegram; false when it did not arrive. */
-  send: (text: string) => Promise<boolean>;
+  send: (text: string, asset: string) => Promise<boolean>;
   log: (text: string) => void;
   /** Says that it waits for another command. */
   tell: (text: string) => void;
@@ -520,22 +529,103 @@ export interface CommandDeps {
   gotTurn: () => void | Promise<void>;
 }
 
-/** One command, from the terminal or the control page. Returns what went wrong, or null; throws
- *  when nothing was done at all. */
+/** Loads one coin's trader; what it says is kept until the end of the command. */
+function open(asset: string, d: CommandDeps): { trend: Trend; said: string[] } {
+  const state = loadTrend(asset);
+  if (state === null)
+    throw new Error(`not started, or ${trendFile(asset)} was lost: check Binance, then run start`);
+  const said: string[] = [];
+  const say = (t: string): void => void said.push(t);
+  return {
+    trend: new Trend({ rest: d.rest, save: saveTrend, say, now: Date.now, sleep: d.sleep }, state),
+    said,
+  };
+}
+
+/** Tells what a run or a sale did. Returns what went wrong, or null. */
+async function report(
+  asset: string,
+  said: readonly string[],
+  problem: string | null,
+  trend: Trend | null,
+  d: CommandDeps,
+): Promise<string | null> {
+  const failure = problem === null ? null : `PROBLEM: ${problem}`;
+  // The same problem is sent once a day, not every hour.
+  const warning = failure && `${new Date().toISOString().slice(0, 10)} ${failure}`;
+  const repeated = warning !== null && trend?.s.warned === warning;
+  if (failure !== null && repeated) d.log(failure);
+  const text = [...said, ...(failure !== null && !repeated ? [failure] : [])].join("\n");
+  const delivered = text === "" || (await d.send(text, asset));
+  if (trend && warning !== null && !repeated && delivered) saveTrend({ ...trend.s, warned: warning });
+  if (trend) d.log(formatTrend(trend.s, Date.now()));
+  return failure ?? (delivered ? null : "PROBLEM: a Telegram message did not arrive");
+}
+
+/** Its turn is taken. All of them stop before the first one is sold, and the messages come last: neither
+ *  a failing sale nor a slow Telegram holds up the next coin. */
+async function sell(assets: readonly string[], d: CommandDeps): Promise<Map<string, string | null>> {
+  const sales = assets.map((asset) => {
+    const sale = {
+      asset,
+      trend: null as Trend | null,
+      said: [] as string[],
+      stopped: false,
+      problem: null as string | null,
+    };
+    try {
+      Object.assign(sale, open(asset, d));
+      sale.trend!.stop("you ran sell-all");
+      sale.stopped = true;
+    } catch (e) {
+      sale.problem = (e as Error).message;
+    }
+    return sale;
+  });
+  for (const sale of sales) {
+    if (!sale.stopped) continue;
+    try {
+      await sale.trend!.sellAll();
+      sale.said.push("Everything it bought is sold, and it has stopped.");
+    } catch (e) {
+      sale.problem = `${(e as Error).message}\nIt has stopped and buys no more, but may still hold ${sale.asset}. The next check tries again to sell it.`;
+    }
+  }
+  const results = new Map<string, string | null>();
+  for (const { asset, said, problem, trend } of sales) {
+    results.set(asset, await report(asset, said, problem, trend, d));
+  }
+  return results;
+}
+
+/** Sells every coin and stops. Returns what went wrong for each coin it was for; throws when nothing was
+ *  done at all. */
+export async function sellEverything(d: CommandDeps): Promise<Map<string, string | null>> {
+  const lock = await takeTurn("sell-all", () => acquireDatabaseLock(ACCOUNT_LOCK), d.sleep, d.tell);
+  try {
+    await d.gotTurn();
+    // Only now: a start that was still busy has its record by this time.
+    return await sell(activeAssets(), d);
+  } finally {
+    lock.release();
+  }
+}
+
+/** One command for one coin, from the terminal or the control page. Returns what went wrong, or null;
+ *  throws when nothing was done at all. */
 export async function runCommand(
   command: Command,
   asset: string,
   amount: number,
   d: CommandDeps,
 ): Promise<string | null> {
-  const lock = await takeTurn(command, () => acquireDatabaseLock(trendFile(asset)), d.sleep, d.tell);
+  const lock = await takeTurn(command, () => acquireDatabaseLock(ACCOUNT_LOCK), d.sleep, d.tell);
   try {
     await d.gotTurn();
     if (command === "start") {
-      const others = trendAssets()
+      const others = activeAssets()
         .filter((a) => a !== asset)
-        .map((a) => loadTrend(a)!)
-        .filter(isActive);
+        .map((a) => loadTrend(a)!);
       if (others.length >= MAX_COINS) {
         throw new Error(
           `it already trades ${others.map((o) => o.asset).join(", ")}, and ${MAX_COINS} coins is the most. Stop one first`,
@@ -544,7 +634,7 @@ export async function runCommand(
       const reserved = others.reduce((n, o) => n + (o.stopped === null ? o.cash : 0), 0);
       const state = await checkStart(d.rest, asset, loadTrend(asset), amount, reserved, Date.now());
       const ready = `all checks passed. From the next hourly check it trades ${amount} USDT of real money. It ${formatTrend(state, Date.now())}.`;
-      if (!(await d.send(ready))) {
+      if (!(await d.send(ready, asset))) {
         throw new Error("the Telegram message did not arrive, so it was not started");
       }
       saveTrend(state);
@@ -555,49 +645,20 @@ export async function runCommand(
       if (state === null) throw new Error("not started yet");
       const next = { ...state, paused: command === "pause" };
       saveTrend(next);
-      await d.send(
-        `you ${command === "pause" ? "paused" : "resumed"} new buys. It ${formatTrend(next, Date.now())}.`,
-      );
+      const what = command === "pause" ? "paused" : "resumed";
+      await d.send(`you ${what} new buys. It ${formatTrend(next, Date.now())}.`, asset);
       return null;
     }
-    const said: string[] = [];
-    let trend: Trend | null = null;
-    let failure: string | null = null;
-    let recorded: TrendState | null = null as TrendState | null;
+    if (command === "sell-all") return (await sell([asset], d)).get(asset)!;
+    let opened: ReturnType<typeof open> | null = null;
+    let problem: string | null = null;
     try {
-      const state = loadTrend(asset);
-      if (state === null)
-        throw new Error(`not started, or ${trendFile(asset)} was lost: check Binance, then run start`);
-      trend = new Trend(
-        {
-          rest: d.rest,
-          save: (s) => {
-            saveTrend(s);
-            recorded = s;
-          },
-          say: (t) => said.push(t),
-          now: Date.now,
-          sleep: d.sleep,
-        },
-        state,
-      );
-      await (command === "run" ? trend.run() : trend.sellAll());
-      if (command === "sell-all") said.push("Everything it bought is sold, and it has stopped.");
+      opened = open(asset, d);
+      await opened.trend.run();
     } catch (e) {
-      failure = `PROBLEM: ${(e as Error).message}`;
-      if (command === "sell-all" && recorded?.stopped) {
-        failure += `\nIt has stopped and buys no more, but may still hold ${asset}. The next check tries again to sell it.`;
-      }
+      problem = (e as Error).message;
     }
-    // The same problem is sent once a day, not every hour.
-    const warning = failure && `${new Date().toISOString().slice(0, 10)} ${failure}`;
-    const repeated = warning !== null && trend?.s.warned === warning;
-    if (failure !== null && repeated) d.log(failure);
-    const text = [...said, ...(failure !== null && !repeated ? [failure] : [])].join("\n");
-    const delivered = text === "" || (await d.send(text));
-    if (trend && warning !== null && !repeated && delivered) saveTrend({ ...trend.s, warned: warning });
-    if (trend) d.log(formatTrend(trend.s, Date.now()));
-    return failure ?? (delivered ? null : "PROBLEM: a Telegram message did not arrive");
+    return await report(asset, opened?.said ?? [], problem, opened?.trend ?? null, d);
   } finally {
     lock.release();
   }
@@ -620,44 +681,55 @@ async function main(args: readonly string[]): Promise<void> {
   ) {
     throw new Error(USAGE);
   }
-  const started = trendAssets();
-  // Nothing started: BTC, so that a lost record is reported and not passed over.
-  const coins = coin !== undefined ? [coin] : command === "start" || started.length === 0 ? ["BTC"] : started;
-
-  // Node can be a container's first process, where Ctrl-C does nothing unless it is handled. Only while
-  // waiting: once a command has its turn, a sale must not be cut off halfway.
+  const { rest: binance, alerts } = connect();
+  /** Ctrl-C while a command waits. Node can be a container's first process, where Ctrl-C does nothing
+   *  unless it is handled. Once a command has its turn, a sale must not be cut off halfway. */
   const cancel = (): void => {
-    console.error("Cancelled. NOTHING WAS STOPPED OR SOLD.");
+    console.error(
+      command === "sell-all" ? "Cancelled. NOTHING WAS STOPPED OR SOLD." : "Cancelled while it waited.",
+    );
     process.exit(130);
   };
-  process.on("SIGINT", cancel).on("SIGTERM", cancel);
-  const { rest: binance, alerts } = connect();
-  const one = async (asset: string): Promise<void> => {
+  const stopListening = (): void => void process.off("SIGINT", cancel).off("SIGTERM", cancel);
+  const deps = (): CommandDeps => {
+    stopListening(); // still there when the coin before this one never got its turn
+    process.on("SIGINT", cancel).on("SIGTERM", cancel);
+    return {
+      rest: binance,
+      send: async (text, asset) => {
+        console.log(`${asset}: ${text}`);
+        return alerts.send(`Trend trader ${asset}: ${text}`);
+      },
+      log: console.log,
+      tell: console.error,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      gotTurn: async () => {
+        await new Promise((r) => setImmediate(r)); // deliver a Ctrl-C that came during the last try
+        stopListening();
+      },
+    };
+  };
+  // Exit 1 also stops a cron line's ping, so the outside watchdog speaks up.
+  const failed = (): void => void (process.exitCode = 1);
+  if (command === "sell-all" && coin === undefined && trendAssets().length > 0) {
+    const results = await sellEverything(deps());
+    if (results.size === 0) console.log("Nothing is held, and every coin has already stopped.");
+    if ([...results.values()].some((problem) => problem !== null)) failed();
+    return;
+  }
+  const active = activeAssets();
+  // Nothing started: BTC, so that a lost record is reported and not passed over.
+  const coins =
+    coin !== undefined ? [coin] : command === "start" || trendAssets().length === 0 ? ["BTC"] : active;
+  for (const [i, asset] of coins.entries()) {
+    if (i > 0) await new Promise((r) => setTimeout(r, GIVE_WAY_MS));
     try {
-      const problem = await runCommand(command as Command, asset, Number(amount), {
-        rest: binance,
-        send: async (text) => {
-          console.log(`${asset}: ${text}`);
-          return alerts.send(`Trend trader ${asset}: ${text}`);
-        },
-        log: (text) => console.log(`${asset}: ${text}`),
-        tell: (text) => console.error(`${asset}: ${text}`),
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-        gotTurn: async () => {
-          await new Promise((r) => setImmediate(r)); // deliver a Ctrl-C that came during the last try
-          process.off("SIGINT", cancel).off("SIGTERM", cancel);
-        },
-      });
-      // Exit 1 also stops a cron line's ping, so the outside watchdog speaks up.
-      if (problem !== null) process.exitCode = 1;
+      if ((await runCommand(command as Command, asset, Number(amount), deps())) !== null) failed();
     } catch (e) {
       console.error(`${asset}: ${(e as Error).message}`);
-      process.exitCode = 1;
+      failed();
     }
-  };
-  // Every coin stops at once, even while another one is busy.
-  if (command === "sell-all") await Promise.all(coins.map(one));
-  else for (const asset of coins) await one(asset);
+  }
 }
 
 /** The live exchange and Telegram, with the keys from the environment. */

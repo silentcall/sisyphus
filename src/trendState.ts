@@ -87,6 +87,17 @@ export function loadTrend(asset: string): TrendState | null {
 export const isActive = (s: TrendState): boolean =>
   s.stopped === null || s.stopAt !== null || s.pending !== null;
 
+/** The coins a check or a sale is for. A damaged record counts: nobody knows what it holds. One that
+ *  is stopped and empty does not, so a coin that Binance later removes cannot fail every check. */
+export const activeAssets = (): string[] =>
+  trendAssets().filter((asset) => {
+    try {
+      return isActive(loadTrend(asset)!);
+    } catch {
+      return true;
+    }
+  });
+
 export const saveTrend = (s: TrendState): void =>
   writeFileAtomic(trendFile(s.asset), `${JSON.stringify(s, null, 2)}\n`);
 
@@ -96,9 +107,16 @@ export const formatPrice = (n: number): string =>
   n >= 10 ? usd(n) : n.toLocaleString("en-US", { maximumSignificantDigits: 5 });
 export const formatAmount = (n: number): string => n.toLocaleString("en-US", { maximumFractionDigits: 8 });
 
-/** One sentence for every coin, or null when none was ever started. */
+/** One sentence for every coin, or null when none was ever started. A damaged record says so in its
+ *  own sentence and does not hide the others. */
 export function formatTrends(nowMs: number): string | null {
-  const all = trendAssets().map((asset) => formatTrend(loadTrend(asset)!, nowMs));
+  const all = trendAssets().map((asset) => {
+    try {
+      return formatTrend(loadTrend(asset)!, nowMs);
+    } catch (e) {
+      return `cannot read its record: ${(e as Error).message}`;
+    }
+  });
   return all.length === 0 ? null : all.join(". It ");
 }
 
